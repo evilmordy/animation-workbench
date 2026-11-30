@@ -1,0 +1,10 @@
+export const MIN_GAP_MS = 250;
+export const MIN_DURATION_MS = 2_000;
+export const MAX_DURATION_MS = 180_000;
+export const DEFAULT_DURATION_MS = 12_000;
+export const MAX_SEGMENTS = 32;
+export const MAX_PROMPT_CHARS = 4_000;
+export const MAX_CODE_CHARS = 50_000;
+export const STAGE_WIDTH = 960;
+export const STAGE_HEIGHT = 540;
+export const STORAGE_KEY = "awb.v0";
