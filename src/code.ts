@@ -32,21 +32,21 @@ export function prepareSegmentCode(raw: string): string {
 export function finalizeModelCode(raw: string): string {
   const code = prepareSegmentCode(raw);
   if (!code) {
-    throw new AppError("模型没有返回动画代码。", 422, "empty_code");
+    throw new AppError("没有返回代码", 422, "empty_code");
   }
   if (code.length > MAX_CODE_CHARS) {
-    throw new AppError("模型返回的代码太长了。", 422, "bad_code");
+    throw new AppError("代码太长", 422, "bad_code");
   }
   const banned = findBannedLibrary(code);
   if (banned) {
     throw new AppError(
-      `模型返回的代码包含禁止的库（${banned}）。本工作台只允许 anime.js，这一段没有写入。`,
+      `包含禁止的库（${banned}），这一段没有写入`,
       422,
       "banned_library",
     );
   }
   if (!/\broot\b/.test(code)) {
-    throw new AppError("模型没有返回可用的动画代码。", 422, "empty_code");
+    throw new AppError("没有可用的代码", 422, "empty_code");
   }
   try {
     new Function(
@@ -59,7 +59,7 @@ export function finalizeModelCode(raw: string): string {
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : "语法错误";
-    throw new AppError(`模型返回的代码无法解析：${message}`, 422, "bad_code");
+    throw new AppError(`无法解析：${message}`, 422, "bad_code");
   }
   return code;
 }

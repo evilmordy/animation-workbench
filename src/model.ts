@@ -70,15 +70,15 @@ export function setSegmentCode(project: Project, id: string, code: string): Proj
 
 export function addBreakpoint(project: Project, timeMs: number): Ok<{ project: Project; id: string }> | Err {
   if (project.segments.length >= MAX_SEGMENTS) {
-    return { ok: false, message: `断点最多 ${MAX_SEGMENTS} 个。` };
+    return { ok: false, message: `最多 ${MAX_SEGMENTS} 个断点` };
   }
   const time = Math.round(timeMs);
   if (time < MIN_GAP_MS || time > project.durationMs - MIN_GAP_MS) {
-    return { ok: false, message: "把播放头移开两端一点，再添加断点。" };
+    return { ok: false, message: "离两端太近" };
   }
   for (const segment of project.segments) {
     if (Math.abs(segment.startMs - time) < MIN_GAP_MS) {
-      return { ok: false, message: "这里离已有断点太近。" };
+      return { ok: false, message: "离已有断点太近" };
     }
   }
   const id = createId();
@@ -114,8 +114,8 @@ export function removeBreakpoint(
   id: string,
 ): Ok<{ project: Project; selectedId: string }> | Err {
   const index = project.segments.findIndex((segment) => segment.id === id);
-  if (index < 0) return { ok: false, message: "找不到这个断点。" };
-  if (index === 0) return { ok: false, message: "开场断点固定在起点，不能删除。" };
+  if (index < 0) return { ok: false, message: "找不到断点" };
+  if (index === 0) return { ok: false, message: "起点不可删除" };
   const segments = project.segments.filter((segment) => segment.id !== id);
   return {
     ok: true,
@@ -125,15 +125,15 @@ export function removeBreakpoint(
 }
 
 export function setDuration(project: Project, durationMs: number): Ok<{ project: Project }> | Err {
-  if (!Number.isFinite(durationMs)) return { ok: false, message: "总时长需要是数字。" };
+  if (!Number.isFinite(durationMs)) return { ok: false, message: "时长需要是数字" };
   const duration = Math.round(durationMs);
-  if (duration > MAX_DURATION_MS) return { ok: false, message: "总时长最多 180 秒。" };
+  if (duration > MAX_DURATION_MS) return { ok: false, message: "最长 180 秒" };
   const last = project.segments[project.segments.length - 1];
   const min = Math.max(MIN_DURATION_MS, last.startMs + MIN_GAP_MS);
   if (duration < min) {
     return {
       ok: false,
-      message: `总时长至少要到 ${formatTime(min)}，先挪开靠后的断点。`,
+      message: `不能短于 ${formatTime(min)}`,
     };
   }
   if (duration === project.durationMs) return { ok: true, project };

@@ -122,10 +122,8 @@ function showNote(root: HTMLElement, message: string, isError = false) {
 
 function explainRunError(error: unknown): string {
   const message = error instanceof Error ? error.message : "未知错误";
-  if (error instanceof SyntaxError) {
-    return `这段代码语法不对（${message}）。它需要是函数体，不能包含 import 或 Markdown。`;
-  }
-  return `这段代码运行失败：${message}`;
+  if (error instanceof SyntaxError) return `语法错误：${message}`;
+  return `运行失败：${message}`;
 }
 
 function mountSegment(segment: PreviewSegment, revision: number): Mount {
@@ -143,11 +141,11 @@ function mountSegment(segment: PreviewSegment, revision: number): Mount {
   let seek = (_ms: number) => {};
   const source = segment.code.trim();
   if (!source) {
-    showNote(root, "这一段还没有生成");
+    root.replaceChildren();
   } else {
     const banned = findBannedLibrary(source);
     if (banned) {
-      const message = `这段代码引用了禁止的库（${banned}），已拒绝挂载。`;
+      const message = `已拒绝：${banned}`;
       showNote(root, message, true);
       post({ type: "segment-error", revision, id: segment.id, message });
     } else {

@@ -28,27 +28,49 @@ function blocksShortcut(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement && target.type !== "range";
 }
 
+function surfaceMessage(message: string): string {
+  if (
+    message === MISSING_API_KEY_MESSAGE ||
+    message.includes("DEEPSEEK_API_KEY") ||
+    message.includes("AWB_VISION_API_KEY") ||
+    message.includes("pnpm")
+  ) {
+    return "未配置 API";
+  }
+  return message;
+}
+
 const frame = byId<HTMLDivElement>("frame");
+const stageViewParent = frame.parentElement;
+if (!stageViewParent) throw new Error("页面缺少预览区域");
+const stageView: HTMLElement = stageViewParent;
 const iframe = byId<HTMLIFrameElement>("preview");
 const promptInput = byId<HTMLTextAreaElement>("prompt");
-const meta = byId<HTMLParagraphElement>("segment-meta");
+const segmentTitle = byId<HTMLSpanElement>("segment-title");
+const meta = byId<HTMLSpanElement>("segment-meta");
 const codeView = byId<HTMLPreElement>("code-view");
 const generateButton = byId<HTMLButtonElement>("generate");
-const chipLayer = byId<HTMLDivElement>("segment-list");
 const playButton = byId<HTMLButtonElement>("play");
+const playIcon = playButton.querySelector<Element>(".icon-play");
+const pauseIcon = playButton.querySelector<Element>(".icon-pause");
 const nowEl = byId<HTMLSpanElement>("now");
 const totalEl = byId<HTMLSpanElement>("total");
+const monitorTime = byId<HTMLSpanElement>("monitor-time");
 const seekInput = byId<HTMLInputElement>("seek");
 const track = byId<HTMLDivElement>("track");
+const ruler = byId<HTMLDivElement>("ruler");
 const spanLayer = byId<HTMLDivElement>("spans");
 const markerLayer = byId<HTMLDivElement>("markers");
+const playhead = byId<HTMLDivElement>("playhead");
 const addButton = byId<HTMLButtonElement>("add-breakpoint");
 const deleteButton = byId<HTMLButtonElement>("delete-breakpoint");
 const durationInput = byId<HTMLInputElement>("duration");
 const resetButton = byId<HTMLButtonElement>("reset");
 const statusEl = byId<HTMLParagraphElement>("status");
-const keyBanner = byId<HTMLParagraphElement>("key-banner");
-const footerMeta = byId<HTMLParagraphElement>("footer-meta");
+const apiSlot = byId<HTMLDivElement>("api-slot");
+const apiChip = byId<HTMLButtonElement>("api-chip");
+const apiLabel = byId<HTMLSpanElement>("api-chip-label");
+const apiPop = byId<HTMLDivElement>("api-pop");
 
 let project: Project = loadProject();
 let selectedId = project.segments[0].id;
@@ -57,7 +79,8 @@ let playing = false;
 let pendingId: string | null = null;
 let requestToken = 0;
 let hasApiKey: boolean | null = null;
-let modelName = "";
+let apiUnreachable = false;
+let holdApiPop = false;
 let builtIds = "";
 let shownId = "";
 let revision = 0;
@@ -66,15 +89,30 @@ let raf = 0;
 let lastTick = 0;
 
 function setStatus(message: string, tone: "info" | "ok" | "error") {
-  statusEl.textContent = message;
+  statusEl.textContent = surfaceMessage(message);
   statusEl.dataset.tone = tone;
+}
+
+function closeApiPop() {
+  apiPop.hidden = true;
+  apiChip.setAttribute("aria-expanded", "false");
+}
+
+function openApiPop() {
+  if (apiChip.hidden || !apiPop.textContent) return;
+  apiPop.hidden = false;
+  apiChip.setAttribute("aria-expanded", "true");
+  holdApiPop = true;
+  queueMicrotask(() => {
+    holdApiPop = false;
+  });
 }
 
 function persist() {
   try {
     saveProject(project);
   } catch {
-    setStatus("浏览器拒绝写入本地存储，这次修改可能不会保留。", "error");
+    setStatus("无法保存", "error");
   }
 }
 
@@ -83,8 +121,15 @@ function selectedSpan() {
 }
 
 function fitFrame() {
-  const width = frame.clientWidth;
-  if (!width) return;
+  const style = getComputedStyle(stageView);
+  const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+  const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+  const availW = stageView.clientWidth - padX;
+  const availH = stageView.clientHeight - padY;
+  if (availW <= 0 || availH <= 0) return;
+  const width = Math.min(availW, (availH * 16) / 9);
+  frame.style.width = `${width}px`;
+  frame.style.height = `${(width * 9) / 16}px`;
   iframe.style.transform = `scale(${width / STAGE_WIDTH})`;
 }
 
@@ -119,29 +164,76 @@ function sendTime() {
   post({ type: "time", timeMs: playheadMs });
 }
 
+function formatRulerMark(ms: number, major: number): string {
+  if (major < 1000) return formatTime(ms);
+  const totalSeconds = Math.round(ms / 1000);
+  const seconds = totalSeconds % 60;
+  const minutes = Math.floor(totalSeconds / 60);
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function paintRuler() {
+  const width = track.clientWidth;
+  const duration = project.durationMs;
+  if (width < 8 || duration <= 0) return;
+  const pxPerMs = width / duration;
+  const steps = [100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000];
+  let major = steps[steps.length - 1];
+  for (const step of steps) {
+    if (step * pxPerMs >= 64) {
+      major = step;
+      break;
+    }
+  }
+  const minor = major / 5;
+  const fragment = document.createDocumentFragment();
+  for (let ms = 0; ms <= duration + 0.01; ms += minor) {
+    const at = Math.round(ms);
+    if (at > duration) break;
+    const majorTick = at % major === 0;
+    const tick = document.createElement("div");
+    tick.className = majorTick ? "tick major" : "tick";
+    tick.style.left = `${(at / duration) * 100}%`;
+    fragment.append(tick);
+    if (!majorTick) continue;
+    const label = document.createElement("div");
+    label.className = "tick-label";
+    if (at === 0) label.classList.add("is-start");
+    else if (duration - at <= major * 0.45) label.classList.add("is-end");
+    label.style.left = `${(at / duration) * 100}%`;
+    label.textContent = formatRulerMark(at, major);
+    fragment.append(label);
+  }
+  ruler.replaceChildren(fragment);
+}
+
 function paintTrack() {
   const spans = segmentSpans(project);
   spans.forEach((span, index) => {
     const left = (span.startMs / project.durationMs) * 100;
     const width = ((span.endMs - span.startMs) / project.durationMs) * 100;
     const block = spanLayer.children[index] as HTMLElement | undefined;
-    const marker = markerLayer.children[index] as HTMLButtonElement | undefined;
-    const chip = chipLayer.children[index] as HTMLButtonElement | undefined;
-    if (!block || !marker || !chip) return;
+    const marker = markerLayer.children[index] as HTMLElement | undefined;
+    if (!block || !marker) return;
     block.style.left = `${left}%`;
     block.style.width = `${width}%`;
     block.classList.toggle("is-selected", span.id === selectedId);
+    block.classList.toggle("has-code", span.code.trim().length > 0);
+    block.setAttribute("aria-pressed", span.id === selectedId ? "true" : "false");
+    block.setAttribute(
+      "aria-label",
+      `段 ${index + 1}，${formatTime(span.startMs)} 至 ${formatTime(span.endMs)}`,
+    );
+    block.title = `${formatTime(span.startMs)} – ${formatTime(span.endMs)}`;
+    const name = block.querySelector(".clip-id");
+    const range = block.querySelector(".clip-range");
+    if (name) name.textContent = String(index + 1).padStart(2, "0");
+    if (range) range.textContent = formatTime(span.startMs);
     marker.style.left = `${left}%`;
     marker.classList.toggle("is-selected", span.id === selectedId);
     marker.classList.toggle("is-fixed", index === 0);
     marker.setAttribute("aria-pressed", span.id === selectedId ? "true" : "false");
-    marker.setAttribute(
-      "aria-label",
-      index === 0 ? "开场断点，固定在起点" : `断点 ${formatTime(span.startMs)}，拖动可移动`,
-    );
-    chip.textContent = `段 ${index + 1}  ${formatTime(span.startMs)}`;
-    chip.classList.toggle("is-selected", span.id === selectedId);
-    chip.setAttribute("aria-pressed", span.id === selectedId ? "true" : "false");
+    marker.setAttribute("aria-label", index === 0 ? "起点" : `断点 ${formatTime(span.startMs)}`);
   });
 }
 
@@ -153,15 +245,17 @@ function paintInspector() {
     shownId = span.id;
     codeView.scrollTop = 0;
   }
-  meta.textContent = `第 ${span.index + 1} 段 · ${formatTime(span.startMs)} → ${formatTime(span.endMs)} · 时长 ${formatTime(span.endMs - span.startMs)}`;
+  segmentTitle.textContent = `段 ${span.index + 1}`;
+  meta.textContent = `${formatTime(span.startMs)} – ${formatTime(span.endMs)}`;
   const hasCode = span.code.trim().length > 0;
-  codeView.textContent = hasCode ? span.code : "这一段还没有代码。";
+  codeView.textContent = hasCode ? span.code : "";
   codeView.classList.toggle("is-empty", !hasCode);
   const emptyPrompt = span.prompt.trim().length === 0;
   generateButton.disabled = pendingId !== null || emptyPrompt;
-  if (pendingId === span.id) generateButton.textContent = "正在生成…";
-  else if (pendingId) generateButton.textContent = "请等待生成结束";
-  else generateButton.textContent = hasCode ? "重做这一段" : "生成这一段";
+  deleteButton.disabled = span.index === 0;
+  if (pendingId === span.id) generateButton.textContent = "生成中";
+  else if (pendingId) generateButton.textContent = "等待中";
+  else generateButton.textContent = hasCode ? "重做" : "生成";
 }
 
 function selectSegment(id: string) {
@@ -175,24 +269,38 @@ function selectSegment(id: string) {
   syncPlayhead();
 }
 
-function paintKeyBanner() {
+function paintApiState() {
   if (hasApiKey === false) {
-    keyBanner.hidden = false;
-    keyBanner.textContent = `${MISSING_API_KEY_MESSAGE} 时间轴和已保存的段落仍可使用。`;
-  } else {
-    keyBanner.hidden = true;
-    keyBanner.textContent = "";
+    apiChip.hidden = false;
+    apiLabel.textContent = "未配置 API";
+    apiPop.textContent = "生成不可用，配置密钥后重启。";
+    return;
   }
+  if (apiUnreachable) {
+    apiChip.hidden = false;
+    apiLabel.textContent = "无法检查";
+    apiPop.textContent = "稍后再试。";
+    return;
+  }
+  apiChip.hidden = true;
+  apiPop.textContent = "";
+  closeApiPop();
 }
 
 function syncPlayhead() {
   playheadMs = Math.min(Math.max(0, playheadMs), project.durationMs);
   seekInput.max = String(project.durationMs);
   seekInput.value = String(Math.round(playheadMs));
-  nowEl.textContent = formatTime(playheadMs);
+  const label = formatTime(playheadMs);
+  nowEl.textContent = label;
+  monitorTime.textContent = label;
   totalEl.textContent = formatTime(project.durationMs);
-  playButton.textContent = playing ? "暂停" : "播放";
+  playhead.style.left = `${(playheadMs / project.durationMs) * 100}%`;
+  playIcon?.toggleAttribute("hidden", playing);
+  pauseIcon?.toggleAttribute("hidden", !playing);
+  playButton.setAttribute("aria-label", playing ? "暂停" : "播放");
   playButton.setAttribute("aria-pressed", playing ? "true" : "false");
+  playButton.dataset.tip = playing ? "暂停（空格）" : "播放（空格）";
   sendTime();
 }
 
@@ -208,6 +316,7 @@ function syncProject() {
   if (document.activeElement !== durationInput) {
     durationInput.value = String(project.durationMs / 1000);
   }
+  paintRuler();
   paintTrack();
   paintInspector();
   sendSegments();
@@ -217,25 +326,26 @@ function syncProject() {
 function buildTrack() {
   spanLayer.replaceChildren();
   markerLayer.replaceChildren();
-  chipLayer.replaceChildren();
   for (const span of segmentSpans(project)) {
     const block = document.createElement("div");
-    block.className = "span";
+    block.className = "clip";
+    block.role = "button";
+    block.tabIndex = -1;
+    block.dataset.id = span.id;
+    const name = document.createElement("span");
+    name.className = "clip-id";
+    const range = document.createElement("span");
+    range.className = "clip-range";
+    block.append(name, range);
     spanLayer.append(block);
 
-    const marker = document.createElement("button");
-    marker.type = "button";
+    const marker = document.createElement("div");
     marker.className = "marker";
+    marker.role = "button";
+    marker.tabIndex = -1;
     marker.dataset.id = span.id;
     marker.addEventListener("pointerdown", onMarkerDown);
     markerLayer.append(marker);
-
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "chip";
-    chip.dataset.id = span.id;
-    chip.addEventListener("click", () => selectSegment(span.id));
-    chipLayer.append(chip);
   }
 }
 
@@ -247,18 +357,38 @@ function timeFromClientX(clientX: number): number {
 }
 
 function onMarkerDown(event: PointerEvent) {
-  const marker = event.currentTarget as HTMLButtonElement;
+  const marker = event.currentTarget as HTMLElement;
   const id = marker.dataset.id;
   if (!id) return;
   const index = project.segments.findIndex((segment) => segment.id === id);
-  selectSegment(id);
   if (index <= 0) {
-    setStatus("开场断点固定在起点，不能移动。", "info");
+    const originX = event.clientX;
+    const watch = (ev: PointerEvent) => {
+      if (Math.abs(ev.clientX - originX) > 3) {
+        setStatus("起点不可移动", "info");
+        end();
+      }
+    };
+    const end = () => {
+      marker.removeEventListener("pointermove", watch);
+      marker.removeEventListener("pointerup", end);
+      marker.removeEventListener("pointercancel", end);
+    };
+    marker.addEventListener("pointermove", watch);
+    marker.addEventListener("pointerup", end);
+    marker.addEventListener("pointercancel", end);
+    selectSegment(id);
     return;
   }
   event.preventDefault();
   event.stopPropagation();
-  marker.setPointerCapture(event.pointerId);
+  selectSegment(id);
+  try {
+    marker.setPointerCapture(event.pointerId);
+  } catch {
+    /* already released */
+  }
+  const before = project.segments[index]?.startMs;
   const move = (ev: PointerEvent) => {
     project = moveBreakpoint(project, id, timeFromClientX(ev.clientX));
     paintTrack();
@@ -270,15 +400,56 @@ function onMarkerDown(event: PointerEvent) {
     marker.removeEventListener("pointerup", up);
     marker.removeEventListener("pointercancel", up);
     project = moveBreakpoint(project, id, timeFromClientX(ev.clientX));
-    persist();
+    const after = project.segments.find((segment) => segment.id === id)?.startMs;
+    if (before !== after) {
+      persist();
+      setStatus("已移动断点", "ok");
+    }
     paintTrack();
     paintInspector();
     sendSegments();
-    setStatus("已移动断点。各段代码没有重写。", "ok");
   };
   marker.addEventListener("pointermove", move);
   marker.addEventListener("pointerup", up);
   marker.addEventListener("pointercancel", up);
+}
+
+function onTrackPointerDown(event: PointerEvent) {
+  if (event.button !== 0) return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  if (target.closest(".marker")) return;
+  const clip = target.closest<HTMLElement>(".clip");
+  const originX = event.clientX;
+  const originY = event.clientY;
+  let scrubbing = clip === null;
+  try {
+    track.setPointerCapture(event.pointerId);
+  } catch {
+    /* already released */
+  }
+  const apply = (clientX: number) => {
+    playheadMs = timeFromClientX(clientX);
+    syncPlayhead();
+  };
+  const move = (ev: PointerEvent) => {
+    if (!scrubbing && Math.hypot(ev.clientX - originX, ev.clientY - originY) >= 4) scrubbing = true;
+    if (scrubbing) apply(ev.clientX);
+  };
+  const up = (ev: PointerEvent) => {
+    track.removeEventListener("pointermove", move);
+    track.removeEventListener("pointerup", up);
+    track.removeEventListener("pointercancel", up);
+    if (!scrubbing && clip?.dataset.id) {
+      selectSegment(clip.dataset.id);
+      return;
+    }
+    apply(ev.clientX);
+  };
+  if (scrubbing) apply(event.clientX);
+  track.addEventListener("pointermove", move);
+  track.addEventListener("pointerup", up);
+  track.addEventListener("pointercancel", up);
 }
 
 function applyAdd(timeMs: number) {
@@ -290,7 +461,20 @@ function applyAdd(timeMs: number) {
   project = result.project;
   selectedId = result.id;
   persist();
-  setStatus("已添加断点。", "ok");
+  setStatus("已添加断点", "ok");
+  syncProject();
+}
+
+function onDelete() {
+  const result = removeBreakpoint(project, selectedId);
+  if (!result.ok) {
+    setStatus(result.message, "error");
+    return;
+  }
+  project = result.project;
+  selectedId = result.selectedId;
+  persist();
+  setStatus("已删除断点", "ok");
   syncProject();
 }
 
@@ -328,23 +512,24 @@ async function onGenerate() {
   const span = segmentSpans(project).find((item) => item.id === id);
   if (!span) return;
   if (!span.prompt.trim()) {
-    setStatus("先写下这一段的 prompt。", "error");
+    setStatus("需要 Prompt", "error");
     paintInspector();
     return;
   }
   if (pendingId) {
-    setStatus("正在生成另一段，请稍等。", "error");
+    setStatus("生成中", "error");
     return;
   }
   if (hasApiKey === false) {
-    setStatus("未配置 API 密钥，这一段没有生成。设置方法在页面顶部。", "error");
+    setStatus("未配置 API", "error");
+    openApiPop();
     return;
   }
   const hadCode = span.code.trim().length > 0;
   const neighbors = segmentSpans(project);
   pendingId = id;
   const token = ++requestToken;
-  setStatus(hadCode ? "正在重做这一段…" : "正在生成这一段…", "info");
+  setStatus(hadCode ? "重做中" : "生成中", "info");
   paintInspector();
   try {
     const raw = await requestSegment({
@@ -358,7 +543,7 @@ async function onGenerate() {
     if (token !== requestToken) return;
     const segmentCode = finalizeModelCode(raw);
     if (!project.segments.some((segment) => segment.id === id)) {
-      setStatus("这一段已经删除，生成结果已丢弃。", "error");
+      setStatus("段落已删除", "error");
       return;
     }
     const next = setSegmentCode(project, id, segmentCode);
@@ -366,25 +551,24 @@ async function onGenerate() {
       if (segment.id === id) continue;
       const kept = next.segments.find((item) => item.id === segment.id);
       if (!kept || kept.code !== segment.code || kept.prompt !== segment.prompt) {
-        throw new Error("其他段的内容被改动了。");
+        throw new Error("其他段被改动");
       }
     }
     project = next;
     persist();
-    setStatus(
-      hadCode ? "已重做这一段。其他段的代码没有改动。" : "已生成这一段。其他段的代码没有改动。",
-      "ok",
-    );
+    setStatus(hadCode ? "已重做" : "已生成", "ok");
     syncProject();
   } catch (error) {
     if (token !== requestToken) return;
     if (error instanceof ApiError && error.errorCode === "missing_api_key") {
       hasApiKey = false;
-      paintKeyBanner();
-      setStatus("未配置 API 密钥，这一段没有生成。设置方法在页面顶部。", "error");
+      apiUnreachable = false;
+      paintApiState();
+      setStatus("未配置 API", "error");
+      openApiPop();
       return;
     }
-    setStatus(error instanceof Error ? error.message : "生成失败。", "error");
+    setStatus(error instanceof Error ? error.message : "生成失败", "error");
   } finally {
     if (token === requestToken) {
       pendingId = null;
@@ -404,21 +588,12 @@ seekInput.addEventListener("input", () => {
 });
 
 addButton.addEventListener("click", () => applyAdd(playheadMs));
-deleteButton.addEventListener("click", () => {
-  const result = removeBreakpoint(project, selectedId);
-  if (!result.ok) {
-    setStatus(result.message, "error");
-    return;
-  }
-  project = result.project;
-  selectedId = result.selectedId;
-  persist();
-  setStatus("已删除断点。其他段的代码没有改写。", "ok");
-  syncProject();
-});
+deleteButton.addEventListener("click", onDelete);
+track.addEventListener("pointerdown", onTrackPointerDown);
 
 track.addEventListener("dblclick", (event) => {
-  if ((event.target as HTMLElement).closest(".marker")) return;
+  const target = event.target;
+  if (target instanceof Element && target.closest(".marker")) return;
   applyAdd(timeFromClientX(event.clientX));
 });
 
@@ -441,7 +616,7 @@ durationInput.addEventListener("change", () => {
   project = result.project;
   if (playheadMs > project.durationMs) playheadMs = project.durationMs;
   persist();
-  setStatus("已更新总时长。", "ok");
+  setStatus("已更新时长", "ok");
   syncProject();
 });
 
@@ -455,11 +630,27 @@ resetButton.addEventListener("click", () => {
   playing = false;
   pendingId = null;
   requestToken += 1;
-  setStatus("已清空项目。", "ok");
+  setStatus("已清空项目", "ok");
   syncProject();
 });
 
+apiChip.addEventListener("click", (event) => {
+  event.stopPropagation();
+  if (apiPop.hidden) openApiPop();
+  else closeApiPop();
+});
+
+document.addEventListener("click", (event) => {
+  if (holdApiPop) return;
+  if (event.target instanceof Node && apiSlot.contains(event.target)) return;
+  closeApiPop();
+});
+
 window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    closeApiPop();
+    return;
+  }
   if (event.key === " " || event.code === "Space") {
     if (blocksShortcut(event.target)) return;
     event.preventDefault();
@@ -469,7 +660,7 @@ window.addEventListener("keydown", (event) => {
   }
   if (blocksShortcut(event.target)) return;
   if (event.key === "Delete") {
-    deleteButton.click();
+    onDelete();
     return;
   }
   if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
@@ -502,19 +693,23 @@ window.addEventListener("message", (event: MessageEvent) => {
 });
 
 iframe.addEventListener("load", () => sendSegments(true));
-new ResizeObserver(fitFrame).observe(frame);
+new ResizeObserver(() => {
+  fitFrame();
+  paintRuler();
+}).observe(stageView);
+new ResizeObserver(paintRuler).observe(track);
 fitFrame();
 syncProject();
 
 void fetchStatus()
   .then((status) => {
     hasApiKey = status.hasApiKey;
-    modelName = status.model;
-    footerMeta.textContent = `预览使用 anime.js 4${modelName ? ` · 生成使用 ${modelName}` : ""}。断点、prompt、每段代码和总时长保存在这个浏览器里。`;
-    paintKeyBanner();
+    apiUnreachable = false;
+    paintApiState();
   })
   .catch(() => {
-    setStatus("无法检查 API 密钥。生成时如果缺少密钥，会在这里提示。", "error");
+    apiUnreachable = hasApiKey === null;
+    paintApiState();
   });
 
 generateButton.addEventListener("click", () => {

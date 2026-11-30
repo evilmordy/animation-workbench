@@ -36,21 +36,21 @@ function contentToString(content: unknown): string {
 
 export function extractMessageContent(payload: unknown): string {
   if (!payload || typeof payload !== "object") {
-    throw new AppError("DeepSeek 返回了无法识别的内容。", 502, "upstream");
+    throw new AppError("返回内容无法识别", 502, "upstream");
   }
   const choices = (payload as { choices?: unknown }).choices;
   if (!Array.isArray(choices) || !choices[0] || typeof choices[0] !== "object") {
-    throw new AppError("DeepSeek 没有返回内容。", 502, "upstream");
+    throw new AppError("没有返回内容", 502, "upstream");
   }
   const message = (choices[0] as { message?: unknown }).message;
   if (!message || typeof message !== "object") {
-    throw new AppError("DeepSeek 没有返回内容。", 502, "upstream");
+    throw new AppError("没有返回内容", 502, "upstream");
   }
   const content = contentToString((message as { content?: unknown }).content).trim();
   if (content) return content;
   const reasoning = (message as { reasoning_content?: unknown }).reasoning_content;
   if (typeof reasoning === "string" && reasoning.trim()) {
-    throw new AppError("模型只返回了思考过程，没有返回代码。请再试一次。", 502, "upstream");
+    throw new AppError("没有返回代码", 502, "upstream");
   }
   throw new AppError("模型没有返回动画代码。", 422, "empty_code");
 }
@@ -114,9 +114,9 @@ export async function generateSegment(key: string, input: GenerateRequest): Prom
     });
   } catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") {
-      throw new AppError("DeepSeek 请求超时，请再试一次。", 504, "timeout");
+      throw new AppError("请求超时", 504, "timeout");
     }
-    throw new AppError("无法连接 DeepSeek。请检查网络后再试。", 502, "upstream");
+    throw new AppError("无法连接", 502, "upstream");
   }
 
   if (!response.ok) {
@@ -129,27 +129,19 @@ export async function generateSegment(key: string, input: GenerateRequest): Prom
     }
     detail = scrub(detail, key);
     if (response.status === 401 || response.status === 403) {
-      throw new AppError(
-        "DeepSeek 拒绝了这个密钥。请检查 DEEPSEEK_API_KEY 或 AWB_VISION_API_KEY。",
-        502,
-        "upstream",
-      );
+      throw new AppError("密钥被拒绝", 502, "upstream");
     }
     if (response.status === 429) {
-      throw new AppError("DeepSeek 请求过于频繁，请稍后再试。", 502, "upstream");
+      throw new AppError("请求过于频繁", 502, "upstream");
     }
-    throw new AppError(
-      detail ? `DeepSeek 请求失败：${detail}` : `DeepSeek 请求失败（${response.status}）。`,
-      502,
-      "upstream",
-    );
+    throw new AppError(detail ? `请求失败：${detail}` : `请求失败（${response.status}）`, 502, "upstream");
   }
 
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
-    throw new AppError("DeepSeek 返回了无法识别的内容。", 502, "upstream");
+    throw new AppError("返回内容无法识别", 502, "upstream");
   }
   return finalizeModelCode(extractMessageContent(payload));
 }

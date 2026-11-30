@@ -27,7 +27,7 @@ export async function fetchStatus(): Promise<KeyStatus> {
   const response = await fetch("/api/status");
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok || !payload || typeof payload !== "object") {
-    throw new ApiError("无法检查 API 密钥。", "status");
+    throw new ApiError("无法检查", "status");
   }
   const body = payload as { hasApiKey?: unknown; model?: unknown };
   return {
@@ -45,7 +45,7 @@ export async function requestSegment(input: GenerateRequest): Promise<string> {
       body: JSON.stringify(input),
     });
   } catch {
-    throw new ApiError("无法连接生成服务。请确认 pnpm dev 仍在运行。", "network");
+    throw new ApiError("无法连接生成服务", "network");
   }
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) throw failureMessage(payload, "生成失败。");
