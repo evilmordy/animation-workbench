@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>预览</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #141210;
+      }
+      #stage {
+        position: relative;
+        overflow: hidden;
+        background: #141210;
+      }
+      .layer {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <script type="module" src="/src/preview.ts"></script>
+  </body>
+</html>
