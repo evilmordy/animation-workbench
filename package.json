@@ -9,17 +9,24 @@
     "prebuild": "node scripts/check-no-gsap.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "check": "node scripts/check-no-gsap.mjs --self-test && node scripts/run-self-check.mjs && tsc --noEmit"
+    "check": "node scripts/check-no-gsap.mjs --self-test && node scripts/run-self-check.mjs && tsc --noEmit",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build --bundles deb"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
     "animejs": "^4.5.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^22.10.0",
     "typescript": "^5.7.0",
     "vite": "^6.0.0"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["esbuild"]
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }

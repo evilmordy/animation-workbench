@@ -4,7 +4,7 @@
 
 动画库是 [anime.js](https://animejs.com/) 4。不使用 GSAP。
 
-## 安装和运行
+## 浏览器
 
 需要 Node.js 22（或至少 20）以及 pnpm。
 
@@ -15,26 +15,43 @@ pnpm dev
 
 浏览器打开 <http://localhost:5173>。
 
-## 配置 API 密钥
-
-生成走开发服务器里的接口，密钥不会写进页面。在项目根目录建 `.env.local`（已被 git 忽略）：
+生成走开发服务器，密钥不会写进页面。在项目根目录建 `.env.local`（已被 git 忽略）：
 
 ```bash
 DEEPSEEK_API_KEY=你的密钥
 ```
 
-也可以在启动前导出环境变量。只有 `DEEPSEEK_API_KEY` 为空时，才会改用 `AWB_VISION_API_KEY`。
+也可以在启动前导出环境变量。只有 `DEEPSEEK_API_KEY` 为空时，才会改用 `AWB_VISION_API_KEY`。改完密钥后需要重新运行 `pnpm dev`。没有密钥时，顶栏显示「未配置 API」。
 
-改完密钥后需要重新运行 `pnpm dev`。
+## 桌面（Ubuntu）
 
-接口是 DeepSeek 的 OpenAI 兼容 API：
+桌面壳是 Tauri 2，Linux 上用 GTK 3 和 WebKitGTK 4.1。除了上面的 Node.js 和 pnpm，还需要 Rust 1.94 或更新（`src-tauri/rust-toolchain.toml` 会让 rustup 使用 1.100.1）以及：
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev build-essential file libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+```
+
+```bash
+pnpm install
+pnpm tauri:dev
+```
+
+`pnpm tauri:build` 打的是 `.deb`。浏览器模式 `pnpm dev` 仍然可用。
+
+密钥由 Rust 写入系统钥匙串（Secret Service，Ubuntu 上通常是 gnome-keyring），不进配置文件，页面里的 JavaScript 也读不到。顶栏「未配置 API / 已配置 API」点开后可以保存或清除。钥匙串不可用或还没有保存时，回退到环境变量 `DEEPSEEK_API_KEY`。两边都没有，就显示「未配置 API」。
+
+项目自动写到本机应用数据目录。顶栏的「打开」「保存」「另存为」通过 GTK 文件对话框读写一份 JSON，页面不能任意指定路径。对话框不依赖 xdg-desktop-portal。
+
+## 模型
+
+接口是 DeepSeek 的 OpenAI 兼容 API。浏览器和桌面用同一套整片 `create` / 断点 `revise` 协议：
 
 - base URL：`https://api.deepseek.com`
 - 模型：`deepseek-flash`
 
-`deepseek-chat` 已于 2026-07-24 停用。当前官方文档的默认模型是 `deepseek-flash`（DeepSeek-V4.1-Flash），所以 v0 用这个，而不是已停用的名字。
+`deepseek-chat` 已于 2026-07-24 停用。当前官方文档的默认模型是 `deepseek-flash`（DeepSeek-V4.1-Flash），所以这里用这个，而不是已停用的名字。
 
-没有密钥时，顶栏显示「未配置 API」。时间轴和已经保存的成片仍可使用，不会把已有代码清掉。
+没有密钥时，时间轴和已经保存的成片仍可使用，不会把已有代码清掉。
 
 ## 怎么用
 
@@ -43,7 +60,7 @@ DEEPSEEK_API_KEY=你的密钥
 3. 断点是你自己打的时间点，不拆代码。双击时间轴，或把播放头移过去再点添加。选中断点后写下修改 prompt，点「修改」。模型会看到整片代码和这个时间点，再写回同一份代码。
 4. 播放、暂停，或拖动播放头。看的是同一部动画。空格键也可以播放和暂停。
 5. 总时长默认 12 秒，可以改成 2 到 180 秒。
-6. 刷新页面后，代码、参考分割、断点、prompt 和总时长还在（存在这个浏览器的 localStorage）。「清空」会删掉它们。
+6. 浏览器刷新后，代码、参考分割、断点、prompt 和总时长还在（localStorage）。桌面端会自动写到本机，也可以打开或另存为 JSON。「清空」会删掉当前这份自动保存。
 
 ## 能做什么
 
@@ -51,7 +68,7 @@ DEEPSEEK_API_KEY=你的密钥
 - 参考分割：展示、跳转、改名、移动、删除
 - 断点：添加、移动、删除，并按该时间点修改整片
 - 在 iframe 里用 anime.js 4 预览，播放头 seek 的是同一条时间轴
-- 把项目保存在 localStorage，也可以清空
+- 浏览器把项目保存在 localStorage；桌面端自动保存在本机，并可以打开、保存、另存为 JSON
 
 ## v0 还不能做什么
 

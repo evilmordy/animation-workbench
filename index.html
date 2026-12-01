@@ -13,13 +13,25 @@
       <header class="topbar">
         <div class="brand">动画工作台</div>
         <div class="api-slot" id="api-slot">
-          <button id="api-chip" type="button" class="api-chip" hidden aria-expanded="false">
+          <button id="api-chip" type="button" class="api-chip" hidden aria-expanded="false" aria-controls="api-pop">
             <span class="led" aria-hidden="true"></span>
             <span id="api-chip-label">未配置 API</span>
           </button>
-          <div id="api-pop" class="api-pop" hidden role="status"></div>
+          <div id="api-pop" class="api-pop" hidden>
+            <p id="api-pop-text" class="api-pop-text" hidden></p>
+            <form id="api-key-form" class="api-key-form" hidden>
+              <input id="api-key-input" type="password" autocomplete="off" spellcheck="false" aria-label="API 密钥" />
+              <button type="submit" class="btn btn-primary">保存</button>
+              <button id="api-key-clear" type="button" class="btn btn-ghost">清除</button>
+            </form>
+          </div>
         </div>
         <div class="spacer"></div>
+        <div id="file-slot" class="file-slot" hidden>
+          <button id="open-project" type="button" class="btn btn-ghost" disabled>打开</button>
+          <button id="save-project" type="button" class="btn btn-ghost" disabled>保存</button>
+          <button id="save-project-as" type="button" class="btn btn-ghost" disabled>另存为</button>
+        </div>
         <button id="reset" type="button" class="btn btn-ghost" data-tip="清空项目">清空</button>
       </header>
 

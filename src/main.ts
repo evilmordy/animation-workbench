@@ -1,9 +1,10 @@
-import { ApiError, fetchStatus, requestFilm } from "./api";
+import { ApiError, clearApiKey, fetchStatus, requestFilm, saveApiKey } from "./api";
 import { finalizeModelCode } from "./code";
 import { MAX_CUE_TITLE, MAX_PROMPT_CHARS, STAGE_WIDTH } from "./constants";
 import { MISSING_API_KEY_MESSAGE } from "./messages";
 import {
   addBreakpoint,
+  createDefaultProject,
   moveBreakpoint,
   moveCue,
   removeBreakpoint,
@@ -15,7 +16,17 @@ import {
   setDuration,
   setPrompt,
 } from "./model";
-import { clearStoredProject, loadProject, saveProject } from "./storage";
+import {
+  clearDesktopProject,
+  clearStoredProject,
+  loadDesktopProject,
+  loadProject,
+  openDesktopFile,
+  saveDesktopFile,
+  saveDesktopProject,
+  saveProject,
+} from "./storage";
+import { isDesktop } from "./tauri";
 import { formatTime } from "./time";
 import type { CueDraft, HostToPreview, PreviewToHost, Project } from "./types";
 
@@ -82,8 +93,18 @@ const apiSlot = byId<HTMLDivElement>("api-slot");
 const apiChip = byId<HTMLButtonElement>("api-chip");
 const apiLabel = byId<HTMLSpanElement>("api-chip-label");
 const apiPop = byId<HTMLDivElement>("api-pop");
+const apiPopText = byId<HTMLParagraphElement>("api-pop-text");
+const apiKeyForm = byId<HTMLFormElement>("api-key-form");
+const apiKeyInput = byId<HTMLInputElement>("api-key-input");
+const apiKeyClear = byId<HTMLButtonElement>("api-key-clear");
+const fileSlot = byId<HTMLDivElement>("file-slot");
+const openButton = byId<HTMLButtonElement>("open-project");
+const saveButton = byId<HTMLButtonElement>("save-project");
+const saveAsButton = byId<HTMLButtonElement>("save-project-as");
 
-let project: Project = loadProject();
+const desktop = isDesktop();
+let desktopReady = !desktop;
+let project: Project = desktop ? createDefaultProject() : loadProject();
 let breakpointId: string | null = null;
 let cueId: string | null = null;
 let playheadMs = 0;
@@ -112,22 +133,68 @@ function closeApiPop() {
   apiChip.setAttribute("aria-expanded", "false");
 }
 
+function setApiNote(text: string) {
+  apiPopText.textContent = text;
+  apiPopText.hidden = text.length === 0;
+}
+
 function openApiPop() {
-  if (apiChip.hidden || !apiPop.textContent) return;
+  if (apiChip.hidden) return;
+  if (!desktop && !apiPopText.textContent) return;
   apiPop.hidden = false;
   apiChip.setAttribute("aria-expanded", "true");
   holdApiPop = true;
   queueMicrotask(() => {
     holdApiPop = false;
   });
+  if (desktop) apiKeyInput.focus();
+}
+
+let desktopTimer = 0;
+let desktopChain: Promise<void> = Promise.resolve();
+
+function queueDesktopSave(snapshot: Project): Promise<void> {
+  desktopChain = desktopChain
+    .then(() => saveDesktopProject(snapshot))
+    .catch(() => {
+      setStatus("无法保存", "error");
+    });
+  return desktopChain;
 }
 
 function persist() {
+  if (desktop) {
+    if (!desktopReady) return;
+    window.clearTimeout(desktopTimer);
+    desktopTimer = window.setTimeout(() => {
+      void queueDesktopSave(project);
+    }, 200);
+    return;
+  }
   try {
     saveProject(project);
   } catch {
     setStatus("无法保存", "error");
   }
+}
+
+async function flushDesktopSave() {
+  window.clearTimeout(desktopTimer);
+  desktopTimer = 0;
+  await queueDesktopSave(project);
+}
+
+function adoptProject(next: Project) {
+  project = next;
+  breakpointId = null;
+  cueId = null;
+  shownPointId = "";
+  filmPromptReady = false;
+  playheadMs = 0;
+  playing = false;
+  pendingKind = null;
+  requestToken += 1;
+  syncProject();
 }
 
 function fitFrame() {
@@ -698,20 +765,32 @@ async function onRevise() {
 }
 
 function paintApiState() {
+  apiKeyForm.hidden = !desktop;
+  apiPop.classList.toggle("has-form", desktop);
   if (hasApiKey === false) {
     apiChip.hidden = false;
+    apiChip.classList.remove("is-ready");
     apiLabel.textContent = "未配置 API";
-    apiPop.textContent = "未配置 API 密钥，暂不可生成。";
+    setApiNote(desktop ? "" : "未配置 API 密钥，暂不可生成。");
     return;
   }
   if (apiUnreachable) {
     apiChip.hidden = false;
+    apiChip.classList.remove("is-ready");
     apiLabel.textContent = "无法检查";
-    apiPop.textContent = "稍后再试。";
+    setApiNote("稍后再试。");
+    return;
+  }
+  if (desktop && hasApiKey) {
+    apiChip.hidden = false;
+    apiChip.classList.add("is-ready");
+    apiLabel.textContent = "已配置 API";
+    setApiNote("");
     return;
   }
   apiChip.hidden = true;
-  apiPop.textContent = "";
+  apiChip.classList.remove("is-ready");
+  setApiNote("");
   closeApiPop();
 }
 
@@ -767,17 +846,97 @@ durationInput.addEventListener("change", () => {
 
 resetButton.addEventListener("click", () => {
   if (!window.confirm("确定清空本地项目吗？代码、断点和参考分割都会删掉。")) return;
-  clearStoredProject();
-  project = loadProject();
-  breakpointId = null;
-  cueId = null;
-  shownPointId = "";
-  filmPromptReady = false;
-  playheadMs = 0;
-  playing = false;
-  pendingKind = null;
-  requestToken += 1;
-  syncProject();
+  void (async () => {
+    if (desktop) {
+      window.clearTimeout(desktopTimer);
+      desktopTimer = 0;
+      try {
+        await desktopChain;
+        await clearDesktopProject();
+      } catch {
+        setStatus("无法保存", "error");
+        return;
+      }
+      adoptProject(createDefaultProject());
+      return;
+    }
+    clearStoredProject();
+    adoptProject(loadProject());
+  })();
+});
+
+async function onOpenProject() {
+  if (!desktop || openButton.disabled) return;
+  await flushDesktopSave();
+  try {
+    const opened = await openDesktopFile();
+    if (!opened) return;
+    adoptProject(opened);
+    await flushDesktopSave();
+    setStatus("已打开", "ok");
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "无法打开", "error");
+  }
+}
+
+async function onSaveProject(saveAs: boolean) {
+  const button = saveAs ? saveAsButton : saveButton;
+  if (!desktop || button.disabled) return;
+  await flushDesktopSave();
+  try {
+    const saved = await saveDesktopFile(project, saveAs);
+    if (saved) setStatus("已保存", "ok");
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "无法保存", "error");
+  }
+}
+
+openButton.addEventListener("click", () => {
+  void onOpenProject();
+});
+saveButton.addEventListener("click", () => {
+  void onSaveProject(false);
+});
+saveAsButton.addEventListener("click", () => {
+  void onSaveProject(true);
+});
+
+apiKeyForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!desktop) return;
+  const key = apiKeyInput.value.trim();
+  if (!key) {
+    setApiNote("需要密钥");
+    return;
+  }
+  void saveApiKey(key)
+    .then((status) => {
+      apiKeyInput.value = "";
+      hasApiKey = status.hasApiKey;
+      apiUnreachable = false;
+      paintApiState();
+      closeApiPop();
+    })
+    .catch((error: unknown) => {
+      setApiNote(error instanceof Error ? error.message : "钥匙串不可用");
+    });
+});
+
+apiKeyClear.addEventListener("click", () => {
+  if (!desktop) return;
+  if (!window.confirm("清除已保存的密钥？")) return;
+  void clearApiKey()
+    .then((status) => {
+      apiKeyInput.value = "";
+      hasApiKey = status.hasApiKey;
+      apiUnreachable = false;
+      paintApiState();
+      if (status.hasApiKey) setApiNote("环境变量仍可用");
+      else closeApiPop();
+    })
+    .catch((error: unknown) => {
+      setApiNote(error instanceof Error ? error.message : "钥匙串不可用");
+    });
 });
 
 apiChip.addEventListener("click", (event) => {
@@ -853,19 +1012,45 @@ new ResizeObserver(() => {
   paintRuler();
 }).observe(stageView);
 new ResizeObserver(paintRuler).observe(track);
-fitFrame();
-syncProject();
+function enableFileButtons() {
+  openButton.disabled = false;
+  saveButton.disabled = false;
+  saveAsButton.disabled = false;
+}
 
-void fetchStatus()
-  .then((status) => {
+async function refreshKeyStatus() {
+  try {
+    const status = await fetchStatus();
     hasApiKey = status.hasApiKey;
     apiUnreachable = false;
     paintApiState();
-  })
-  .catch(() => {
+  } catch {
     apiUnreachable = hasApiKey === null;
     paintApiState();
-  });
+  }
+}
+
+fitFrame();
+if (desktop) {
+  fileSlot.hidden = false;
+  void (async () => {
+    try {
+      const loaded = await loadDesktopProject();
+      project = loaded.project;
+      if (loaded.corrupt) setStatus("无法读取", "error");
+    } catch {
+      setStatus("无法读取", "error");
+    } finally {
+      desktopReady = true;
+      enableFileButtons();
+    }
+    syncProject();
+    await refreshKeyStatus();
+  })();
+} else {
+  syncProject();
+  void refreshKeyStatus();
+}
 
 generateButton.addEventListener("click", () => {
   void onGenerate();
