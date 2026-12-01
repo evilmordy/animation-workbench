@@ -348,16 +348,61 @@ button { cursor: pointer; }
   min-height: 0;
 }
 
-.point-heading {
+.mode-switch {
+  flex: 0 0 30px;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
 }
 
-#show-film {
+.mode-switch button {
+  position: relative;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.mode-switch button[aria-selected="true"] {
+  color: var(--ink);
+}
+
+.mode-switch button[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 1px;
+  background: var(--clip-line);
+}
+
+.clip-bounds {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.clip-bounds input {
+  width: 58px;
   height: 22px;
   padding: 0 6px;
-  color: var(--muted);
+  border: 1px solid #343840;
+  border-radius: 3px;
+  background: var(--field);
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", "Source Code Pro", monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clip-bounds input:focus {
+  outline: none;
+  border-color: #6e8298;
 }
 
 .field-label {
@@ -632,6 +677,85 @@ textarea:focus,
   height: 18px;
   border-radius: 2px;
   background: #2a313b;
+}
+
+.clips,
+.range-draft {
+  position: absolute;
+  top: 14px;
+  height: 18px;
+}
+
+.clips {
+  left: 0;
+  right: 0;
+  z-index: 2;
+}
+
+.range {
+  position: absolute;
+  top: 0;
+  height: 18px;
+  border: 1px solid rgba(154, 175, 196, 0.38);
+  border-radius: 2px;
+  background: rgba(154, 175, 196, 0.12);
+}
+
+.range.is-selected {
+  border-color: rgba(215, 192, 154, 0.9);
+  background: rgba(215, 192, 154, 0.16);
+}
+
+.range-body,
+.range-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.range-body {
+  left: 6px;
+  right: 6px;
+  cursor: pointer;
+}
+
+.range-edge {
+  width: 8px;
+  cursor: ew-resize;
+}
+
+.range-edge.is-start { left: -1px; }
+.range-edge.is-end { right: -1px; }
+
+.range-edge::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+}
+
+.range.is-selected .range-edge.is-start::after {
+  left: 2px;
+  background: rgba(215, 192, 154, 0.95);
+}
+
+.range.is-selected .range-edge.is-end::after {
+  right: 2px;
+  background: rgba(215, 192, 154, 0.95);
+}
+
+.range-draft {
+  z-index: 2;
+  pointer-events: none;
+  border: 1px solid rgba(154, 175, 196, 0.7);
+  border-radius: 2px;
+  background: rgba(154, 175, 196, 0.16);
 }
 
 .cues {

@@ -20,13 +20,13 @@ export type HarnessResult =
       code: string;
       cues: CueDraft[] | null;
       steps: number;
-      mode: "create" | "revise";
+      mode: GenerateRequest["mode"];
     }
   | {
       ok: false;
       message: string;
       steps: number;
-      mode: "create" | "revise";
+      mode: GenerateRequest["mode"];
     };
 
 type Interpreted =

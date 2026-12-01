@@ -1,16 +1,19 @@
 import {
+  DEFAULT_CLIP_MS,
   DEFAULT_DURATION_MS,
   MAX_BREAKPOINTS,
+  MAX_CLIPS,
   MAX_CODE_CHARS,
   MAX_CUE_TITLE,
   MAX_CUES,
   MAX_DURATION_MS,
   MAX_PROMPT_CHARS,
+  MIN_CLIP_MS,
   MIN_DURATION_MS,
   MIN_GAP_MS,
 } from "./constants";
 import { clamp } from "./time";
-import type { Breakpoint, Cue, CueDraft, Project } from "./types";
+import type { Breakpoint, Clip, Cue, CueDraft, Project } from "./types";
 
 export type Ok<T> = { ok: true } & T;
 export type Err = { ok: false; message: string };
@@ -30,6 +33,7 @@ export function createDefaultProject(): Project {
     code: "",
     cues: [],
     breakpoints: [],
+    clips: [],
   };
 }
 
@@ -101,6 +105,92 @@ export function removeBreakpoint(project: Project, id: string): Ok<{ project: Pr
   };
 }
 
+function sortClips(clips: Clip[]): Clip[] {
+  return [...clips].sort(
+    (left, right) => left.startMs - right.startMs || left.endMs - right.endMs || left.id.localeCompare(right.id),
+  );
+}
+
+function withClip(project: Project, id: string, patch: Partial<Clip>): Project {
+  return {
+    ...project,
+    clips: sortClips(project.clips.map((clip) => (clip.id === id ? { ...clip, ...patch } : clip))),
+  };
+}
+
+export function clipSpanAt(
+  durationMs: number,
+  timeMs: number,
+  spanMs = DEFAULT_CLIP_MS,
+): { startMs: number; endMs: number } | null {
+  if (!Number.isFinite(durationMs) || durationMs < MIN_CLIP_MS) return null;
+  const span = Math.min(durationMs, Math.max(MIN_CLIP_MS, Math.round(spanMs)));
+  let start = Math.round(timeMs) - Math.floor(span / 2);
+  if (start < 0) start = 0;
+  if (start + span > durationMs) start = durationMs - span;
+  return { startMs: start, endMs: start + span };
+}
+
+export function addClip(
+  project: Project,
+  startMs: number,
+  endMs: number,
+): Ok<{ project: Project; id: string }> | Err {
+  if (project.clips.length >= MAX_CLIPS) return { ok: false, message: `最多 ${MAX_CLIPS} 个片段` };
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return { ok: false, message: "片段太短" };
+  let start = clamp(Math.round(Math.min(startMs, endMs)), 0, project.durationMs);
+  let end = clamp(Math.round(Math.max(startMs, endMs)), 0, project.durationMs);
+  if (end - start < MIN_CLIP_MS) return { ok: false, message: "片段太短" };
+  const id = createId();
+  return {
+    ok: true,
+    id,
+    project: {
+      ...project,
+      clips: sortClips([...project.clips, { id, startMs: start, endMs: end, prompt: "" }]),
+    },
+  };
+}
+
+export function moveClipEdge(project: Project, id: string, edge: "start" | "end", timeMs: number): Project {
+  const clip = project.clips.find((item) => item.id === id);
+  if (!clip || !Number.isFinite(timeMs)) return project;
+  const time = Math.round(timeMs);
+  if (edge === "start") {
+    const startMs = clamp(time, 0, clip.endMs - MIN_CLIP_MS);
+    if (startMs === clip.startMs) return project;
+    return withClip(project, id, { startMs });
+  }
+  const endMs = clamp(time, clip.startMs + MIN_CLIP_MS, project.durationMs);
+  if (endMs === clip.endMs) return project;
+  return withClip(project, id, { endMs });
+}
+
+export function setClipPrompt(project: Project, id: string, prompt: string): Project {
+  return {
+    ...project,
+    clips: project.clips.map((clip) =>
+      clip.id === id ? { ...clip, prompt: prompt.slice(0, MAX_PROMPT_CHARS) } : clip,
+    ),
+  };
+}
+
+export function removeClip(project: Project, id: string): Ok<{ project: Project }> | Err {
+  if (!project.clips.some((clip) => clip.id === id)) return { ok: false, message: "找不到片段" };
+  return { ok: true, project: { ...project, clips: project.clips.filter((clip) => clip.id !== id) } };
+}
+
+function fitClips(clips: Clip[], durationMs: number): Clip[] {
+  const fitted: Clip[] = [];
+  for (const clip of clips) {
+    const startMs = clamp(clip.startMs, 0, durationMs);
+    const endMs = clamp(clip.endMs, 0, durationMs);
+    if (endMs - startMs < MIN_CLIP_MS) continue;
+    fitted.push(startMs === clip.startMs && endMs === clip.endMs ? clip : { ...clip, startMs, endMs });
+  }
+  return sortClips(fitted);
+}
+
 export function replaceCues(project: Project, drafts: CueDraft[]): Project {
   const cues: Cue[] = [];
   const sorted = [...drafts].sort((left, right) => left.timeMs - right.timeMs);
@@ -156,6 +246,7 @@ export function setDuration(project: Project, durationMs: number): Ok<{ project:
       durationMs: duration,
       breakpoints: project.breakpoints.filter((item) => item.timeMs <= duration),
       cues: project.cues.filter((cue) => cue.timeMs <= duration),
+      clips: fitClips(project.clips, duration),
     },
   };
 }
@@ -175,6 +266,23 @@ function isBreakpoint(value: unknown, durationMs: number): value is Breakpoint {
     item.timeMs <= durationMs &&
     typeof item.prompt === "string" &&
     item.prompt.length <= MAX_PROMPT_CHARS
+  );
+}
+
+function isClip(value: unknown, durationMs: number): value is Clip {
+  if (!value || typeof value !== "object") return false;
+  const clip = value as Partial<Clip>;
+  return (
+    isId(clip.id) &&
+    typeof clip.startMs === "number" &&
+    Number.isInteger(clip.startMs) &&
+    typeof clip.endMs === "number" &&
+    Number.isInteger(clip.endMs) &&
+    clip.startMs >= 0 &&
+    clip.endMs <= durationMs &&
+    clip.endMs - clip.startMs >= MIN_CLIP_MS &&
+    typeof clip.prompt === "string" &&
+    clip.prompt.length <= MAX_PROMPT_CHARS
   );
 }
 
@@ -209,10 +317,14 @@ export function parseProject(value: unknown): Project | null {
   if (typeof project.code !== "string" || project.code.length > MAX_CODE_CHARS) return null;
   if (!Array.isArray(project.breakpoints) || project.breakpoints.length > MAX_BREAKPOINTS) return null;
   if (!Array.isArray(project.cues) || project.cues.length > MAX_CUES) return null;
+  const rawClips = project.clips === undefined ? [] : project.clips;
+  if (!Array.isArray(rawClips) || rawClips.length > MAX_CLIPS) return null;
   if (!project.breakpoints.every((item) => isBreakpoint(item, project.durationMs as number))) return null;
   if (!project.cues.every((cue) => isCue(cue, project.durationMs as number))) return null;
+  if (!rawClips.every((clip) => isClip(clip, project.durationMs as number))) return null;
   const breakpoints = project.breakpoints as Breakpoint[];
   const cues = project.cues as Cue[];
+  const clips = rawClips as Clip[];
   const breakpointIds = new Set<string>();
   for (let index = 0; index < breakpoints.length; index += 1) {
     if (breakpointIds.has(breakpoints[index].id)) return null;
@@ -226,6 +338,12 @@ export function parseProject(value: unknown): Project | null {
     cueIds.add(cues[index].id);
     if (index > 0 && cues[index].timeMs < cues[index - 1].timeMs) return null;
   }
+  const clipIds = new Set<string>();
+  for (let index = 0; index < clips.length; index += 1) {
+    if (clipIds.has(clips[index].id)) return null;
+    clipIds.add(clips[index].id);
+    if (index > 0 && clips[index].startMs < clips[index - 1].startMs) return null;
+  }
   return {
     version: 2,
     durationMs: project.durationMs,
@@ -233,5 +351,6 @@ export function parseProject(value: unknown): Project | null {
     code: project.code,
     cues,
     breakpoints,
+    clips,
   };
 }

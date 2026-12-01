@@ -51,7 +51,7 @@ export type FilmResult = {
   code: string;
   cues: CueDraft[] | null;
   steps: number;
-  mode: "create" | "revise";
+  mode: "create" | "revise" | "revise-clip";
 };
 
 function failureMessage(payload: unknown, fallback: string): ApiError {
@@ -204,7 +204,7 @@ function readFilmResult(payload: unknown): FilmResult {
   }
   if (typeof body.code !== "string") throw new ApiError("没有返回代码", "bad_response");
   const steps = typeof body.steps === "number" && Number.isFinite(body.steps) && body.steps > 0 ? Math.round(body.steps) : 1;
-  const mode = body.mode === "revise" ? "revise" : "create";
+  const mode = body.mode === "revise" || body.mode === "revise-clip" ? body.mode : "create";
   return { code: body.code, cues: readResultCues(body.cues), steps, mode };
 }
 

@@ -56,12 +56,22 @@ export function buildUserMessage(input: GenerateRequest): string {
   }
   const cues = input.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title }));
   const code = input.code.trim();
+  const guidance = code
+    ? input.mode === "revise-clip"
+      ? "优先用 SEARCH/REPLACE 局部补丁，只改这一段对应的代码。SEARCH 必须和当前代码逐字相同，且只命中一处。可以按顺序写多块。只有必须重写整体时才输出完整 js 代码块。"
+      : "优先用 SEARCH/REPLACE 局部补丁，只改该时间附近需要动的代码。SEARCH 必须和当前代码逐字相同，且只命中一处。可以按顺序写多块。只有必须重写整体时才输出完整 js 代码块。"
+    : "当前还没有代码，请输出完整 js 代码块。";
+  const focus =
+    input.mode === "revise-clip"
+      ? [
+          `这次是整段逻辑重写，针对 ${input.startMs} 到 ${input.endMs} 毫秒这一段的叙事和动画逻辑。`,
+          `区间外的画面和动画保持连贯，不要破坏：0 到 ${input.startMs} 毫秒，以及 ${input.endMs} 到 ${input.durationMs} 毫秒。`,
+        ].join("\n")
+      : `请修改整部连续动画，重点看 ${input.timeMs} 毫秒附近。`;
   return [
     `整片时长 ${input.durationMs} 毫秒。`,
-    `请修改整部连续动画，重点看 ${input.timeMs} 毫秒附近。`,
-    code
-      ? "优先用 SEARCH/REPLACE 局部补丁，只改该时间附近需要动的代码。SEARCH 必须和当前代码逐字相同，且只命中一处。可以按顺序写多块。只有必须重写整体时才输出完整 js 代码块。"
-      : "当前还没有代码，请输出完整 js 代码块。",
+    focus,
+    guidance,
     "参考分割放在最后的 json 代码块里；不改就输出 []。不要解释。",
     "",
     "修改：",
