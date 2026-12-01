@@ -1,4 +1,5 @@
 mod check;
+mod clips;
 mod commands;
 mod deepseek;
 mod error;

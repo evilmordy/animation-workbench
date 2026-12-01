@@ -15,6 +15,13 @@ export type Breakpoint = {
   prompt: string;
 };
 
+export type Clip = {
+  id: string;
+  startMs: number;
+  endMs: number;
+  prompt: string;
+};
+
 export type Project = {
   version: 2;
   durationMs: number;
@@ -22,6 +29,7 @@ export type Project = {
   code: string;
   cues: Cue[];
   breakpoints: Breakpoint[];
+  clips: Clip[];
 };
 
 export type GenerateRequest =
@@ -34,6 +42,15 @@ export type GenerateRequest =
       mode: "revise";
       prompt: string;
       timeMs: number;
+      durationMs: number;
+      code: string;
+      cues: CueDraft[];
+    }
+  | {
+      mode: "revise-clip";
+      prompt: string;
+      startMs: number;
+      endMs: number;
       durationMs: number;
       code: string;
       cues: CueDraft[];

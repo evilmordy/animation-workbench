@@ -1,5 +1,25 @@
 use crate::harness::GenerateInput;
 
+fn film_tail(
+    duration_ms: i64,
+    focus: &str,
+    guidance: &str,
+    prompt: &str,
+    code: &str,
+    cues: &str,
+) -> String {
+    let trimmed = code.trim();
+    let shown = if trimmed.is_empty() {
+        "（还没有代码）"
+    } else {
+        trimmed
+    };
+    format!(
+        "整片时长 {duration_ms} 毫秒。\n{focus}\n{guidance}\n参考分割放在最后的 json 代码块里；不改就输出 []。不要解释。\n\n修改：\n{}\n\n当前代码：\n{shown}\n\n当前参考分割：\n{cues}",
+        prompt.trim()
+    )
+}
+
 pub const SYSTEM_PROMPT: &str = r#"你是 HTML 动画作者。为整部动画写一份连续代码，动画库只用 anime.js 4。
 元素放进同一个 root，可以跨时间持续存在和变化。不要拆成多份程序，也不要按镜头各写一份 HTML。
 宿主把 JavaScript 代码块当作函数体执行，并传入这些参数：root、duration、animate、createTimeline、stagger。
@@ -55,22 +75,33 @@ pub fn build_user_message(input: &GenerateInput) -> String {
             code,
             cues,
         } => {
-            let trimmed = code.trim();
-            let guidance = if trimmed.is_empty() {
+            let guidance = if code.trim().is_empty() {
                 "当前还没有代码，请输出完整 js 代码块。"
             } else {
                 "优先用 SEARCH/REPLACE 局部补丁，只改该时间附近需要动的代码。SEARCH 必须和当前代码逐字相同，且只命中一处。可以按顺序写多块。只有必须重写整体时才输出完整 js 代码块。"
             };
-            let shown = if trimmed.is_empty() {
-                "（还没有代码）".to_string()
+            let cues = serde_json::to_string(cues).unwrap_or_else(|_| "[]".to_string());
+            let focus = format!("请修改整部连续动画，重点看 {time_ms} 毫秒附近。");
+            film_tail(*duration_ms, &focus, guidance, prompt, code, &cues)
+        }
+        GenerateInput::ReviseClip {
+            prompt,
+            start_ms,
+            end_ms,
+            duration_ms,
+            code,
+            cues,
+        } => {
+            let guidance = if code.trim().is_empty() {
+                "当前还没有代码，请输出完整 js 代码块。"
             } else {
-                trimmed.to_string()
+                "优先用 SEARCH/REPLACE 局部补丁，只改这一段对应的代码。SEARCH 必须和当前代码逐字相同，且只命中一处。可以按顺序写多块。只有必须重写整体时才输出完整 js 代码块。"
             };
             let cues = serde_json::to_string(cues).unwrap_or_else(|_| "[]".to_string());
-            format!(
-                "整片时长 {duration_ms} 毫秒。\n请修改整部连续动画，重点看 {time_ms} 毫秒附近。\n{guidance}\n参考分割放在最后的 json 代码块里；不改就输出 []。不要解释。\n\n修改：\n{}\n\n当前代码：\n{shown}\n\n当前参考分割：\n{cues}",
-                prompt.trim()
-            )
+            let focus = format!(
+                "这次是整段逻辑重写，针对 {start_ms} 到 {end_ms} 毫秒这一段的叙事和动画逻辑。\n区间外的画面和动画保持连贯，不要破坏：0 到 {start_ms} 毫秒，以及 {end_ms} 到 {duration_ms} 毫秒。"
+            );
+            film_tail(*duration_ms, &focus, guidance, prompt, code, &cues)
         }
     }
 }

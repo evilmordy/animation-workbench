@@ -1,7 +1,15 @@
 import { AppError } from "../src/errors";
 import { runHarness, type HarnessResult, type ModelTurn } from "../src/harness";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
-import { MAX_CODE_CHARS, MAX_CUE_TITLE, MAX_CUES, MAX_DURATION_MS, MAX_PROMPT_CHARS, MIN_DURATION_MS } from "../src/constants";
+import {
+  MAX_CODE_CHARS,
+  MAX_CUE_TITLE,
+  MAX_CUES,
+  MAX_DURATION_MS,
+  MAX_PROMPT_CHARS,
+  MIN_CLIP_MS,
+  MIN_DURATION_MS,
+} from "../src/constants";
 import { PRESET_BASE_INPUT, PRESET_MODEL, buildChatBody, normalizeBaseUrl, scrubText } from "../src/providers";
 import type { CueDraft, GenerateRequest } from "../src/types";
 
@@ -102,12 +110,35 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
   const prompt = readPrompt(body.prompt);
   const durationMs = readDuration(body.durationMs);
   if (body.mode === "create") return { mode: "create", prompt, durationMs };
-  if (body.mode !== "revise") throw new AppError("请求格式不对", 400, "bad_request");
-  if (typeof body.timeMs !== "number" || !Number.isInteger(body.timeMs) || body.timeMs < 0 || body.timeMs > durationMs) {
-    throw new AppError("时间点不对", 400, "bad_request");
-  }
+  if (body.mode !== "revise" && body.mode !== "revise-clip") throw new AppError("请求格式不对", 400, "bad_request");
   if (typeof body.code !== "string" || body.code.length > MAX_CODE_CHARS) {
     throw new AppError("代码太长", 400, "bad_request");
+  }
+  const cues = readCues(body.cues);
+  if (body.mode === "revise-clip") {
+    if (
+      typeof body.startMs !== "number" ||
+      !Number.isInteger(body.startMs) ||
+      typeof body.endMs !== "number" ||
+      !Number.isInteger(body.endMs) ||
+      body.startMs < 0 ||
+      body.endMs > durationMs ||
+      body.endMs - body.startMs < MIN_CLIP_MS
+    ) {
+      throw new AppError("时间区间不对", 400, "bad_request");
+    }
+    return {
+      mode: "revise-clip",
+      prompt,
+      startMs: body.startMs,
+      endMs: body.endMs,
+      durationMs,
+      code: body.code,
+      cues,
+    };
+  }
+  if (typeof body.timeMs !== "number" || !Number.isInteger(body.timeMs) || body.timeMs < 0 || body.timeMs > durationMs) {
+    throw new AppError("时间点不对", 400, "bad_request");
   }
   return {
     mode: "revise",
@@ -115,7 +146,7 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
     timeMs: body.timeMs,
     durationMs,
     code: body.code,
-    cues: readCues(body.cues),
+    cues,
   };
 }
 

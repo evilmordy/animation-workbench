@@ -2,6 +2,7 @@ use std::future::Future;
 
 use serde::{Deserialize, Serialize};
 
+use crate::clips::MIN_CLIP_MS;
 use crate::deepseek::ChatMessage;
 use crate::error::CommandError;
 use crate::film::{self, CueDraft};
@@ -23,6 +24,14 @@ pub enum GenerateInput {
         code: String,
         cues: Vec<CueDraft>,
     },
+    ReviseClip {
+        prompt: String,
+        start_ms: i64,
+        end_ms: i64,
+        duration_ms: i64,
+        code: String,
+        cues: Vec<CueDraft>,
+    },
 }
 
 impl GenerateInput {
@@ -30,6 +39,7 @@ impl GenerateInput {
         match self {
             Self::Create { .. } => "create",
             Self::Revise { .. } => "revise",
+            Self::ReviseClip { .. } => "revise-clip",
         }
     }
 }
@@ -42,6 +52,10 @@ pub struct GenerateBody {
     pub duration_ms: i64,
     #[serde(default)]
     pub time_ms: i64,
+    #[serde(default)]
+    pub start_ms: i64,
+    #[serde(default)]
+    pub end_ms: i64,
     #[serde(default)]
     pub code: String,
     #[serde(default)]
@@ -101,10 +115,30 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     if body.duration_ms < 2_000 || body.duration_ms > 180_000 {
         return Err(CommandError::new("时长不对", "bad_request"));
     }
+    if body.code.len() > film::MAX_CODE_CHARS {
+        return Err(CommandError::new("代码太长", "bad_request"));
+    }
+    let cues = sanitize_cues(body.cues);
     if body.mode == "create" {
         return Ok(GenerateInput::Create {
             prompt: prompt.to_string(),
             duration_ms: body.duration_ms,
+        });
+    }
+    if body.mode == "revise-clip" {
+        if body.start_ms < 0
+            || body.end_ms > body.duration_ms
+            || body.end_ms - body.start_ms < MIN_CLIP_MS
+        {
+            return Err(CommandError::new("时间区间不对", "bad_request"));
+        }
+        return Ok(GenerateInput::ReviseClip {
+            prompt: prompt.to_string(),
+            start_ms: body.start_ms,
+            end_ms: body.end_ms,
+            duration_ms: body.duration_ms,
+            code: body.code,
+            cues,
         });
     }
     if body.mode != "revise" {
@@ -113,15 +147,12 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     if body.time_ms < 0 || body.time_ms > body.duration_ms {
         return Err(CommandError::new("时间点不对", "bad_request"));
     }
-    if body.code.len() > film::MAX_CODE_CHARS {
-        return Err(CommandError::new("代码太长", "bad_request"));
-    }
     Ok(GenerateInput::Revise {
         prompt: prompt.to_string(),
         time_ms: body.time_ms,
         duration_ms: body.duration_ms,
         code: body.code,
-        cues: sanitize_cues(body.cues),
+        cues,
     })
 }
 
@@ -179,7 +210,7 @@ fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
             }
             interpret_full(text, None)
         }
-        GenerateInput::Revise { code, .. } => {
+        GenerateInput::Revise { code, .. } | GenerateInput::ReviseClip { code, .. } => {
             if code.trim().is_empty() {
                 if patch::has_patch_marker(text) {
                     return Interpreted::Rejected {
@@ -664,10 +695,122 @@ mod tests {
             prompt: "  ".to_string(),
             duration_ms: 12_000,
             time_ms: 0,
+            start_ms: 0,
+            end_ms: 0,
             code: String::new(),
             cues: Vec::new(),
         })
         .expect_err("prompt");
         assert_eq!(error.to_string(), "需要 Prompt");
+    }
+
+    fn clip_input(code: &str) -> GenerateInput {
+        GenerateInput::ReviseClip {
+            prompt: "这段重讲".to_string(),
+            start_ms: 2_000,
+            end_ms: 6_000,
+            duration_ms: 12_000,
+            code: code.to_string(),
+            cues: vec![CueDraft {
+                time_ms: 0,
+                title: "开场".to_string(),
+            }],
+        }
+    }
+
+    fn clip_body(start_ms: i64, end_ms: i64) -> GenerateBody {
+        GenerateBody {
+            mode: "revise-clip".to_string(),
+            prompt: "这段重讲".to_string(),
+            duration_ms: 12_000,
+            time_ms: 0,
+            start_ms,
+            end_ms,
+            code: FILM.to_string(),
+            cues: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn revise_clip_rejects_a_range_outside_the_film() {
+        for (start_ms, end_ms) in [(0, 200), (-1, 2_000), (11_000, 13_000), (4_000, 4_000)] {
+            let error = parse_body(clip_body(start_ms, end_ms)).expect_err("range");
+            assert_eq!(error.to_string(), "时间区间不对");
+        }
+        let input = parse_body(clip_body(2_000, 6_000)).expect("range");
+        match input {
+            GenerateInput::ReviseClip {
+                start_ms, end_ms, ..
+            } => {
+                assert_eq!((start_ms, end_ms), (2_000, 6_000));
+            }
+            _ => panic!("revise-clip"),
+        }
+    }
+
+    #[test]
+    fn revise_clip_prompt_names_the_range_and_the_outside() {
+        let message = crate::prompt::build_user_message(&clip_input(FILM));
+        assert!(message.contains(FILM));
+        assert!(message.contains("整段逻辑重写"));
+        assert!(message.contains("叙事和动画逻辑"));
+        assert!(message.contains("保持连贯"));
+        assert!(message.contains("2000") && message.contains("6000"));
+        assert!(message.contains("SEARCH/REPLACE"));
+    }
+
+    #[test]
+    fn revise_clip_patch_passes_then_a_miss_repairs() {
+        let mut hit = Script::new(vec![patch(LINE, FASTER)]);
+        let result = drive(&clip_input(FILM), &mut hit).expect("hit");
+        assert!(result.ok && result.steps == 1 && result.mode == "revise-clip");
+        assert!(result.code.unwrap().contains("duration: 500"));
+
+        let mut missed = Script::new(vec![
+            patch("tl.add(box, { x: 1 }, 0);", FASTER),
+            patch(LINE, FASTER),
+        ]);
+        let repaired = drive(&clip_input(FILM), &mut missed).expect("repair");
+        assert!(repaired.ok && repaired.steps == 2);
+        assert!(joined(&missed.seen[1]).contains("没有命中原代码"));
+    }
+
+    #[test]
+    fn revise_clip_rejects_a_hollow_rewrite_and_an_oversized_patch() {
+        let mut hollow = Script::new(vec![fenced("return root;", "[]"), patch(LINE, FASTER)]);
+        let hollow_result = drive(&clip_input(FILM), &mut hollow).expect("shell");
+        assert!(hollow_result.ok && hollow_result.steps == 2);
+        assert!(joined(&hollow.seen[1]).contains("截成空壳"));
+
+        let mut wide = Script::new(vec![
+            patch(FILM, &FILM.replace("duration: 900", "duration: 500")),
+            patch(LINE, FASTER),
+        ]);
+        let wide_result = drive(&clip_input(FILM), &mut wide).expect("wide");
+        assert!(wide_result.ok && wide_result.steps == 2);
+        assert!(joined(&wide.seen[1]).contains("几乎是整片"));
+    }
+
+    #[test]
+    fn revise_clip_stops_at_four_steps_and_keeps_the_original() {
+        let broken = patch(
+            LINE,
+            "tl.add(box, { x: 460, duration: 500, ease: \"outCubic\" }, 400;",
+        );
+        let input = clip_input(FILM);
+        let mut script = Script::new(vec![broken.clone(), broken.clone(), broken.clone(), broken]);
+        let result = drive(&input, &mut script).expect("stop");
+        assert!(!result.ok);
+        assert_eq!(result.steps, MAX_STEPS);
+        assert_eq!(result.mode, "revise-clip");
+        assert_eq!(
+            result.message.as_deref(),
+            Some("已重试 3 次，语法仍有错，已保留原代码")
+        );
+        assert!(result.code.is_none());
+        match input {
+            GenerateInput::ReviseClip { code, .. } => assert_eq!(code, FILM),
+            _ => panic!("revise-clip"),
+        }
     }
 }

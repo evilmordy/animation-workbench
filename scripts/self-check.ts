@@ -4,17 +4,22 @@ import path from "node:path";
 import { finalizeModelCode, prepareSegmentCode } from "../src/code";
 import { findBannedLibrary } from "../src/guard";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
-import { MIN_GAP_MS } from "../src/constants";
+import { MIN_CLIP_MS, MIN_GAP_MS } from "../src/constants";
 import { parseFilmResponse } from "../src/film";
 import {
   addBreakpoint,
+  addClip,
+  clipSpanAt,
   createDefaultProject,
   moveBreakpoint,
+  moveClipEdge,
   parseProject,
   removeBreakpoint,
+  removeClip,
   removeCue,
   renameCue,
   replaceCues,
+  setClipPrompt,
   setCode,
   setDuration,
 } from "../src/model";
@@ -82,9 +87,22 @@ const reviseMessage = buildUserMessage({
 });
 assert(reviseMessage.includes("return root;") && reviseMessage.includes("再快一点") && reviseMessage.includes("4000"), "revise sees the film");
 assert(reviseMessage.includes("SEARCH/REPLACE"), "revise asks for a patch");
+const clipMessage = buildUserMessage({
+  mode: "revise-clip",
+  prompt: "重写讲解",
+  startMs: 2_000,
+  endMs: 6_000,
+  durationMs: 12_000,
+  code: "return root;",
+  cues: [{ timeMs: 0, title: "开场" }],
+});
+assert(clipMessage.includes("整段逻辑重写") && clipMessage.includes("叙事和动画逻辑"), "clip rewrite");
+assert(clipMessage.includes("保持连贯") && clipMessage.includes("2000") && clipMessage.includes("6000"), "clip range");
+assert(clipMessage.includes("return root;") && clipMessage.includes("SEARCH/REPLACE"), "clip sees the film");
 const rustPrompt = readFileSync(path.join(process.cwd(), "src-tauri/src/prompt.rs"), "utf8");
 assert(rustPrompt.includes("<<<<<<< SEARCH"), "rust prompt patch");
 assert(rustPrompt.includes("anime.timeline()"), "rust prompt anime");
+assert(rustPrompt.includes("整段逻辑重写") && rustPrompt.includes("保持连贯"), "rust clip prompt");
 const rustHarness = readFileSync(path.join(process.cwd(), "src-tauri/src/harness.rs"), "utf8");
 assert(rustHarness.includes("const MAX_STEPS: u32 = 4"), "rust step cap");
 
@@ -157,6 +175,49 @@ assert(
     reviseRequest.cues.length === 1,
   "revise request",
 );
+const clipRequest = parseGenerateRequest({
+  mode: "revise-clip",
+  prompt: " 重写 ",
+  startMs: 2_000,
+  endMs: 6_000,
+  durationMs: 12_000,
+  code: "return root;",
+  cues: [],
+});
+assert(
+  clipRequest.mode === "revise-clip" && clipRequest.startMs === 2_000 && clipRequest.endMs === 6_000 && clipRequest.prompt === "重写",
+  "clip request",
+);
+let badRange = false;
+try {
+  parseGenerateRequest({
+    mode: "revise-clip",
+    prompt: "越界",
+    startMs: 11_000,
+    endMs: 13_000,
+    durationMs: 12_000,
+    code: "return root;",
+    cues: [],
+  });
+} catch (error) {
+  badRange = error instanceof Error && error.message === "时间区间不对";
+}
+assert(badRange, "clip range rejected");
+let shortRange = false;
+try {
+  parseGenerateRequest({
+    mode: "revise-clip",
+    prompt: "太短",
+    startMs: 100,
+    endMs: 200,
+    durationMs: 12_000,
+    code: "",
+    cues: [],
+  });
+} catch {
+  shortRange = true;
+}
+assert(shortRange, "short clip rejected");
 
 const filmed = parseFilmResponse('```js\nreturn root;\n```\n```json\n[{"timeMs":0,"title":"开场"},{"timeMs":4000,"title":""}]\n```');
 assert(filmed.code === "return root;" && filmed.cues?.length === 1 && filmed.cues[0].title === "开场", "film cues");
@@ -166,7 +227,7 @@ const emptyCues = parseFilmResponse("```js\nreturn root;\n```\n```json\n[]\n```"
 assert(emptyCues.cues?.length === 0, "empty cue list");
 
 let project = createDefaultProject();
-assert(project.code === "" && project.breakpoints.length === 0 && project.cues.length === 0, "empty film");
+assert(project.code === "" && project.breakpoints.length === 0 && project.cues.length === 0 && project.clips.length === 0, "empty film");
 const code = "return root;";
 project = setCode(project, code);
 const firstAdd = addBreakpoint(project, 4_000);
@@ -218,8 +279,59 @@ assert(shortened.project.breakpoints.every((item) => item.timeMs <= 3_000), "dro
 assert(shortened.project.cues.every((cue) => cue.timeMs <= 3_000), "drop late cues");
 assert(!setDuration(project, 1_000).ok, "duration guard");
 
+const around = clipSpanAt(12_000, 0);
+assert(around?.startMs === 0 && around.endMs === 2_000, "clip at start");
+const atEnd = clipSpanAt(12_000, 12_000);
+assert(atEnd?.startMs === 10_000 && atEnd.endMs === 12_000, "clip at end");
+const addedClip = addClip(project, 8_000, 1_000);
+assert(addedClip.ok, "add clip");
+if (!addedClip.ok) throw new Error("unreachable");
+let withClip = addedClip.project;
+assert(withClip.code === code && withClip.clips[0]?.startMs === 1_000 && withClip.clips[0]?.endMs === 8_000, "clip normalized");
+assert(!addClip(withClip, 100, 200).ok, "reject short clip");
+const clipId = addedClip.id;
+withClip = moveClipEdge(withClip, clipId, "start", 7_900);
+assert(withClip.clips[0]?.startMs === 8_000 - MIN_CLIP_MS, "clip start clamp");
+withClip = moveClipEdge(withClip, clipId, "end", 20_000);
+assert(withClip.clips[0]?.endMs === 12_000, "clip end clamp");
+withClip = setClipPrompt(withClip, clipId, "重讲");
+assert(withClip.clips[0]?.prompt === "重讲" && withClip.code === code, "clip prompt keeps code");
+const nearEnd = addClip(withClip, 10_800, 12_000);
+assert(nearEnd.ok, "add late clip");
+if (!nearEnd.ok) throw new Error("unreachable");
+const trimmed = setDuration(nearEnd.project, 11_000);
+assert(trimmed.ok, "trim duration");
+if (!trimmed.ok) throw new Error("unreachable");
+const kept = trimmed.project.clips.find((clip) => clip.id === clipId);
+assert(kept?.startMs === 7_500 && kept.endMs === 11_000, "clip trimmed");
+assert(!trimmed.project.clips.some((clip) => clip.id === nearEnd.id), "short remainder dropped");
+const removedClip = removeClip(trimmed.project, clipId);
+assert(removedClip.ok && removedClip.project.code === code && removedClip.project.clips.length === 0, "remove clip");
+
+const legacy = parseProject({
+  version: 2,
+  durationMs: 12_000,
+  prompt: "",
+  code,
+  cues: [],
+  breakpoints: [],
+});
+assert(legacy?.clips.length === 0 && legacy.code === code, "missing clips");
+assert(
+  parseProject({
+    version: 2,
+    durationMs: 12_000,
+    prompt: "",
+    code,
+    cues: [],
+    breakpoints: [],
+    clips: [{ id: "a", startMs: 100, endMs: 200, prompt: "" }],
+  }) === null,
+  "reject short stored clip",
+);
+
 const saved = parseProject(JSON.parse(JSON.stringify(project)));
-assert(saved?.code === code && saved.version === 2, "roundtrip");
+assert(saved?.code === code && saved.version === 2 && Array.isArray(saved.clips), "roundtrip");
 assert(parseProject({ version: 1, durationMs: 12_000, segments: [] }) === null, "reject segment project");
 
 function mockResponse() {

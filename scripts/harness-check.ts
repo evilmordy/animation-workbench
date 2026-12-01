@@ -258,9 +258,65 @@ await check("a same-sized full rewrite is still accepted", async () => {
   assert(result.code.includes("duration: 500") && result.code.includes("return tl;"), "rewritten film");
 });
 
+function clipInput(code = FILM): GenerateRequest {
+  return {
+    mode: "revise-clip",
+    prompt: "这段重讲",
+    startMs: 2_000,
+    endMs: 6_000,
+    durationMs: 12_000,
+    code,
+    cues: [{ timeMs: 0, title: "开场" }],
+  };
+}
+
+await check("revise-clip patch passes and a miss is repaired", async () => {
+  const before = clipInput();
+  const hit = scripted([patch(LINE, FASTER)]);
+  const result = await runHarness(before, hit.complete);
+  assert(result.ok && result.steps === 1 && result.mode === "revise-clip", "clip hit");
+  if (!result.ok) return;
+  assert(result.code.includes("duration: 500") && result.code.includes("createTimeline"), "clip patched");
+  assert(before.mode === "revise-clip" && before.code === FILM, "clip input untouched");
+  const user = hit.seen[0]?.find((message) => message.role === "user")?.content ?? "";
+  assert(user.includes("整段逻辑重写") && user.includes("保持连贯") && user.includes(FILM), "clip prompt");
+
+  const missed = scripted([patch("tl.add(box, { x: 1 }, 0);", FASTER), patch(LINE, FASTER)]);
+  const repaired = await runHarness(clipInput(), missed.complete);
+  assert(repaired.ok && repaired.steps === 2, "clip miss repaired");
+  const feedback = missed.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("没有命中原代码"), "clip miss observation");
+});
+
+await check("revise-clip rejects a hollow rewrite and an oversized patch", async () => {
+  const hollow = scripted([fenced("return root;", "[]"), patch(LINE, FASTER)]);
+  const hollowResult = await runHarness(clipInput(), hollow.complete);
+  assert(hollowResult.ok && hollowResult.steps === 2, "clip shell repaired");
+  assert((hollow.seen[1]?.map((message) => message.content).join("\n") ?? "").includes("截成空壳"), "clip shell observation");
+
+  const wide = scripted([patch(FILM, FILM.replace("duration: 900", "duration: 500")), patch(LINE, FASTER)]);
+  const wideResult = await runHarness(clipInput(), wide.complete);
+  assert(wideResult.ok && wideResult.steps === 2, "clip scope repaired");
+  assert((wide.seen[1]?.map((message) => message.content).join("\n") ?? "").includes("几乎是整片"), "clip scope observation");
+});
+
+await check("revise-clip stops at four steps and keeps the original", async () => {
+  const broken = patch(LINE, 'tl.add(box, { x: 460, duration: 500, ease: "outCubic" }, 400;');
+  const input = clipInput();
+  const model = scripted([broken, broken, broken, broken]);
+  const result = await runHarness(input, model.complete);
+  assert(!result.ok, "clip stopped");
+  if (result.ok) return;
+  assert(result.steps === MAX_HARNESS_STEPS && result.mode === "revise-clip", "clip step cap");
+  assert(result.message === "已重试 3 次，语法仍有错，已保留原代码", result.message);
+  assert(!("code" in result), "clip has no replacement");
+  assert(input.mode === "revise-clip" && input.code === FILM, "clip caller preserved");
+});
+
 await check("status copy stays short", () => {
   assert(finishedStatus("create", 1) === "已生成", "create once");
   assert(finishedStatus("revise", 2) === "已修改 · 2 步", "revise twice");
+  assert(finishedStatus("revise-clip", 2) === "已修改片段 · 2 步", "clip twice");
 });
 
 console.log("harness-check ok");
