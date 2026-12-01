@@ -1,0 +1,138 @@
+import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
+import { finalizeModelCode } from "./code";
+import { AppError } from "./errors";
+import { extractCues, parseFilmResponse } from "./film";
+import { applyPatches, hasPatchMarker, parsePatches, scopeProblem, shellProblem } from "./patch";
+import type { CueDraft, GenerateRequest } from "./types";
+
+export const MAX_HARNESS_STEPS = 4;
+
+export type ModelTurn = {
+  role: "system" | "user" | "assistant";
+  content: string;
+};
+
+export type ModelComplete = (messages: ModelTurn[]) => Promise<string>;
+
+export type HarnessResult =
+  | {
+      ok: true;
+      code: string;
+      cues: CueDraft[] | null;
+      steps: number;
+      mode: "create" | "revise";
+    }
+  | {
+      ok: false;
+      message: string;
+      steps: number;
+      mode: "create" | "revise";
+    };
+
+type Interpreted =
+  | { ok: true; code: string; cues: CueDraft[] | null }
+  | { ok: false; problem: string };
+
+function problemOf(error: unknown): string {
+  if (error instanceof AppError) return error.message;
+  if (error instanceof Error && error.message) return error.message;
+  return "没有返回代码";
+}
+
+function interpretFull(raw: string, original: string | null): Interpreted {
+  try {
+    const film = parseFilmResponse(raw);
+    if (original !== null) {
+      const shell = shellProblem(original, film.code);
+      if (shell) return { ok: false, problem: shell };
+    }
+    return { ok: true, code: film.code, cues: film.cues };
+  } catch (error) {
+    return { ok: false, problem: problemOf(error) };
+  }
+}
+
+function interpretPatch(original: string, raw: string): Interpreted {
+  const parsed = parsePatches(raw);
+  if (!parsed.ok) return parsed;
+  const applied = applyPatches(original, parsed.patches);
+  if (!applied.ok) return applied;
+  const scope = scopeProblem(original, parsed.patches);
+  if (scope) return { ok: false, problem: scope };
+  try {
+    const code = finalizeModelCode(applied.code);
+    const shell = shellProblem(original, code);
+    if (shell) return { ok: false, problem: shell };
+    return { ok: true, code, cues: extractCues(raw) };
+  } catch (error) {
+    return { ok: false, problem: problemOf(error) };
+  }
+}
+
+export function interpret(input: GenerateRequest, raw: string): Interpreted {
+  const text = raw.replace(/^\uFEFF/, "");
+  if (input.mode === "create") {
+    if (hasPatchMarker(text)) {
+      return { ok: false, problem: "请输出完整的 js 代码块，不要使用 SEARCH/REPLACE。" };
+    }
+    return interpretFull(text, null);
+  }
+  if (!input.code.trim()) {
+    if (hasPatchMarker(text)) {
+      return { ok: false, problem: "当前还没有代码，请输出完整的 js 代码块。" };
+    }
+    return interpretFull(text, input.code);
+  }
+  if (hasPatchMarker(text)) return interpretPatch(input.code, text);
+  return interpretFull(text, input.code);
+}
+
+function observation(problem: string): string {
+  return `校验没有通过，代码没有写入。请对照最初给出的当前代码重新输出，不要解释。\n\n问题：${problem}`;
+}
+
+export function summarizeFailure(problem: string, steps: number): string {
+  const retries = Math.max(0, steps - 1);
+  return `已重试 ${retries} 次，${failureKind(problem)}，已保留原代码`;
+}
+
+function failureKind(problem: string): string {
+  if (/没有命中|命中了|SEARCH 是空的|补丁不完整/.test(problem)) return "补丁仍未命中";
+  if (/收窄|几乎是整片|覆盖了整片|删掉了|补丁太多/.test(problem)) return "改动仍超出局部";
+  if (/禁止的库|旧版 anime/.test(problem)) return "仍含禁止的写法";
+  if (/无法解析|不完整|空函数|空壳|截断/.test(problem)) return "语法仍有错";
+  return "仍未通过校验";
+}
+
+export async function runHarness(input: GenerateRequest, complete: ModelComplete): Promise<HarnessResult> {
+  const messages: ModelTurn[] = [
+    { role: "system", content: SYSTEM_PROMPT },
+    { role: "user", content: buildUserMessage(input) },
+  ];
+  let lastProblem = "仍未通过校验";
+  for (let step = 1; step <= MAX_HARNESS_STEPS; step += 1) {
+    let raw = "";
+    try {
+      raw = await complete(messages);
+    } catch (error) {
+      if (error instanceof AppError && error.message === "没有返回代码") {
+        raw = "";
+      } else {
+        throw error;
+      }
+    }
+    const outcome = interpret(input, raw);
+    if (outcome.ok) {
+      return { ok: true, code: outcome.code, cues: outcome.cues, steps: step, mode: input.mode };
+    }
+    lastProblem = outcome.problem;
+    messages.push({ role: "assistant", content: raw });
+    messages.push({ role: "user", content: observation(outcome.problem) });
+  }
+  return {
+    ok: false,
+    message: summarizeFailure(lastProblem, MAX_HARNESS_STEPS),
+    steps: MAX_HARNESS_STEPS,
+    mode: input.mode,
+  };
+}

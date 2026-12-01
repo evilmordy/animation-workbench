@@ -1,8 +1,13 @@
+mod check;
 mod commands;
 mod deepseek;
 mod error;
+mod film;
+mod harness;
 mod keystore;
+mod patch;
 mod project_store;
+mod prompt;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

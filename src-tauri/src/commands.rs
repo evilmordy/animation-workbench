@@ -6,6 +6,7 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::deepseek::{self, complete};
 use crate::error::CommandError;
+use crate::harness::{self, HarnessOutcome};
 use crate::keystore::{self, current_key};
 use crate::project_store::{self, autosave_path};
 
@@ -61,11 +62,17 @@ pub fn clear_api_key() -> Result<KeyStatus, CommandError> {
 }
 
 #[tauri::command]
-pub async fn generate(system: String, user: String) -> Result<String, CommandError> {
+pub async fn generate(request: harness::GenerateBody) -> Result<HarnessOutcome, CommandError> {
     let Some(key) = current_key() else {
         return Err(CommandError::new("未配置 API", "missing_api_key"));
     };
-    complete(&key, &system, &user).await
+    let input = harness::parse_body(request)?;
+    harness::run_harness(&input, move |messages| {
+        let messages = messages.to_vec();
+        let key = key.clone();
+        async move { complete(&key, &messages).await }
+    })
+    .await
 }
 
 fn app_dir(app: &tauri::AppHandle) -> Result<PathBuf, CommandError> {

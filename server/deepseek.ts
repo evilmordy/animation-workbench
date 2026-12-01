@@ -1,9 +1,8 @@
-import { parseFilmResponse } from "../src/film";
 import { AppError } from "../src/errors";
+import { runHarness, type HarnessResult, type ModelTurn } from "../src/harness";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
 import { MAX_CODE_CHARS, MAX_CUE_TITLE, MAX_CUES, MAX_DURATION_MS, MAX_PROMPT_CHARS, MIN_DURATION_MS } from "../src/constants";
 import type { CueDraft, GenerateRequest } from "../src/types";
-import { buildUserMessage, SYSTEM_PROMPT } from "./prompt";
 
 // deepseek-chat 已于 2026-07-24 停用。官方文档当前默认模型是 deepseek-flash。
 export const DEEPSEEK_MODEL = "deepseek-flash";
@@ -116,8 +115,14 @@ function scrub(text: string, key: string): string {
   return hidden.replace(/\s+/g, " ").trim().slice(0, 180);
 }
 
-export async function generateFilm(key: string, input: GenerateRequest): Promise<{ code: string; cues: CueDraft[] | null }> {
-  if (!key.trim()) throw new AppError(MISSING_API_KEY_MESSAGE, 400, "missing_api_key");
+const MAX_MESSAGE_CHARS = 400_000;
+
+export async function completeChat(key: string, messages: ModelTurn[]): Promise<string> {
+  if (messages.length === 0 || messages.some((message) => !message.content.trim())) {
+    throw new AppError("请求格式不对", 400, "bad_request");
+  }
+  const total = messages.reduce((sum, message) => sum + message.content.length, 0);
+  if (total > MAX_MESSAGE_CHARS) throw new AppError("请求太大了", 400, "bad_request");
   let response: Response;
   try {
     response = await fetch(DEEPSEEK_URL, {
@@ -128,10 +133,7 @@ export async function generateFilm(key: string, input: GenerateRequest): Promise
       },
       body: JSON.stringify({
         model: DEEPSEEK_MODEL,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: buildUserMessage(input) },
-        ],
+        messages: messages.map((message) => ({ role: message.role, content: message.content })),
         thinking: { type: "disabled" },
         stream: false,
         max_tokens: 8192,
@@ -169,5 +171,10 @@ export async function generateFilm(key: string, input: GenerateRequest): Promise
   } catch {
     throw new AppError("返回内容无法识别", 502, "upstream");
   }
-  return parseFilmResponse(extractMessageContent(payload));
+  return extractMessageContent(payload);
+}
+
+export async function generateFilm(key: string, input: GenerateRequest): Promise<HarnessResult> {
+  if (!key.trim()) throw new AppError(MISSING_API_KEY_MESSAGE, 400, "missing_api_key");
+  return runHarness(input, (messages) => completeChat(key, messages));
 }

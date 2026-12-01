@@ -1,0 +1,673 @@
+use std::future::Future;
+
+use serde::{Deserialize, Serialize};
+
+use crate::deepseek::ChatMessage;
+use crate::error::CommandError;
+use crate::film::{self, CueDraft};
+use crate::patch::{self, Patch};
+use crate::prompt::{self, SYSTEM_PROMPT};
+
+pub const MAX_STEPS: u32 = 4;
+
+#[derive(Clone, Debug)]
+pub enum GenerateInput {
+    Create {
+        prompt: String,
+        duration_ms: i64,
+    },
+    Revise {
+        prompt: String,
+        time_ms: i64,
+        duration_ms: i64,
+        code: String,
+        cues: Vec<CueDraft>,
+    },
+}
+
+impl GenerateInput {
+    fn mode(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "create",
+            Self::Revise { .. } => "revise",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateBody {
+    pub mode: String,
+    pub prompt: String,
+    pub duration_ms: i64,
+    #[serde(default)]
+    pub time_ms: i64,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub cues: Vec<CueDraft>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessOutcome {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cues: Option<Vec<CueDraft>>,
+    pub steps: u32,
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+enum Interpreted {
+    Ready {
+        code: String,
+        cues: Option<Vec<CueDraft>>,
+    },
+    Rejected {
+        problem: String,
+    },
+}
+
+fn sanitize_cues(cues: Vec<CueDraft>) -> Vec<CueDraft> {
+    let mut kept = Vec::new();
+    for cue in cues {
+        if kept.len() >= 16 {
+            break;
+        }
+        let title = cue.title.trim();
+        if title.is_empty() {
+            continue;
+        }
+        kept.push(CueDraft {
+            time_ms: cue.time_ms,
+            title: title.chars().take(24).collect(),
+        });
+    }
+    kept
+}
+
+pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
+    let prompt = body.prompt.trim();
+    if prompt.is_empty() {
+        return Err(CommandError::new("需要 Prompt", "bad_request"));
+    }
+    if prompt.chars().count() > 4_000 {
+        return Err(CommandError::new("Prompt 太长", "bad_request"));
+    }
+    if body.duration_ms < 2_000 || body.duration_ms > 180_000 {
+        return Err(CommandError::new("时长不对", "bad_request"));
+    }
+    if body.mode == "create" {
+        return Ok(GenerateInput::Create {
+            prompt: prompt.to_string(),
+            duration_ms: body.duration_ms,
+        });
+    }
+    if body.mode != "revise" {
+        return Err(CommandError::new("请求格式不对", "bad_request"));
+    }
+    if body.time_ms < 0 || body.time_ms > body.duration_ms {
+        return Err(CommandError::new("时间点不对", "bad_request"));
+    }
+    if body.code.len() > film::MAX_CODE_CHARS {
+        return Err(CommandError::new("代码太长", "bad_request"));
+    }
+    Ok(GenerateInput::Revise {
+        prompt: prompt.to_string(),
+        time_ms: body.time_ms,
+        duration_ms: body.duration_ms,
+        code: body.code,
+        cues: sanitize_cues(body.cues),
+    })
+}
+
+fn interpret_full(raw: &str, original: Option<&str>) -> Interpreted {
+    match film::finalize_code(raw) {
+        Ok(code) => {
+            if let Some(source) = original {
+                if let Some(problem) = patch::shell_problem(source, &code) {
+                    return Interpreted::Rejected { problem };
+                }
+            }
+            Interpreted::Ready {
+                code,
+                cues: film::extract_cues(raw),
+            }
+        }
+        Err(problem) => Interpreted::Rejected { problem },
+    }
+}
+
+fn interpret_patch(original: &str, raw: &str) -> Interpreted {
+    let patches: Vec<Patch> = match patch::parse_patches(raw) {
+        Ok(patches) => patches,
+        Err(problem) => return Interpreted::Rejected { problem },
+    };
+    let applied = match patch::apply_patches(original, &patches) {
+        Ok(code) => code,
+        Err(problem) => return Interpreted::Rejected { problem },
+    };
+    if let Some(problem) = patch::scope_problem(original, &patches) {
+        return Interpreted::Rejected { problem };
+    }
+    match film::finalize_code(&applied) {
+        Ok(code) => {
+            if let Some(problem) = patch::shell_problem(original, &code) {
+                return Interpreted::Rejected { problem };
+            }
+            Interpreted::Ready {
+                code,
+                cues: film::extract_cues(raw),
+            }
+        }
+        Err(problem) => Interpreted::Rejected { problem },
+    }
+}
+
+fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
+    let text = raw.trim_start_matches('\u{feff}');
+    match input {
+        GenerateInput::Create { .. } => {
+            if patch::has_patch_marker(text) {
+                return Interpreted::Rejected {
+                    problem: "请输出完整的 js 代码块，不要使用 SEARCH/REPLACE。".to_string(),
+                };
+            }
+            interpret_full(text, None)
+        }
+        GenerateInput::Revise { code, .. } => {
+            if code.trim().is_empty() {
+                if patch::has_patch_marker(text) {
+                    return Interpreted::Rejected {
+                        problem: "当前还没有代码，请输出完整的 js 代码块。".to_string(),
+                    };
+                }
+                return interpret_full(text, Some(code));
+            }
+            if patch::has_patch_marker(text) {
+                return interpret_patch(code, text);
+            }
+            interpret_full(text, Some(code))
+        }
+    }
+}
+
+fn observation(problem: &str) -> String {
+    format!("校验没有通过，代码没有写入。请对照最初给出的当前代码重新输出，不要解释。\n\n问题：{problem}")
+}
+
+fn failure_kind(problem: &str) -> &'static str {
+    if problem.contains("没有命中")
+        || problem.contains("命中了")
+        || problem.contains("SEARCH 是空的")
+        || problem.contains("补丁不完整")
+    {
+        return "补丁仍未命中";
+    }
+    if problem.contains("收窄")
+        || problem.contains("几乎是整片")
+        || problem.contains("覆盖了整片")
+        || problem.contains("删掉了")
+        || problem.contains("补丁太多")
+    {
+        return "改动仍超出局部";
+    }
+    if problem.contains("禁止的库") || problem.contains("旧版 anime") {
+        return "仍含禁止的写法";
+    }
+    if problem.contains("无法解析")
+        || problem.contains("不完整")
+        || problem.contains("空函数")
+        || problem.contains("空壳")
+        || problem.contains("截断")
+    {
+        return "语法仍有错";
+    }
+    "仍未通过校验"
+}
+
+pub fn summarize_failure(problem: &str, steps: u32) -> String {
+    let retries = steps.saturating_sub(1);
+    format!(
+        "已重试 {retries} 次，{}，已保留原代码",
+        failure_kind(problem)
+    )
+}
+
+pub async fn run_harness<F, Fut>(
+    input: &GenerateInput,
+    mut complete: F,
+) -> Result<HarnessOutcome, CommandError>
+where
+    F: FnMut(&[ChatMessage]) -> Fut,
+    Fut: Future<Output = Result<String, CommandError>>,
+{
+    let mut messages = vec![
+        ChatMessage {
+            role: "system".to_string(),
+            content: SYSTEM_PROMPT.to_string(),
+        },
+        ChatMessage {
+            role: "user".to_string(),
+            content: prompt::build_user_message(input),
+        },
+    ];
+    let mut last_problem = "仍未通过校验".to_string();
+    for step in 1..=MAX_STEPS {
+        let raw = match complete(&messages).await {
+            Ok(text) => text,
+            Err(error) if error.to_string() == "没有返回代码" => String::new(),
+            Err(error) => return Err(error),
+        };
+        match interpret(input, &raw) {
+            Interpreted::Ready { code, cues } => {
+                return Ok(HarnessOutcome {
+                    ok: true,
+                    code: Some(code),
+                    cues,
+                    steps: step,
+                    mode: input.mode().to_string(),
+                    message: None,
+                });
+            }
+            Interpreted::Rejected { problem } => {
+                last_problem = problem.clone();
+                messages.push(ChatMessage {
+                    role: "assistant".to_string(),
+                    content: raw,
+                });
+                messages.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: observation(&problem),
+                });
+            }
+        }
+    }
+    Ok(HarnessOutcome {
+        ok: false,
+        code: None,
+        cues: None,
+        steps: MAX_STEPS,
+        mode: input.mode().to_string(),
+        message: Some(summarize_failure(&last_problem, MAX_STEPS)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_body, run_harness, GenerateBody, GenerateInput, MAX_STEPS};
+    use crate::check::check_structure;
+    use crate::deepseek::ChatMessage;
+    use crate::error::CommandError;
+    use crate::film::{finalize_code, CueDraft};
+    use crate::patch::apply_patches;
+    use std::future::Future;
+    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+
+    const FILM: &str = "const box = document.createElement(\"div\");\nbox.style.cssText = \"position:absolute;left:80px;top:180px;width:120px;height:120px;background:#d7dbe2;\";\nroot.appendChild(box);\nconst label = document.createElement(\"div\");\nlabel.textContent = \"开场\";\nlabel.style.cssText = \"position:absolute;left:80px;top:80px;color:#f3f4f6;font-size:28px;\";\nroot.appendChild(label);\nconst tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 460, duration: 900, ease: \"outCubic\" }, 400);\ntl.add(label, { opacity: [0, 1], duration: 400 }, 200);\nreturn tl;";
+    const LINE: &str = "tl.add(box, { x: 460, duration: 900, ease: \"outCubic\" }, 400);";
+    const FASTER: &str = "tl.add(box, { x: 460, duration: 500, ease: \"outCubic\" }, 400);";
+    const CSS: &str = "box.style.cssText = \"position:absolute;left:80px;top:180px;width:120px;height:120px;background:#d7dbe2;\";";
+
+    fn ready<T>(future: impl Future<Output = T>) -> T {
+        fn noop(_: *const ()) {}
+        fn clone(ptr: *const ()) -> RawWaker {
+            RawWaker::new(ptr, &VTABLE)
+        }
+        static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+        let mut context = Context::from_waker(&waker);
+        let mut future = std::pin::pin!(future);
+        for _ in 0..32 {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+        }
+        panic!("harness future did not finish");
+    }
+
+    struct Script {
+        responses: Vec<String>,
+        seen: Vec<Vec<ChatMessage>>,
+        cursor: usize,
+    }
+
+    impl Script {
+        fn new(responses: Vec<String>) -> Self {
+            Self {
+                responses,
+                seen: Vec::new(),
+                cursor: 0,
+            }
+        }
+
+        fn reply(&mut self, messages: &[ChatMessage]) -> Result<String, CommandError> {
+            self.seen.push(messages.to_vec());
+            let text = self
+                .responses
+                .get(self.cursor)
+                .cloned()
+                .expect("unexpected model call");
+            self.cursor += 1;
+            Ok(text)
+        }
+    }
+
+    fn drive(
+        input: &GenerateInput,
+        script: &mut Script,
+    ) -> Result<super::HarnessOutcome, CommandError> {
+        ready(run_harness(input, |messages| {
+            std::future::ready(script.reply(messages))
+        }))
+    }
+
+    fn create_input() -> GenerateInput {
+        GenerateInput::Create {
+            prompt: "方块向右移动".to_string(),
+            duration_ms: 12_000,
+        }
+    }
+
+    fn revise_input(code: &str) -> GenerateInput {
+        GenerateInput::Revise {
+            prompt: "再快一点".to_string(),
+            time_ms: 400,
+            duration_ms: 12_000,
+            code: code.to_string(),
+            cues: vec![CueDraft {
+                time_ms: 0,
+                title: "开场".to_string(),
+            }],
+        }
+    }
+
+    fn fenced(code: &str, cues: &str) -> String {
+        format!("```js\n{code}\n```\n```json\n{cues}\n```")
+    }
+
+    fn patch(search: &str, replace: &str) -> String {
+        format!("<<<<<<< SEARCH\n{search}\n=======\n{replace}\n>>>>>>> REPLACE")
+    }
+
+    fn joined(messages: &[ChatMessage]) -> String {
+        messages
+            .iter()
+            .map(|message| message.content.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn structure_accepts_the_film_and_rejects_shells() {
+        assert_eq!(check_structure(FILM), None);
+        assert_eq!(finalize_code(FILM).as_deref(), Ok(FILM));
+        assert!(check_structure("function setup() {}\nreturn root;")
+            .unwrap()
+            .contains("空函数体"));
+        assert_eq!(
+            check_structure(&FILM.replace("}, 400);", "}, 400;")),
+            Some("代码不完整：括号没有成对。")
+        );
+        let commented = format!("// anime.timeline() 不要这样写\n{FILM}");
+        assert!(finalize_code(&commented).is_ok());
+    }
+
+    #[test]
+    fn patches_apply_in_order_and_reject_bad_search() {
+        let sequential = apply_patches(
+            "one two",
+            &[
+                crate::patch::Patch {
+                    search: "one".to_string(),
+                    replace: "ONE".to_string(),
+                },
+                crate::patch::Patch {
+                    search: "ONE".to_string(),
+                    replace: "TWO".to_string(),
+                },
+            ],
+        )
+        .expect("apply");
+        assert_eq!(sequential, "TWO two");
+        let missed = apply_patches(
+            FILM,
+            &[crate::patch::Patch {
+                search: "tl.add(box, { x: 1 }, 0);".to_string(),
+                replace: FASTER.to_string(),
+            }],
+        )
+        .expect_err("miss");
+        assert!(missed.contains("没有命中原代码"));
+        let duplicated = FILM.replace(
+            "root.appendChild(box);",
+            "root.appendChild(box);\nroot.appendChild(box);",
+        );
+        let many = apply_patches(
+            &duplicated,
+            &[crate::patch::Patch {
+                search: "root.appendChild(box);".to_string(),
+                replace: "root.appendChild(label);".to_string(),
+            }],
+        )
+        .expect_err("multi");
+        assert!(many.contains("命中了 2 处"));
+    }
+
+    #[test]
+    fn create_passes_on_the_first_step() {
+        let mut script = Script::new(vec![fenced(FILM, r#"[{"timeMs":0,"title":"开场"}]"#)]);
+        let result = drive(&create_input(), &mut script).expect("run");
+        assert!(result.ok);
+        assert_eq!(result.steps, 1);
+        assert_eq!(result.mode, "create");
+        assert_eq!(result.code.as_deref(), Some(FILM));
+        assert_eq!(result.cues.as_ref().map(|cues| cues.len()), Some(1));
+        assert_eq!(script.cursor, 1);
+        assert!(script.seen[0][0].content.contains("<<<<<<< SEARCH"));
+    }
+
+    #[test]
+    fn revise_patch_passes_on_the_first_step() {
+        let input = revise_input(FILM);
+        let response = format!(
+            "{}\n```json\n[{{\"timeMs\":0,\"title\":\"开场\"}},{{\"timeMs\":400,\"title\":\"滑过\"}}]\n```\n{}",
+            patch(LINE, FASTER),
+            patch("label.textContent = \"开场\";", "label.textContent = \"滑过\";")
+        );
+        let mut script = Script::new(vec![response]);
+        let result = drive(&input, &mut script).expect("run");
+        let code = result.code.expect("code");
+        assert!(result.ok && result.steps == 1 && result.mode == "revise");
+        assert!(code.contains("duration: 500"));
+        assert!(code.contains("label.textContent = \"滑过\";"));
+        assert!(code.contains("createTimeline"));
+        assert!(!code.contains("duration: 900"));
+        assert!(result.cues.unwrap().iter().any(|cue| cue.title == "滑过"));
+        match &input {
+            GenerateInput::Revise { code, .. } => assert_eq!(code, FILM),
+            _ => panic!("revise"),
+        }
+    }
+
+    #[test]
+    fn search_miss_is_fed_back_and_then_repaired() {
+        let mut script = Script::new(vec![
+            patch("tl.add(box, { x: 1 }, 0);", FASTER),
+            patch(LINE, FASTER),
+        ]);
+        let result = drive(&revise_input(FILM), &mut script).expect("run");
+        assert!(result.ok && result.steps == 2);
+        assert!(result.code.unwrap().contains("duration: 500"));
+        let feedback = joined(&script.seen[1]);
+        assert!(feedback.contains("校验没有通过"));
+        assert!(feedback.contains("没有命中原代码"));
+        assert!(script.seen[1]
+            .iter()
+            .any(|message| message.role == "assistant" && message.content.contains("x: 1")));
+    }
+
+    #[test]
+    fn repeated_search_is_fed_back_and_then_repaired() {
+        let duplicated = FILM.replace(
+            "root.appendChild(box);",
+            "root.appendChild(box);\nroot.appendChild(box);",
+        );
+        let mut script = Script::new(vec![
+            patch("root.appendChild(box);", "root.appendChild(label);"),
+            patch(
+                "root.appendChild(box);\nroot.appendChild(box);",
+                "root.appendChild(box);",
+            ),
+        ]);
+        let result = drive(&revise_input(&duplicated), &mut script).expect("run");
+        let code = result.code.expect("code");
+        assert!(result.ok && result.steps == 2);
+        assert_eq!(code.matches("root.appendChild(box);").count(), 1);
+        assert!(joined(&script.seen[1]).contains("命中了 2 处"));
+    }
+
+    #[test]
+    fn truncated_patch_is_fed_back_and_then_repaired() {
+        let broken = patch(
+            LINE,
+            "tl.add(box, { x: 460, duration: 500, ease: \"outCubic\" }, 400;",
+        );
+        let mut script = Script::new(vec![broken, patch(LINE, FASTER)]);
+        let result = drive(&revise_input(FILM), &mut script).expect("run");
+        assert!(result.ok && result.steps == 2);
+        assert!(result.code.unwrap().contains("duration: 500"));
+        assert!(joined(&script.seen[1]).contains("括号没有成对"));
+    }
+
+    #[test]
+    fn gsap_is_rejected_then_a_clean_program_is_kept() {
+        let banned = fenced(
+            "const box = document.createElement(\"div\");\nroot.appendChild(box);\ngsap.to(box, { x: 120, duration: 400 });\nreturn root;",
+            "[]",
+        );
+        let mut script = Script::new(vec![banned, fenced(FILM, "[]")]);
+        let result = drive(&create_input(), &mut script).expect("run");
+        let code = result.code.expect("code");
+        assert!(result.ok && result.steps == 2);
+        assert!(!code.contains("gsap") && code.contains("createTimeline"));
+        assert!(joined(&script.seen[1]).contains("禁止的库"));
+    }
+
+    #[test]
+    fn legacy_anime_is_rejected_and_the_original_stays_the_base() {
+        let legacy = patch(
+            "const tl = createTimeline({ autoplay: false });",
+            "const tl = anime.timeline({ autoplay: false });",
+        );
+        let fixed = patch(
+            LINE,
+            "tl.add(box, { x: 460, duration: 700, ease: \"outCubic\" }, 400);",
+        );
+        let mut script = Script::new(vec![legacy, fixed]);
+        let result = drive(&revise_input(FILM), &mut script).expect("run");
+        let code = result.code.expect("code");
+        assert!(result.ok && result.steps == 2);
+        assert!(code.contains("duration: 700"));
+        assert!(code.contains("createTimeline") && !code.contains("anime"));
+        assert!(joined(&script.seen[1]).contains("旧版 anime"));
+    }
+
+    #[test]
+    fn an_oversized_patch_must_be_narrowed() {
+        let mut script = Script::new(vec![
+            patch(FILM, &FILM.replace("duration: 900", "duration: 500")),
+            patch(LINE, FASTER),
+        ]);
+        let result = drive(&revise_input(FILM), &mut script).expect("run");
+        assert!(result.ok && result.steps == 2);
+        assert!(joined(&script.seen[1]).contains("几乎是整片"));
+    }
+
+    #[test]
+    fn deleting_and_hollow_rewrites_are_rejected() {
+        let mut deleted = Script::new(vec![patch(CSS, ""), patch(LINE, FASTER)]);
+        let deleted_result = drive(&revise_input(FILM), &mut deleted).expect("delete");
+        assert!(deleted_result.ok && deleted_result.steps == 2);
+        assert!(joined(&deleted.seen[1]).contains("删掉了"));
+
+        let mut hollow = Script::new(vec![fenced("return root;", "[]"), patch(LINE, FASTER)]);
+        let hollow_result = drive(&revise_input(FILM), &mut hollow).expect("shell");
+        assert!(hollow_result.ok && hollow_result.steps == 2);
+        assert!(joined(&hollow.seen[1]).contains("截成空壳"));
+    }
+
+    #[test]
+    fn the_loop_stops_at_four_steps_and_does_not_invent_code() {
+        let broken = patch(
+            LINE,
+            "tl.add(box, { x: 460, duration: 500, ease: \"outCubic\" }, 400;",
+        );
+        let input = revise_input(FILM);
+        let mut script = Script::new(vec![broken.clone(), broken.clone(), broken.clone(), broken]);
+        let result = drive(&input, &mut script).expect("stop");
+        assert!(!result.ok);
+        assert_eq!(result.steps, MAX_STEPS);
+        assert_eq!(
+            result.message.as_deref(),
+            Some("已重试 3 次，语法仍有错，已保留原代码")
+        );
+        assert!(result.code.is_none());
+        let json = serde_json::to_string(&result).expect("json");
+        assert!(!json.contains("\"code\""));
+        assert_eq!(script.cursor, 4);
+        match input {
+            GenerateInput::Revise { code, .. } => assert_eq!(code, FILM),
+            _ => panic!("revise"),
+        }
+    }
+
+    #[test]
+    fn a_transport_error_stops_the_loop() {
+        let mut calls = 0;
+        let input = revise_input(FILM);
+        let error = ready(run_harness(&input, |_messages| {
+            calls += 1;
+            std::future::ready(if calls == 1 {
+                Ok(patch("missing", "x"))
+            } else {
+                Err(CommandError::new("请求超时", "timeout"))
+            })
+        }))
+        .expect_err("timeout");
+        assert_eq!(error.to_string(), "请求超时");
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn a_same_sized_full_rewrite_is_still_accepted() {
+        let rewritten = FILM.replace("duration: 900", "duration: 500");
+        let mut script = Script::new(vec![fenced(&rewritten, "[]")]);
+        let result = drive(&revise_input(FILM), &mut script).expect("rewrite");
+        let code = result.code.expect("code");
+        assert!(result.ok && result.steps == 1);
+        assert!(code.contains("duration: 500") && code.contains("return tl;"));
+    }
+
+    #[test]
+    fn prompt_carries_the_code_and_bad_requests_stop() {
+        let message = crate::prompt::build_user_message(&revise_input(FILM));
+        assert!(message.contains(FILM));
+        assert!(message.contains("SEARCH/REPLACE"));
+        assert!(message.contains("400"));
+        let error = parse_body(GenerateBody {
+            mode: "create".to_string(),
+            prompt: "  ".to_string(),
+            duration_ms: 12_000,
+            time_ms: 0,
+            code: String::new(),
+            cues: Vec::new(),
+        })
+        .expect_err("prompt");
+        assert_eq!(error.to_string(), "需要 Prompt");
+    }
+}

@@ -66,6 +66,7 @@ assert(rustDeepseek.includes('pub const MODEL: &str = "deepseek-flash";'), "rust
 assert(rustDeepseek.includes('pub const URL: &str = "https://api.deepseek.com/chat/completions";'), "rust url");
 assert(SYSTEM_PROMPT.includes("anime.js"), "prompt library");
 assert(/GSAP|gsap/.test(SYSTEM_PROMPT), "prompt ban");
+assert(SYSTEM_PROMPT.includes("<<<<<<< SEARCH"), "prompt patch");
 
 const userMessage = buildUserMessage({ mode: "create", prompt: "方块向右移动", durationMs: 12_000 });
 assert(userMessage.includes("方块向右移动") && userMessage.includes("参考分割"), "user message");
@@ -79,6 +80,12 @@ const reviseMessage = buildUserMessage({
   cues: [{ timeMs: 0, title: "开场" }],
 });
 assert(reviseMessage.includes("return root;") && reviseMessage.includes("再快一点") && reviseMessage.includes("4000"), "revise sees the film");
+assert(reviseMessage.includes("SEARCH/REPLACE"), "revise asks for a patch");
+const rustPrompt = readFileSync(path.join(process.cwd(), "src-tauri/src/prompt.rs"), "utf8");
+assert(rustPrompt.includes("<<<<<<< SEARCH"), "rust prompt patch");
+assert(rustPrompt.includes("anime.timeline()"), "rust prompt anime");
+const rustHarness = readFileSync(path.join(process.cwd(), "src-tauri/src/harness.rs"), "utf8");
+assert(rustHarness.includes("const MAX_STEPS: u32 = 4"), "rust step cap");
 
 const fenced = prepareSegmentCode("说明\n```js\nconst box = 1;\nreturn box;\n```\n");
 assert(fenced === "const box = 1;\nreturn box;", "extract fence");
