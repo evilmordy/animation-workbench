@@ -61,7 +61,10 @@ fn publish(catalog: &providers::Catalog) -> Result<PublicCatalog, CommandError> 
 }
 
 #[tauri::command]
-pub fn list_providers(app: tauri::AppHandle, session: tauri::State<'_, Session>) -> Result<PublicCatalog, CommandError> {
+pub fn list_providers(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+) -> Result<PublicCatalog, CommandError> {
     let _guard = lock(&session.providers);
     let (_path, catalog) = load_providers(&app)?;
     publish(&catalog)
@@ -76,8 +79,7 @@ pub fn save_provider(
     let _guard = lock(&session.providers);
     let (path, catalog) = load_providers(&app)?;
     let planned = providers::prepare_save(&catalog, &input, &providers::new_id())?;
-    providers::store_catalog(&path, &planned.catalog)?;
-    providers::write_secret(&KeyringStore, &planned)?;
+    providers::commit_save(&path, &KeyringStore, &planned)?;
     publish(&planned.catalog)
 }
 
@@ -102,8 +104,7 @@ pub fn delete_provider(
 ) -> Result<PublicCatalog, CommandError> {
     let _guard = lock(&session.providers);
     let (path, catalog) = load_providers(&app)?;
-    let next = providers::delete_provider(&catalog, &KeyringStore, id.trim())?;
-    providers::store_catalog(&path, &next)?;
+    let next = providers::commit_delete(&path, &KeyringStore, &catalog, id.trim())?;
     publish(&next)
 }
 
@@ -187,11 +188,17 @@ pub async fn generate(
             return Err(CommandError::new("未配置模型", "missing_api_key"));
         }
         let normalized = providers::normalize_base_url(&provider.base_url)?;
-        let key = providers::resolve_secret(&KeyringStore, &provider.id, &env_key())?.unwrap_or_default();
+        let key =
+            providers::resolve_secret(&KeyringStore, &provider.id, &env_key())?.unwrap_or_default();
         if key.is_empty() && !normalized.local {
             return Err(CommandError::new("未配置 API", "missing_api_key"));
         }
-        (key, normalized.chat_url, provider.model.clone(), normalized.thinking)
+        (
+            key,
+            normalized.chat_url,
+            provider.model.clone(),
+            normalized.thinking,
+        )
     };
     let builtin = skills::builtin_skills_dir(&app);
     let user = skills::user_skills_dir(&app)?;
@@ -210,7 +217,10 @@ pub async fn generate(
 #[tauri::command]
 pub fn list_skills(app: tauri::AppHandle) -> Result<SkillCatalog, CommandError> {
     let user = skills::user_skills_dir(&app)?;
-    Ok(skills::list_skills(&skills::builtin_skills_dir(&app), Some(&user)))
+    Ok(skills::list_skills(
+        &skills::builtin_skills_dir(&app),
+        Some(&user),
+    ))
 }
 
 #[tauri::command]

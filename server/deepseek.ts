@@ -11,14 +11,10 @@ import {
   MIN_CLIP_MS,
   MIN_DURATION_MS,
 } from "../src/constants";
-import { PRESET_BASE_INPUT, PRESET_MODEL, buildChatBody, normalizeBaseUrl, scrubText } from "../src/providers";
+import { buildChatBody, scrubText } from "../src/providers";
 import { readSkillSlugs } from "../src/skills";
 import type { CueDraft, GenerateRequest } from "../src/types";
 import { loadSkillTexts } from "./skills";
-
-// deepseek-chat 已于 2026-07-24 停用。官方文档当前默认模型是 deepseek-flash。
-export const DEEPSEEK_MODEL = PRESET_MODEL;
-export const DEEPSEEK_URL = normalizeBaseUrl(PRESET_BASE_INPUT).chatUrl;
 
 export type ChatTarget = {
   key: string;

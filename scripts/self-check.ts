@@ -5,8 +5,9 @@ import path from "node:path";
 import { finalizeModelCode, prepareSegmentCode } from "../src/code";
 import { findBannedLibrary } from "../src/guard";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
-import { MIN_CLIP_MS, MIN_GAP_MS } from "../src/constants";
-import { parseFilmResponse } from "../src/film";
+import { MAX_CUE_TITLE, MIN_CLIP_MS, MIN_GAP_MS } from "../src/constants";
+import { parseFilmResponse, requestContextKey } from "../src/film";
+import { readSkillCatalog } from "../src/api";
 import {
   addBreakpoint,
   addClip,
@@ -34,7 +35,8 @@ import {
   parseSkillMarkdown,
 } from "../src/skills";
 import { listSkills, loadSkillTexts } from "../server/skills";
-import { DEEPSEEK_MODEL, DEEPSEEK_URL, extractMessageContent, parseGenerateRequest, resolveApiKey } from "../server/deepseek";
+import { extractMessageContent, parseGenerateRequest, resolveApiKey } from "../server/deepseek";
+import { PRESET_BASE_INPUT, PRESET_MODEL, normalizeBaseUrl } from "../src/providers";
 import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
@@ -76,8 +78,8 @@ try {
   else process.env.AWB_VISION_API_KEY = previousFallback;
 }
 
-assert(DEEPSEEK_MODEL === "deepseek-flash", "model");
-assert(DEEPSEEK_URL === "https://api.deepseek.com/v1/chat/completions", "url");
+assert(PRESET_MODEL === "deepseek-flash", "model");
+assert(normalizeBaseUrl(PRESET_BASE_INPUT).chatUrl === "https://api.deepseek.com/v1/chat/completions", "url");
 const rustProviders = readFileSync(path.join(process.cwd(), "src-tauri/src/providers.rs"), "utf8");
 assert(rustProviders.includes('pub const PRESET_MODEL: &str = "deepseek-flash";'), "rust model");
 assert(rustProviders.includes('pub const PRESET_BASE: &str = "https://api.deepseek.com";'), "rust preset");
@@ -110,7 +112,9 @@ const clipMessage = buildUserMessage({
 assert(clipMessage.includes("整段逻辑重写") && clipMessage.includes("叙事和动画逻辑"), "clip rewrite");
 assert(clipMessage.includes("保持连贯") && clipMessage.includes("2000") && clipMessage.includes("6000"), "clip range");
 assert(clipMessage.includes("return root;") && clipMessage.includes("SEARCH/REPLACE"), "clip sees the film");
+assert(SYSTEM_PROMPT.includes(`不超过 ${MAX_CUE_TITLE} 个字`), "cue title limit");
 const rustPrompt = readFileSync(path.join(process.cwd(), "src-tauri/src/prompt.rs"), "utf8");
+assert(rustPrompt.includes(`不超过 ${MAX_CUE_TITLE} 个字`), "rust cue title limit");
 assert(rustPrompt.includes("<<<<<<< SEARCH"), "rust prompt patch");
 assert(rustPrompt.includes("anime.timeline()"), "rust prompt anime");
 assert(rustPrompt.includes("整段逻辑重写") && rustPrompt.includes("保持连贯"), "rust clip prompt");
@@ -121,6 +125,32 @@ const fenced = prepareSegmentCode("说明\n```js\nconst box = 1;\nreturn box;\n`
 assert(fenced === "const box = 1;\nreturn box;", "extract fence");
 const unwrapped = prepareSegmentCode("function segment(root) {\n  return root;\n}");
 assert(unwrapped === "return root;", "unwrap");
+const unwrappedArrow = prepareSegmentCode("const play = async (root) => {\n  return root;\n};");
+assert(unwrappedArrow === "return root;", "unwrap arrow");
+let awaited = false;
+try {
+  finalizeModelCode("await animate(root, { opacity: 1 });\nreturn root;");
+} catch (error) {
+  awaited = error instanceof Error && error.message.startsWith("无法解析");
+}
+assert(awaited, "top-level await");
+assert(requestContextKey("create", 12_000) === "create:12000", "create context");
+assert(
+  requestContextKey("revise", 12_000, { id: "b", timeMs: 400 }) === "revise:12000:b:400",
+  "revise context",
+);
+assert(requestContextKey("revise", 12_000, null) === "revise:missing", "missing point");
+assert(
+  requestContextKey("revise-clip", 8_000, { id: "c", startMs: 1_000, endMs: 3_000 }) === "clip:8000:c:1000:3000",
+  "clip context",
+);
+const catalogPayload = readSkillCatalog({
+  skills: [{ slug: "clean", name: "Clean", description: "说明", source: "user" }],
+  errors: [{ slug: "bad", message: "无法读取风格目录" }, { message: "  " }],
+});
+assert(catalogPayload.skills.length === 1 && catalogPayload.skills[0]?.source === "user", "skill catalog");
+assert(catalogPayload.errors.length === 1 && catalogPayload.errors[0]?.message === "无法读取风格目录", "skill errors");
+assert(readSkillCatalog({ skills: [] }).errors.length === 0, "skill errors default");
 
 const valid = `
 const box = document.createElement("div");
@@ -378,15 +408,12 @@ delete process.env.DEEPSEEK_API_KEY;
 delete process.env.AWB_VISION_API_KEY;
 const store = createProviderStore({});
 try {
-  const statusResponse = mockResponse();
-  const handledStatus = await handleApi(
+  const retired = await handleApi(
     { method: "GET", url: "/api/status" } as IncomingMessage,
-    statusResponse as unknown as ServerResponse,
+    mockResponse() as unknown as ServerResponse,
     store,
   );
-  assert(handledStatus && statusResponse.statusCode === 200, "status status");
-  const statusBody = JSON.parse(statusResponse.body) as { hasApiKey: boolean; model: string };
-  assert(statusBody.hasApiKey === false && statusBody.model === "deepseek-flash", "status body");
+  assert(retired === false, "status route is gone");
 
   const missingResponse = mockResponse();
   const handledMissing = await handleApi(

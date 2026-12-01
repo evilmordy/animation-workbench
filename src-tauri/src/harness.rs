@@ -49,7 +49,9 @@ impl GenerateInput {
 
     pub fn skills(&self) -> &[String] {
         match self {
-            Self::Create { skills, .. } | Self::Revise { skills, .. } | Self::ReviseClip { skills, .. } => skills,
+            Self::Create { skills, .. }
+            | Self::Revise { skills, .. }
+            | Self::ReviseClip { skills, .. } => skills,
         }
     }
 }
@@ -471,6 +473,17 @@ mod tests {
     }
 
     #[test]
+    fn top_level_await_is_fed_back_inside_the_loop() {
+        let bad = "const play = async (root) => {\n  await animate(root, { opacity: 1 });\n  return root;\n};";
+        let mut script = Script::new(vec![fenced(bad, "[]"), fenced(FILM, "[]")]);
+        let result = drive(&create_input(), &mut script).expect("run");
+        assert!(result.ok);
+        assert_eq!(result.steps, 2);
+        assert!(joined(&script.seen[1]).contains("无法解析"));
+        assert_eq!(result.code.as_deref(), Some(FILM));
+    }
+
+    #[test]
     fn patches_apply_in_order_and_reject_bad_search() {
         let sequential = apply_patches(
             "one two",
@@ -841,10 +854,9 @@ mod tests {
 
     #[test]
     fn requests_without_skills_stay_compatible_and_only_selected_text_is_injected() {
-        let body: GenerateBody = serde_json::from_str(
-            r#"{"mode":"create","prompt":"淡入","durationMs":12000}"#,
-        )
-        .expect("json");
+        let body: GenerateBody =
+            serde_json::from_str(r#"{"mode":"create","prompt":"淡入","durationMs":12000}"#)
+                .expect("json");
         assert!(body.skills.is_empty());
         let input = parse_body(body).expect("parse");
         assert!(input.skills().is_empty());

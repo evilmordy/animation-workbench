@@ -11,16 +11,6 @@ pub enum StoredKey {
     Unavailable,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn resolve_api_key(stored: &StoredKey, env_value: Option<&str>) -> Option<String> {
-    if let StoredKey::Present(value) = stored {
-        if let Some(trimmed) = nonempty(value) {
-            return Some(trimmed);
-        }
-    }
-    env_value.and_then(nonempty)
-}
-
 fn nonempty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -89,6 +79,16 @@ impl SecretStore for KeyringStore {
     fn remove(&self, account: &str) -> Result<(), ()> {
         delete_account(account).map_err(|_| ())
     }
+}
+
+#[cfg(test)]
+fn resolve_api_key(stored: &StoredKey, env_value: Option<&str>) -> Option<String> {
+    if let StoredKey::Present(value) = stored {
+        if let Some(trimmed) = nonempty(value) {
+            return Some(trimmed);
+        }
+    }
+    env_value.and_then(nonempty)
 }
 
 #[cfg(test)]

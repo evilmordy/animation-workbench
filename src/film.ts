@@ -33,6 +33,20 @@ export function extractCues(raw: string): CueDraft[] | null {
   return parseCueArray(tail[1] ?? "");
 }
 
+export function requestContextKey(
+  mode: "create" | "revise" | "revise-clip",
+  durationMs: number,
+  target: { id: string; timeMs: number } | { id: string; startMs: number; endMs: number } | null = null,
+): string {
+  if (mode === "create") return `create:${durationMs}`;
+  if (mode === "revise") {
+    if (!target || !("timeMs" in target)) return "revise:missing";
+    return `revise:${durationMs}:${target.id}:${target.timeMs}`;
+  }
+  if (!target || !("startMs" in target)) return "clip:missing";
+  return `clip:${durationMs}:${target.id}:${target.startMs}:${target.endMs}`;
+}
+
 export function parseFilmResponse(raw: string): { code: string; cues: CueDraft[] | null } {
   return {
     code: finalizeModelCode(raw),

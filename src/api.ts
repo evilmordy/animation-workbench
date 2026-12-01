@@ -1,4 +1,4 @@
-import type { SkillCatalog, SkillInfo, SkillSource } from "./skills";
+import type { SkillCatalog, SkillInfo, SkillIssue, SkillSource } from "./skills";
 import type { CueDraft, GenerateRequest } from "./types";
 import { invokeCommand, isDesktop, readFailure } from "./tauri";
 
@@ -218,9 +218,21 @@ async function requestFilmDesktop(input: GenerateRequest): Promise<FilmResult> {
   }
 }
 
-function readSkillCatalog(payload: unknown): SkillCatalog {
+function readSkillIssues(value: unknown): SkillIssue[] {
+  if (!Array.isArray(value)) return [];
+  const issues: SkillIssue[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as { slug?: unknown; message?: unknown };
+    if (typeof record.message !== "string" || !record.message.trim()) continue;
+    issues.push({ slug: typeof record.slug === "string" ? record.slug : "", message: record.message.trim() });
+  }
+  return issues;
+}
+
+export function readSkillCatalog(payload: unknown): SkillCatalog {
   if (!payload || typeof payload !== "object") throw new ApiError("无法读取风格", "skills");
-  const body = payload as { skills?: unknown };
+  const body = payload as { skills?: unknown; errors?: unknown };
   if (!Array.isArray(body.skills)) throw new ApiError("无法读取风格", "skills");
   const skills: SkillInfo[] = [];
   for (const item of body.skills) {
@@ -232,7 +244,7 @@ function readSkillCatalog(payload: unknown): SkillCatalog {
     const source: SkillSource = record.source === "user" ? "user" : "builtin";
     skills.push({ slug: record.slug, name: record.name, description: record.description, source });
   }
-  return { skills, errors: [] };
+  return { skills, errors: readSkillIssues(body.errors) };
 }
 
 export async function fetchSkills(): Promise<SkillCatalog> {

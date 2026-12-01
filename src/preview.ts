@@ -21,6 +21,7 @@ type Film = {
   durationMs: number;
   host: HTMLElement;
   seek: (ms: number) => void;
+  error: string;
 };
 
 const SHADOW_CSS = `
@@ -57,7 +58,8 @@ stage.style.height = `${STAGE_HEIGHT}px`;
 let film: Film | null = null;
 
 function post(message: PreviewToHost) {
-  window.parent.postMessage(message, window.location.origin);
+  if (window.parent === window) return;
+  window.parent.postMessage(message, "*");
 }
 
 function remember(created: Seekable[], value: unknown) {
@@ -127,25 +129,26 @@ function mountFilm(code: string, durationMs: number, revision: number): Film {
   shadow.append(style, root);
 
   let seek = (_ms: number) => {};
+  let error = "";
   const source = code.trim();
   if (source) {
     const banned = findBannedLibrary(source);
     if (banned) {
-      const message = `已拒绝：${banned}`;
-      showNote(root, message);
-      post({ type: "error", revision, message });
+      error = `已拒绝：${banned}`;
+      showNote(root, error);
+      post({ type: "error", revision, message: error });
     } else {
       try {
         seek = runFilm(root, durationMs, finalizeModelCode(source));
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "运行失败";
-        showNote(root, message);
-        post({ type: "error", revision, message });
+      } catch (caught) {
+        error = caught instanceof Error ? caught.message : "运行失败";
+        showNote(root, error);
+        post({ type: "error", revision, message: error });
       }
     }
   }
 
-  return { code, durationMs, host, seek };
+  return { code, durationMs, host, seek, error };
 }
 
 function applyFilm(code: string, durationMs: number, timeMs: number, revision: number) {
@@ -153,12 +156,14 @@ function applyFilm(code: string, durationMs: number, timeMs: number, revision: n
     film?.host.remove();
     film = mountFilm(code, durationMs, revision);
     stage.append(film.host);
+  } else if (film.error) {
+    post({ type: "error", revision, message: film.error });
   }
   film.seek(timeMs);
 }
 
 function onMessage(event: MessageEvent) {
-  if (event.origin !== window.location.origin || event.source !== window.parent) return;
+  if (window.parent === window || event.source !== window.parent || event.origin === "null") return;
   const data = event.data as Partial<HostToPreview> | null;
   if (!data || typeof data !== "object") return;
   if (data.type === "film" && typeof data.code === "string" && typeof data.revision === "number") {

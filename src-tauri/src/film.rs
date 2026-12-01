@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::check::{check_structure, find_banned_library, find_legacy_anime, has_root};
+use crate::syntax::function_body_syntax;
 
 pub const MAX_CODE_CHARS: usize = 50_000;
 const MAX_CUES: usize = 16;
@@ -75,6 +76,13 @@ pub fn extract_code(raw: &str) -> String {
 
 fn unwrap_function(code: &str) -> String {
     let trimmed = code.trim();
+    if let Some(body) = unwrap_function_body(trimmed) {
+        return body;
+    }
+    unwrap_arrow_body(trimmed).unwrap_or_else(|| trimmed.to_string())
+}
+
+fn unwrap_function_body(trimmed: &str) -> Option<String> {
     let mut rest = trimmed;
     if let Some(stripped) = rest.strip_prefix("export default ") {
         rest = stripped.trim_start();
@@ -82,27 +90,91 @@ fn unwrap_function(code: &str) -> String {
     if let Some(stripped) = rest.strip_prefix("async ") {
         rest = stripped.trim_start();
     }
-    let Some(after) = rest.strip_prefix("function") else {
-        return trimmed.to_string();
-    };
-    let after = after.trim_start();
-    let Some(open) = after.find('(') else {
-        return trimmed.to_string();
-    };
-    let Some(close) = after[open..].find(')') else {
-        return trimmed.to_string();
-    };
+    let after = rest.strip_prefix("function")?.trim_start();
+    let open = after.find('(')?;
+    let close = after[open..].find(')')?;
     let after_params = after[open + close + 1..].trim_start();
-    let Some(body) = after_params.strip_prefix('{') else {
-        return trimmed.to_string();
-    };
-    let Some(end) = body.rfind('}') else {
-        return trimmed.to_string();
-    };
+    let body = after_params.strip_prefix('{')?;
+    let end = body.rfind('}')?;
     if !body[end + 1..].trim().is_empty() {
-        return trimmed.to_string();
+        return None;
     }
-    body[..end].trim().to_string()
+    Some(body[..end].trim().to_string())
+}
+
+fn unwrap_arrow_body(trimmed: &str) -> Option<String> {
+    let mut index = skip_ws(trimmed, 0);
+    let keyword = ["const", "let", "var"]
+        .into_iter()
+        .find(|keyword| keyword_at(trimmed, index, keyword))?;
+    index = skip_ws(trimmed, index + keyword.len());
+    let ident = ident_at(trimmed, index)?;
+    index = skip_ws(trimmed, ident);
+    if trimmed.as_bytes().get(index) != Some(&b'=') {
+        return None;
+    }
+    index = skip_ws(trimmed, index + 1);
+    if keyword_at(trimmed, index, "async") {
+        index = skip_ws(trimmed, index + "async".len());
+    }
+    if trimmed.as_bytes().get(index) != Some(&b'(') {
+        return None;
+    }
+    index += 1;
+    while index < trimmed.len() && trimmed.as_bytes()[index] != b')' {
+        index += 1;
+    }
+    if trimmed.as_bytes().get(index) != Some(&b')') {
+        return None;
+    }
+    index = skip_ws(trimmed, index + 1);
+    if !trimmed[index..].starts_with("=>") {
+        return None;
+    }
+    index = skip_ws(trimmed, index + 2);
+    let body = trimmed[index..].strip_prefix('{')?;
+    let end = body.rfind('}')?;
+    let tail = body[end + 1..].trim();
+    if !tail.is_empty() && tail != ";" {
+        return None;
+    }
+    Some(body[..end].trim().to_string())
+}
+
+fn keyword_at(text: &str, index: usize, keyword: &str) -> bool {
+    let Some(rest) = text.get(index..) else {
+        return false;
+    };
+    let Some(stripped) = rest.strip_prefix(keyword) else {
+        return false;
+    };
+    stripped
+        .chars()
+        .next()
+        .is_none_or(|char| !char.is_ascii_alphanumeric() && char != '_' && char != '$')
+}
+
+fn ident_at(text: &str, index: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let start = *bytes.get(index)?;
+    if !(start.is_ascii_alphanumeric() || start == b'_') {
+        return None;
+    }
+    let mut end = index + 1;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        end += 1;
+    }
+    Some(end)
+}
+
+fn skip_ws(text: &str, mut index: usize) -> usize {
+    while let Some(char) = text.get(index..).and_then(|rest| rest.chars().next()) {
+        if !char.is_whitespace() {
+            break;
+        }
+        index += char.len_utf8();
+    }
+    index
 }
 
 pub fn prepare_code(raw: &str) -> String {
@@ -131,6 +203,9 @@ pub fn finalize_code(raw: &str) -> Result<String, String> {
     }
     if !has_root(&code) {
         return Err("没有可用的代码".to_string());
+    }
+    if let Some(problem) = function_body_syntax(&code) {
+        return Err(problem.to_string());
     }
     Ok(code)
 }
@@ -186,21 +261,22 @@ pub fn extract_cues(raw: &str) -> Option<Vec<CueDraft>> {
     }
     let mut without = String::new();
     let mut index = 0;
-    let bytes = raw.as_bytes();
-    while index < bytes.len() {
-        if index + 3 <= bytes.len() && &bytes[index..index + 3] == b"```" {
+    while index < raw.len() {
+        if raw[index..].starts_with("```") {
             index += 3;
-            while index + 3 <= bytes.len() && &bytes[index..index + 3] != b"```" {
-                index += 1;
-            }
-            if index + 3 <= bytes.len() {
-                index += 3;
+            if let Some(end) = raw[index..].find("```") {
+                index += end + 3;
+            } else {
+                index = raw.len();
             }
             without.push(' ');
             continue;
         }
-        without.push(bytes[index] as char);
-        index += 1;
+        let Some(char) = raw[index..].chars().next() else {
+            break;
+        };
+        without.push(char);
+        index += char.len_utf8();
     }
     let trimmed = without.trim();
     let start = trimmed.rfind('[')?;
@@ -209,4 +285,40 @@ pub fn extract_cues(raw: &str) -> Option<Vec<CueDraft>> {
         return None;
     }
     parse_cues(&trimmed[start..=end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_cues, finalize_code, prepare_code};
+
+    #[test]
+    fn unwraps_arrows_and_rejects_top_level_await() {
+        assert_eq!(
+            prepare_code("function segment(root) {\n  return root;\n}"),
+            "return root;"
+        );
+        assert_eq!(
+            prepare_code("const play = (root) => {\n  return root;\n};"),
+            "return root;"
+        );
+        assert_eq!(
+            prepare_code("const play = async (root) => {\n  return root;\n}"),
+            "return root;"
+        );
+        let wrapped = "const play = async (root) => {\n  await animate(root, { opacity: 1 });\n  return root;\n};";
+        let error = finalize_code(wrapped).expect_err("await");
+        assert!(error.contains("await"), "{error}");
+        assert!(finalize_code("const run = async () => { await 1 };\nreturn root;").is_ok());
+    }
+
+    #[test]
+    fn unfenced_chinese_cues_keep_their_characters() {
+        let raw = "说明\n[{\"timeMs\":0,\"title\":\"开场标题\"}]";
+        let cues = extract_cues(raw).expect("cues");
+        assert_eq!(cues[0].title, "开场标题");
+        let fenced = "```js\nconst title = \"开场\";\nreturn root;\n```\n[{\"timeMs\":800,\"title\":\"中文分镜\"}]";
+        let after_code = extract_cues(fenced).expect("after code");
+        assert_eq!(after_code[0].time_ms, 800);
+        assert_eq!(after_code[0].title, "中文分镜");
+    }
 }

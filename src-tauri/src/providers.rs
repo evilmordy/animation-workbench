@@ -163,8 +163,9 @@ fn valid_id(id: &str) -> bool {
         _ => return false,
     }
     char_len(id) <= 40
-        && id.chars()
-            .all(|char| char.is_ascii_lowercase() || char.is_ascii_digit() || char == '_' || char == '-')
+        && id.chars().all(|char| {
+            char.is_ascii_lowercase() || char.is_ascii_digit() || char == '_' || char == '-'
+        })
 }
 
 fn host_is_local(host: &str) -> bool {
@@ -243,7 +244,11 @@ pub fn normalize_base_url(input: &str) -> Result<NormalizedBase, CommandError> {
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err(CommandError::new("只接受 http 或 https", "bad_url"));
     }
-    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
         return Err(CommandError::new("地址格式不对", "bad_url"));
     }
     let Some(host) = url.host_str() else {
@@ -294,7 +299,11 @@ fn nonempty_owned(value: Option<String>) -> Option<String> {
     })
 }
 
-pub fn resolve_secret(store: &dyn SecretStore, id: &str, env_key: &str) -> Result<Option<String>, CommandError> {
+pub fn resolve_secret(
+    store: &dyn SecretStore,
+    id: &str,
+    env_key: &str,
+) -> Result<Option<String>, CommandError> {
     let unavailable = || CommandError::new("钥匙串不可用", "keyring");
     if let Some(value) = nonempty_owned(store.get(&account_for(id)).map_err(|_| unavailable())?) {
         return Ok(Some(value));
@@ -308,7 +317,11 @@ pub fn resolve_secret(store: &dyn SecretStore, id: &str, env_key: &str) -> Resul
     Ok(None)
 }
 
-pub fn to_public(catalog: &Catalog, store: &dyn SecretStore, env_key: &str) -> Result<PublicCatalog, CommandError> {
+pub fn to_public(
+    catalog: &Catalog,
+    store: &dyn SecretStore,
+    env_key: &str,
+) -> Result<PublicCatalog, CommandError> {
     let mut providers = Vec::new();
     for provider in &catalog.providers {
         let normalized = normalize_base_url(&provider.base_url)?;
@@ -338,7 +351,11 @@ fn contains_secret(value: &str, secret: &str) -> bool {
     !secret.is_empty() && secret.chars().count() >= 8 && value.contains(secret)
 }
 
-pub fn prepare_save(catalog: &Catalog, input: &SaveInput, new_id: &str) -> Result<PlannedSave, CommandError> {
+pub fn prepare_save(
+    catalog: &Catalog,
+    input: &SaveInput,
+    new_id: &str,
+) -> Result<PlannedSave, CommandError> {
     let base = normalize_base_url(&input.base_url)?;
     let api_key = input.api_key.trim();
     let mut name = input.name.trim().to_string();
@@ -355,11 +372,17 @@ pub fn prepare_save(catalog: &Catalog, input: &SaveInput, new_id: &str) -> Resul
     if has_control(&name) || has_control(model) {
         return Err(CommandError::new("格式不对", "bad_request"));
     }
-    if contains_secret(&name, api_key) || contains_secret(model, api_key) || contains_secret(&base.base_url, api_key) {
+    if contains_secret(&name, api_key)
+        || contains_secret(model, api_key)
+        || contains_secret(&base.base_url, api_key)
+    {
         return Err(CommandError::new("不能把密钥写进配置", "bad_request"));
     }
     let requested = input.id.trim();
-    let exists = catalog.providers.iter().any(|provider| provider.id == requested);
+    let exists = catalog
+        .providers
+        .iter()
+        .any(|provider| provider.id == requested);
     if !requested.is_empty() && !exists {
         return Err(CommandError::new("没有这个配置", "not_found"));
     }
@@ -367,7 +390,12 @@ pub fn prepare_save(catalog: &Catalog, input: &SaveInput, new_id: &str) -> Resul
         if catalog.providers.len() >= MAX_PROVIDERS {
             return Err(CommandError::new("配置太多了", "bad_request"));
         }
-        if !valid_id(new_id) || catalog.providers.iter().any(|provider| provider.id == new_id) {
+        if !valid_id(new_id)
+            || catalog
+                .providers
+                .iter()
+                .any(|provider| provider.id == new_id)
+        {
             return Err(CommandError::new("无法保存", "bad_request"));
         }
         new_id.to_string()
@@ -416,6 +444,113 @@ pub fn write_secret(store: &dyn SecretStore, planned: &PlannedSave) -> Result<()
     Ok(())
 }
 
+fn restore_secret(store: &dyn SecretStore, account: &str, previous: &Option<String>) {
+    match previous {
+        Some(secret) => {
+            let _ = store.put(account, secret);
+        }
+        None => {
+            let _ = store.remove(account);
+        }
+    }
+}
+
+pub fn commit_save(
+    path: &Path,
+    store: &dyn SecretStore,
+    planned: &PlannedSave,
+) -> Result<(), CommandError> {
+    let previous = if let Some((account, _)) = &planned.write_key {
+        let secret = store
+            .get(account)
+            .map_err(|_| CommandError::new("钥匙串不可用", "keyring"))?;
+        Some((account.clone(), secret))
+    } else {
+        None
+    };
+    write_secret(store, planned)?;
+    if let Err(error) = store_catalog(path, &planned.catalog) {
+        if let Some((account, secret)) = &previous {
+            restore_secret(store, account, secret);
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn without_provider(catalog: &Catalog, id: &str) -> Result<Catalog, CommandError> {
+    if !catalog.providers.iter().any(|provider| provider.id == id) {
+        return Err(CommandError::new("没有这个配置", "not_found"));
+    }
+    let providers: Vec<Provider> = catalog
+        .providers
+        .iter()
+        .filter(|provider| provider.id != id)
+        .cloned()
+        .collect();
+    let active_id = if catalog.active_id == id {
+        providers
+            .first()
+            .map(|provider| provider.id.clone())
+            .unwrap_or_default()
+    } else {
+        catalog.active_id.clone()
+    };
+    Ok(Catalog {
+        active_id,
+        providers,
+    })
+}
+
+fn snapshot_secrets(
+    store: &dyn SecretStore,
+    accounts: &[String],
+) -> Result<Vec<(String, Option<String>)>, CommandError> {
+    let mut saved = Vec::new();
+    for account in accounts {
+        let secret = store
+            .get(account)
+            .map_err(|_| CommandError::new("钥匙串不可用", "keyring"))?;
+        saved.push((account.clone(), secret));
+    }
+    Ok(saved)
+}
+
+fn remove_secrets(store: &dyn SecretStore, accounts: &[String]) -> Result<(), CommandError> {
+    for account in accounts {
+        store
+            .remove(account)
+            .map_err(|_| CommandError::new("钥匙串不可用", "keyring"))?;
+    }
+    Ok(())
+}
+
+pub fn commit_delete(
+    path: &Path,
+    store: &dyn SecretStore,
+    catalog: &Catalog,
+    id: &str,
+) -> Result<Catalog, CommandError> {
+    let next = without_provider(catalog, id)?;
+    let accounts = accounts_for(id);
+    store_catalog(path, &next)?;
+    let saved = match snapshot_secrets(store, &accounts) {
+        Ok(saved) => saved,
+        Err(error) => {
+            let _ = store_catalog(path, catalog);
+            return Err(error);
+        }
+    };
+    if let Err(error) = remove_secrets(store, &accounts) {
+        for (account, secret) in &saved {
+            restore_secret(store, account, secret);
+        }
+        let _ = store_catalog(path, catalog);
+        return Err(error);
+    }
+    Ok(next)
+}
+
 pub fn activate(catalog: &Catalog, id: &str) -> Result<Catalog, CommandError> {
     if !catalog.providers.iter().any(|provider| provider.id == id) {
         return Err(CommandError::new("没有这个配置", "not_found"));
@@ -426,30 +561,11 @@ pub fn activate(catalog: &Catalog, id: &str) -> Result<Catalog, CommandError> {
     })
 }
 
-pub fn delete_provider(catalog: &Catalog, store: &dyn SecretStore, id: &str) -> Result<Catalog, CommandError> {
-    if !catalog.providers.iter().any(|provider| provider.id == id) {
-        return Err(CommandError::new("没有这个配置", "not_found"));
-    }
-    for account in accounts_for(id) {
-        store
-            .remove(&account)
-            .map_err(|_| CommandError::new("钥匙串不可用", "keyring"))?;
-    }
-    let providers: Vec<Provider> = catalog
-        .providers
-        .iter()
-        .filter(|provider| provider.id != id)
-        .cloned()
-        .collect();
-    let active_id = if catalog.active_id == id {
-        providers.first().map(|provider| provider.id.clone()).unwrap_or_default()
-    } else {
-        catalog.active_id.clone()
-    };
-    Ok(Catalog { active_id, providers })
-}
-
-pub fn clear_provider_key(catalog: &Catalog, store: &dyn SecretStore, id: &str) -> Result<(), CommandError> {
+pub fn clear_provider_key(
+    catalog: &Catalog,
+    store: &dyn SecretStore,
+    id: &str,
+) -> Result<(), CommandError> {
     if !catalog.providers.iter().any(|provider| provider.id == id) {
         return Err(CommandError::new("没有这个配置", "not_found"));
     }
@@ -507,7 +623,9 @@ pub fn parse_model_ids(body: &str, key: &str) -> Result<Vec<String>, ()> {
         let id = if let Some(text) = item.as_str() {
             text
         } else {
-            item.get("id").and_then(serde_json::Value::as_str).unwrap_or("")
+            item.get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
         };
         let trimmed = id.trim();
         if accept_model_id(trimmed, key) {
@@ -545,8 +663,14 @@ pub fn interpret_models(status: NetStatus, body: &str, key: &str) -> ModelsResul
 
 pub fn interpret_test(status: NetStatus) -> TestResult {
     match status {
-        NetStatus::Timeout => TestResult { ok: false, message: "请求超时".to_string() },
-        NetStatus::Network => TestResult { ok: false, message: "无法连接".to_string() },
+        NetStatus::Timeout => TestResult {
+            ok: false,
+            message: "请求超时".to_string(),
+        },
+        NetStatus::Network => TestResult {
+            ok: false,
+            message: "无法连接".to_string(),
+        },
         NetStatus::Code(code @ (401 | 403)) => TestResult {
             ok: false,
             message: format!("密钥无效 ({code})"),
@@ -569,7 +693,15 @@ pub fn interpret_test(status: NetStatus) -> TestResult {
 fn is_sensitive(key: &str) -> bool {
     matches!(
         key.to_ascii_lowercase().as_str(),
-        "apikey" | "api_key" | "apisecret" | "secret" | "token" | "password" | "authorization" | "bearer" | "key"
+        "apikey"
+            | "api_key"
+            | "apisecret"
+            | "secret"
+            | "token"
+            | "password"
+            | "authorization"
+            | "bearer"
+            | "key"
     )
 }
 
@@ -590,7 +722,9 @@ fn strip_sensitive(value: &mut serde_json::Value) -> bool {
             }
             changed
         }
-        serde_json::Value::Array(items) => items.iter_mut().fold(false, |changed, item| changed | strip_sensitive(item)),
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |changed, item| changed | strip_sensitive(item)),
         _ => false,
     }
 }
@@ -618,18 +752,37 @@ pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
     }
     let mut providers = Vec::new();
     for item in items {
-        let Some(record) = item.as_object() else { continue };
-        let id = record.get("id").and_then(serde_json::Value::as_str).unwrap_or("").trim();
-        let name = record.get("name").and_then(serde_json::Value::as_str).unwrap_or("").trim();
-        let base = record.get("baseUrl").and_then(serde_json::Value::as_str).unwrap_or("");
-        let model = record.get("model").and_then(serde_json::Value::as_str).unwrap_or("").trim();
+        let Some(record) = item.as_object() else {
+            continue;
+        };
+        let id = record
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let name = record
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let base = record
+            .get("baseUrl")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let model = record
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
         if !valid_id(id) || name.is_empty() || char_len(name) > 40 || char_len(model) > 128 {
             continue;
         }
         if has_control(name) || has_control(model) {
             continue;
         }
-        let Ok(normalized) = normalize_base_url(base) else { continue };
+        let Ok(normalized) = normalize_base_url(base) else {
+            continue;
+        };
         providers.push(Provider {
             id: id.to_string(),
             name: name.to_string(),
@@ -648,7 +801,13 @@ pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
     } else {
         providers[0].id.clone()
     };
-    Ok((Catalog { active_id, providers }, stripped))
+    Ok((
+        Catalog {
+            active_id,
+            providers,
+        },
+        stripped,
+    ))
 }
 
 #[derive(Serialize)]
@@ -696,6 +855,8 @@ mod tests {
     struct MemoryStore {
         map: Mutex<BTreeMap<String, String>>,
         fail_remove: Mutex<bool>,
+        fail_put: Mutex<bool>,
+        remove_budget: Mutex<Option<u32>>,
     }
 
     impl MemoryStore {
@@ -703,11 +864,16 @@ mod tests {
             Self {
                 map: Mutex::new(BTreeMap::new()),
                 fail_remove: Mutex::new(false),
+                fail_put: Mutex::new(false),
+                remove_budget: Mutex::new(None),
             }
         }
 
         fn insert(&self, account: &str, secret: &str) {
-            self.map.lock().expect("lock").insert(account.to_string(), secret.to_string());
+            self.map
+                .lock()
+                .expect("lock")
+                .insert(account.to_string(), secret.to_string());
         }
     }
 
@@ -717,6 +883,9 @@ mod tests {
         }
 
         fn put(&self, account: &str, secret: &str) -> Result<(), ()> {
+            if *self.fail_put.lock().expect("lock") {
+                return Err(());
+            }
             self.insert(account, secret);
             Ok(())
         }
@@ -725,6 +894,14 @@ mod tests {
             if *self.fail_remove.lock().expect("lock") {
                 return Err(());
             }
+            let mut budget = self.remove_budget.lock().expect("lock");
+            if let Some(left) = *budget {
+                if left == 0 {
+                    return Err(());
+                }
+                *budget = Some(left - 1);
+            }
+            drop(budget);
             self.map.lock().expect("lock").remove(account);
             Ok(())
         }
@@ -749,7 +926,11 @@ mod tests {
             ("https://api.deepseek.com/v1/", expected, false),
             ("https://api.deepseek.com/v1/v1", expected, false),
             ("https://api.deepseek.com//v1/", expected, false),
-            ("https://api.deepseek.com/v1/chat/completions", expected, false),
+            (
+                "https://api.deepseek.com/v1/chat/completions",
+                expected,
+                false,
+            ),
             ("https://api.deepseek.com/chat/completions", expected, false),
             ("https://api.deepseek.com/v1/models", expected, false),
             ("HTTPS://API.DEEPSEEK.COM/V1", expected, false),
@@ -760,13 +941,22 @@ mod tests {
             assert_eq!(normalized.chat_url, format!("{base}/chat/completions"));
             assert_eq!(normalized.models_url, format!("{base}/models"));
             assert!(!normalized.chat_url.contains("/v1/v1"));
-            assert!(!normalized.chat_url.split("://").nth(1).unwrap_or("").contains("//"));
+            assert!(!normalized
+                .chat_url
+                .split("://")
+                .nth(1)
+                .unwrap_or("")
+                .contains("//"));
             assert_eq!(normalized.local, local);
         }
         let openrouter = normalize_base_url("https://openrouter.ai/api/v1/").expect("openrouter");
         assert_eq!(openrouter.base_url, "https://openrouter.ai/api/v1");
         assert!(!openrouter.thinking);
-        assert!(normalize_base_url("https://api.deepseek.com").expect("think").thinking);
+        assert!(
+            normalize_base_url("https://api.deepseek.com")
+                .expect("think")
+                .thinking
+        );
         let local = normalize_base_url("http://localhost:11434/v1").expect("local");
         assert!(local.local);
         assert_eq!(local.chat_url, "http://localhost:11434/v1/chat/completions");
@@ -780,12 +970,20 @@ mod tests {
 
     #[test]
     fn rejects_non_http_urls_without_echoing_secrets() {
-        for input in ["ftp://example.com/v1", "file:///tmp/x", "javascript:alert(1)", "http://", "not a url", ""] {
+        for input in [
+            "ftp://example.com/v1",
+            "file:///tmp/x",
+            "javascript:alert(1)",
+            "http://",
+            "not a url",
+            "",
+        ] {
             let error = normalize_base_url(input).expect_err(input);
             let json = serde_json::to_string(&error).expect("json");
             assert!(!json.contains("sk-"));
         }
-        let error = normalize_base_url(&format!("https://user:{SECRET}@example.com/v1")).expect_err("credential");
+        let error = normalize_base_url(&format!("https://user:{SECRET}@example.com/v1"))
+            .expect_err("credential");
         let json = serde_json::to_string(&error).expect("json");
         assert!(!json.contains(SECRET));
         assert_eq!(error.to_string(), "地址格式不对");
@@ -807,10 +1005,18 @@ mod tests {
         let env_view = to_public(&default_catalog(), &empty, ENV_KEY).expect("env view");
         assert!(env_view.providers[0].has_key);
         assert_hidden(&env_view, ENV_KEY);
-        assert_eq!(resolve_secret(&empty, "pabc", ENV_KEY).expect("other"), None);
+        assert_eq!(
+            resolve_secret(&empty, "pabc", ENV_KEY).expect("other"),
+            None
+        );
 
         store.insert(&account_for(PRESET_ID), SECRET);
-        assert_eq!(resolve_secret(&store, PRESET_ID, ENV_KEY).expect("own").as_deref(), Some(SECRET));
+        assert_eq!(
+            resolve_secret(&store, PRESET_ID, ENV_KEY)
+                .expect("own")
+                .as_deref(),
+            Some(SECRET)
+        );
     }
 
     #[test]
@@ -829,9 +1035,19 @@ mod tests {
         )
         .expect("save");
         assert_eq!(created.catalog.active_id, "p1111111111111111");
-        assert_eq!(created.write_key.as_ref().map(|(account, _)| account.as_str()), Some("provider:p1111111111111111"));
-        assert!(catalog_json(&created.catalog).expect("json").contains("硅基流动"));
-        assert!(!catalog_json(&created.catalog).expect("json").contains(SECRET));
+        assert_eq!(
+            created
+                .write_key
+                .as_ref()
+                .map(|(account, _)| account.as_str()),
+            Some("provider:p1111111111111111")
+        );
+        assert!(catalog_json(&created.catalog)
+            .expect("json")
+            .contains("硅基流动"));
+        assert!(!catalog_json(&created.catalog)
+            .expect("json")
+            .contains(SECRET));
         let store = MemoryStore::new();
         write_secret(&store, &created).expect("write");
         let kept = prepare_save(
@@ -847,7 +1063,13 @@ mod tests {
         )
         .expect("keep");
         assert!(kept.write_key.is_none());
-        assert_eq!(store.get("provider:p1111111111111111").expect("get").as_deref(), Some(SECRET));
+        assert_eq!(
+            store
+                .get("provider:p1111111111111111")
+                .expect("get")
+                .as_deref(),
+            Some(SECRET)
+        );
         let replaced = prepare_save(
             &kept.catalog,
             &SaveInput {
@@ -862,7 +1084,10 @@ mod tests {
         .expect("replace");
         write_secret(&store, &replaced).expect("overwrite");
         assert_eq!(
-            store.get("provider:p1111111111111111").expect("get").as_deref(),
+            store
+                .get("provider:p1111111111111111")
+                .expect("get")
+                .as_deref(),
             Some("sk-replaced-secret-value")
         );
         let view = to_public(&replaced.catalog, &store, "").expect("view");
@@ -881,11 +1106,27 @@ mod tests {
         )
         .expect("local");
         assert!(local.write_key.is_none());
-        assert!(to_public(&local.catalog, &MemoryStore::new(), "").expect("local view").providers.iter().any(|provider| provider.local));
+        assert!(to_public(&local.catalog, &MemoryStore::new(), "")
+            .expect("local view")
+            .providers
+            .iter()
+            .any(|provider| provider.local));
+    }
+
+    fn scratch_dir() -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("awb-providers-{nanos}"));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        dir
     }
 
     #[test]
     fn delete_removes_the_keyring_entries_and_failure_keeps_them() {
+        let dir = scratch_dir();
+        let path = dir.join("providers.json");
         let store = MemoryStore::new();
         store.insert(&account_for("p1111111111111111"), SECRET);
         let catalog = prepare_save(
@@ -901,34 +1142,183 @@ mod tests {
         )
         .expect("catalog")
         .catalog;
-        let removed = delete_provider(&catalog, &store, "p1111111111111111").expect("delete");
-        assert!(store.get(&account_for("p1111111111111111")).expect("get").is_none());
-        assert!(!removed.providers.iter().any(|provider| provider.id == "p1111111111111111"));
-        delete_provider(&removed, &store, PRESET_ID).expect("missing secret is fine");
+        store_catalog(&path, &catalog).expect("seed");
+        let removed = commit_delete(&path, &store, &catalog, "p1111111111111111").expect("delete");
+        assert!(store
+            .get(&account_for("p1111111111111111"))
+            .expect("get")
+            .is_none());
+        assert!(!removed
+            .providers
+            .iter()
+            .any(|provider| provider.id == "p1111111111111111"));
+        let missing = dir.join("missing.json");
+        store_catalog(&missing, &removed).expect("seed missing");
+        commit_delete(&missing, &store, &removed, PRESET_ID).expect("missing secret is fine");
 
+        let preset_path = dir.join("preset.json");
         let preset = MemoryStore::new();
         preset.insert(&account_for(PRESET_ID), SECRET);
         preset.insert(LEGACY_ACCOUNT, LEGACY);
-        let deleted = delete_provider(&default_catalog(), &preset, PRESET_ID).expect("preset");
+        store_catalog(&preset_path, &default_catalog()).expect("preset file");
+        let deleted =
+            commit_delete(&preset_path, &preset, &default_catalog(), PRESET_ID).expect("preset");
         assert!(preset.get(&account_for(PRESET_ID)).expect("own").is_none());
         assert!(preset.get(LEGACY_ACCOUNT).expect("legacy").is_none());
         assert!(deleted.providers.is_empty());
 
+        let failing_path = dir.join("fail.json");
         let failing = MemoryStore::new();
         failing.insert(&account_for(PRESET_ID), SECRET);
         *failing.fail_remove.lock().expect("lock") = true;
-        let error = delete_provider(&default_catalog(), &failing, PRESET_ID).expect_err("fail");
+        let original = catalog_json(&default_catalog()).expect("json");
+        store_catalog(&failing_path, &default_catalog()).expect("fail file");
+        let error = commit_delete(&failing_path, &failing, &default_catalog(), PRESET_ID)
+            .expect_err("fail");
         assert_eq!(error.to_string(), "钥匙串不可用");
-        assert!(!serde_json::to_string(&error).expect("json").contains(SECRET));
-        assert_eq!(failing.get(&account_for(PRESET_ID)).expect("kept").as_deref(), Some(SECRET));
+        assert!(!serde_json::to_string(&error)
+            .expect("json")
+            .contains(SECRET));
+        assert_eq!(
+            failing
+                .get(&account_for(PRESET_ID))
+                .expect("kept")
+                .as_deref(),
+            Some(SECRET)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&failing_path).expect("rolled back"),
+            original
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
+    #[test]
+    fn save_and_delete_roll_back_a_half_written_provider() {
+        let dir = scratch_dir();
+        let path = dir.join("providers.json");
+        let original = default_catalog();
+        store_catalog(&path, &original).expect("seed");
+        let original_text = std::fs::read_to_string(&path).expect("read");
+        let blocked = MemoryStore::new();
+        *blocked.fail_put.lock().expect("lock") = true;
+        let planned = prepare_save(
+            &original,
+            &SaveInput {
+                id: String::new(),
+                name: "Relay".to_string(),
+                base_url: "https://relay.example/v1".to_string(),
+                model: "m".to_string(),
+                api_key: SECRET.to_string(),
+            },
+            "p1111111111111111",
+        )
+        .expect("plan");
+        let error = commit_save(&path, &blocked, &planned).expect_err("key");
+        assert_eq!(error.to_string(), "钥匙串不可用");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("untouched"),
+            original_text
+        );
+        assert!(blocked
+            .get("provider:p1111111111111111")
+            .expect("get")
+            .is_none());
+
+        let store = MemoryStore::new();
+        store.insert("provider:p1111111111111111", "old-secret-value");
+        let blocker = dir.join("not-a-directory");
+        std::fs::write(&blocker, "x").expect("blocker");
+        let bad_path = blocker.join("providers.json");
+        let replaced = prepare_save(
+            &planned.catalog,
+            &SaveInput {
+                id: "p1111111111111111".to_string(),
+                name: "Relay".to_string(),
+                base_url: "https://relay.example/v1".to_string(),
+                model: "m".to_string(),
+                api_key: SECRET.to_string(),
+            },
+            "",
+        )
+        .expect("replace");
+        let error = commit_save(&bad_path, &store, &replaced).expect_err("disk");
+        assert_eq!(error.to_string(), "无法保存");
+        assert_eq!(
+            store
+                .get("provider:p1111111111111111")
+                .expect("restored")
+                .as_deref(),
+            Some("old-secret-value")
+        );
+
+        let fresh = MemoryStore::new();
+        let created = prepare_save(
+            &original,
+            &SaveInput {
+                id: String::new(),
+                name: "Relay".to_string(),
+                base_url: "https://relay.example/v1".to_string(),
+                model: "m".to_string(),
+                api_key: SECRET.to_string(),
+            },
+            "p2222222222222222",
+        )
+        .expect("create");
+        let error = commit_save(&bad_path, &fresh, &created).expect_err("new key");
+        assert_eq!(error.to_string(), "无法保存");
+        assert!(fresh
+            .get("provider:p2222222222222222")
+            .expect("removed")
+            .is_none());
+
+        let kept = MemoryStore::new();
+        kept.insert(&account_for(PRESET_ID), SECRET);
+        let error = commit_delete(&bad_path, &kept, &original, PRESET_ID).expect_err("delete disk");
+        assert_eq!(error.to_string(), "无法保存");
+        assert_eq!(
+            kept.get(&account_for(PRESET_ID))
+                .expect("still there")
+                .as_deref(),
+            Some(SECRET)
+        );
+
+        let partial = MemoryStore::new();
+        partial.insert(&account_for(PRESET_ID), SECRET);
+        partial.insert(LEGACY_ACCOUNT, LEGACY);
+        *partial.remove_budget.lock().expect("lock") = Some(1);
+        store_catalog(&path, &original).expect("rewrite");
+        let error = commit_delete(&path, &partial, &original, PRESET_ID).expect_err("partial");
+        assert_eq!(error.to_string(), "钥匙串不可用");
+        assert_eq!(
+            partial
+                .get(&account_for(PRESET_ID))
+                .expect("own")
+                .as_deref(),
+            Some(SECRET)
+        );
+        assert_eq!(
+            partial.get(LEGACY_ACCOUNT).expect("legacy").as_deref(),
+            Some(LEGACY)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("catalog restored"),
+            original_text
+        );
         let clearing = MemoryStore::new();
         clearing.insert(&account_for(PRESET_ID), SECRET);
         clearing.insert(LEGACY_ACCOUNT, LEGACY);
         clear_provider_key(&default_catalog(), &clearing, PRESET_ID).expect("clear");
-        assert!(clearing.get(&account_for(PRESET_ID)).expect("cleared").is_none());
-        assert!(clearing.get(LEGACY_ACCOUNT).expect("legacy cleared").is_none());
+        assert!(clearing
+            .get(&account_for(PRESET_ID))
+            .expect("cleared")
+            .is_none());
+        assert!(clearing
+            .get(LEGACY_ACCOUNT)
+            .expect("legacy cleared")
+            .is_none());
         assert_eq!(default_catalog().providers.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -952,14 +1342,26 @@ mod tests {
             assert_eq!(result.message, message);
             assert_hidden(&result, SECRET);
         }
-        let bad = interpret_models(NetStatus::Code(200), &format!("{{\"data\":{SECRET}}}"), SECRET);
+        let bad = interpret_models(
+            NetStatus::Code(200),
+            &format!("{{\"data\":{SECRET}}}"),
+            SECRET,
+        );
         assert_eq!(bad.message, "无法解析模型列表");
         assert_hidden(&bad, SECRET);
         assert_eq!(interpret_test(NetStatus::Code(200)).message, "连接正常");
-        assert_eq!(interpret_test(NetStatus::Code(401)).message, "密钥无效 (401)");
-        assert_eq!(interpret_test(NetStatus::Code(404)).message, "模型不存在 (404)");
+        assert_eq!(
+            interpret_test(NetStatus::Code(401)).message,
+            "密钥无效 (401)"
+        );
+        assert_eq!(
+            interpret_test(NetStatus::Code(404)).message,
+            "模型不存在 (404)"
+        );
         assert_eq!(interpret_test(NetStatus::Network).message, "无法连接");
-        assert!(!interpret_test(NetStatus::Code(500)).message.contains(SECRET));
+        assert!(!interpret_test(NetStatus::Code(500))
+            .message
+            .contains(SECRET));
     }
 
     #[test]

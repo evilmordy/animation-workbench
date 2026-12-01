@@ -3,7 +3,6 @@ import type { Connect, Plugin } from "vite";
 import { AppError } from "../src/errors";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
 import { ProviderError } from "../src/providers";
-import { activeGate } from "../src/providers";
 import { generateFilm, parseGenerateRequest, repoSkillsDir } from "./deepseek";
 import { createProviderStore, type ProviderStore } from "./provider-store";
 import { listSkills } from "./skills";
@@ -110,7 +109,7 @@ export async function handleApi(
 ): Promise<boolean> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
-  if (path !== "/api/status" && path !== "/api/generate" && path !== "/api/skills" && !PROVIDER_PATHS.has(path)) {
+  if (path !== "/api/generate" && path !== "/api/skills" && !PROVIDER_PATHS.has(path)) {
     return false;
   }
 
@@ -124,22 +123,6 @@ export async function handleApi(
     } catch (error) {
       sendFailure(res, error, store);
     }
-    return true;
-  }
-
-  if (path === "/api/status") {
-    if (req.method !== "GET") {
-      sendJson(res, 405, { message: "请求方法不对。", error: "method" });
-      return true;
-    }
-    const view = store.view();
-    const gate = activeGate(view);
-    const active = view.providers.find((provider) => provider.id === view.activeId);
-    sendJson(res, 200, {
-      hasApiKey: gate.ready,
-      model: active?.model ?? "",
-      activeId: view.activeId,
-    });
     return true;
   }
 

@@ -50,7 +50,7 @@ SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改�
 7. 禁止 GSAP、gsap、GreenSock、TweenMax、TweenLite、ScrollTrigger，以及任何 GSAP 相关库。
 8. 不存在全局 anime。不要写 anime({...}) 或 anime.timeline()，那是旧版写法。
 9. 需要文字时用中文。
-10. 代码块之后再输出一个 json 代码块，内容是参考分割数组：[{"timeMs":0,"title":"开场"}]。timeMs 是毫秒，title 不超过 16 个字。这只是给时间轴用的标题，不是独立代码。没有就输出 []。
+10. 代码块之后再输出一个 json 代码块，内容是参考分割数组：[{"timeMs":0,"title":"开场"}]。timeMs 是毫秒，title 不超过 24 个字。这只是给时间轴用的标题，不是独立代码。没有就输出 []。
 
 可用缓动示例：outQuad、outCubic、inOutSine、outExpo、linear。
 

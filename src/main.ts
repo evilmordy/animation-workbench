@@ -1,6 +1,7 @@
 import { ApiError, fetchSkills, fetchSkillsDir, requestFilm } from "./api";
 import { finalizeModelCode } from "./code";
 import { MAX_CUE_TITLE, MAX_PROMPT_CHARS, MAX_SKILLS, MIN_CLIP_MS, STAGE_WIDTH } from "./constants";
+import { requestContextKey } from "./film";
 import { finishedStatus, MISSING_API_KEY_MESSAGE } from "./messages";
 import { mountModelPanel } from "./model-panel";
 import {
@@ -23,7 +24,7 @@ import {
   setPrompt,
   setSkills,
 } from "./model";
-import type { SkillInfo } from "./skills";
+import type { SkillInfo, SkillIssue } from "./skills";
 import {
   clearDesktopProject,
   clearStoredProject,
@@ -139,6 +140,7 @@ let shownPointId = "";
 let shownClipId = "";
 let filmPromptReady = false;
 let skillCatalog: SkillInfo[] = [];
+let skillErrors: SkillIssue[] = [];
 let skillsDir = "";
 let skillsLoaded = false;
 let revision = 0;
@@ -190,22 +192,30 @@ function openApiPop() {
 
 let desktopTimer = 0;
 let desktopChain: Promise<void> = Promise.resolve();
+let saveEpoch = 0;
+let clearingDesktop = false;
 
-function queueDesktopSave(snapshot: Project): Promise<void> {
-  desktopChain = desktopChain
-    .then(() => saveDesktopProject(snapshot))
-    .catch(() => {
-      setStatus("无法保存", "error");
-    });
-  return desktopChain;
+function enqueueDesktopSave(snapshot: Project, epoch: number): Promise<void> {
+  const run = desktopChain.then(async () => {
+    if (epoch !== saveEpoch || clearingDesktop) return;
+    try {
+      await saveDesktopProject(snapshot);
+    } catch {
+      if (epoch === saveEpoch && !clearingDesktop) setStatus("无法保存", "error");
+    }
+  });
+  desktopChain = run;
+  return run;
 }
 
 function persist() {
   if (desktop) {
-    if (!desktopReady) return;
+    if (!desktopReady || clearingDesktop) return;
+    const snapshot = project;
+    const epoch = saveEpoch;
     window.clearTimeout(desktopTimer);
     desktopTimer = window.setTimeout(() => {
-      void queueDesktopSave(project);
+      void enqueueDesktopSave(snapshot, epoch);
     }, 200);
     return;
   }
@@ -216,10 +226,18 @@ function persist() {
   }
 }
 
-async function flushDesktopSave() {
+function flushDesktopSave(): Promise<void> {
+  if (!desktop || !desktopReady || clearingDesktop) return Promise.resolve();
   window.clearTimeout(desktopTimer);
   desktopTimer = 0;
-  await queueDesktopSave(project);
+  return enqueueDesktopSave(project, saveEpoch);
+}
+
+function flushDesktopSaveSoon() {
+  if (!desktop || !desktopReady || clearingDesktop) return;
+  window.clearTimeout(desktopTimer);
+  desktopTimer = 0;
+  void enqueueDesktopSave(project, saveEpoch);
 }
 
 function adoptProject(next: Project) {
@@ -255,7 +273,7 @@ function fitFrame() {
 function post(message: HostToPreview): boolean {
   const target = iframe.contentWindow;
   if (!target) return false;
-  target.postMessage(message, window.location.origin);
+  target.postMessage(message, "*");
   return true;
 }
 
@@ -1005,6 +1023,7 @@ async function onGenerate() {
   }
   pendingKind = "create";
   const token = ++requestToken;
+  const context = requestContextKey("create", project.durationMs);
   setStatus("生成中", "info");
   paintInspector();
   try {
@@ -1015,6 +1034,10 @@ async function onGenerate() {
       skills: project.skills,
     });
     if (token !== requestToken) return;
+    if (requestContextKey("create", project.durationMs) !== context) {
+      setStatus("时间轴已变，未写入", "error");
+      return;
+    }
     applyFilmResult(result.code, result.cues);
     setStatus(finishedStatus(result.mode, result.steps), "ok");
   } catch (error) {
@@ -1056,6 +1079,7 @@ async function onRevise() {
   }
   pendingKind = "revise";
   const token = ++requestToken;
+  const context = requestContextKey("revise", project.durationMs, { id: current.id, timeMs: current.timeMs });
   setStatus("修改中", "info");
   paintInspector();
   try {
@@ -1069,6 +1093,12 @@ async function onRevise() {
       skills: project.skills,
     });
     if (token !== requestToken) return;
+    const point = project.breakpoints.find((item) => item.id === current.id);
+    const live = requestContextKey("revise", project.durationMs, point ? { id: point.id, timeMs: point.timeMs } : null);
+    if (live !== context) {
+      setStatus("时间轴已变，未写入", "error");
+      return;
+    }
     applyFilmResult(result.code, result.cues);
     setStatus(finishedStatus(result.mode, result.steps), "ok");
   } catch (error) {
@@ -1117,6 +1147,13 @@ function skillButton(skill: SkillInfo): HTMLButtonElement {
   return button;
 }
 
+function skillErrorText(errors: SkillIssue[]): string {
+  const first = errors.find((issue) => issue.message.trim());
+  if (!first) return "";
+  if (errors.length === 1) return first.message.trim();
+  return `${first.message.trim()} 等 ${errors.length} 个问题`;
+}
+
 function paintSkills() {
   skillList.replaceChildren();
   if (!skillsLoaded) {
@@ -1138,6 +1175,13 @@ function paintSkills() {
     note.textContent = "没有风格 Skill";
     skillList.append(note);
   }
+  const errorText = skillErrorText(skillErrors);
+  if (errorText) {
+    const note = document.createElement("p");
+    note.className = "skills-error";
+    note.textContent = errorText;
+    skillList.append(note);
+  }
   if (desktop && skillsDir) {
     skillsPath.hidden = false;
     skillsPath.textContent = skillsDir;
@@ -1151,6 +1195,7 @@ async function refreshSkills() {
   try {
     const catalog = await fetchSkills();
     skillCatalog = catalog.skills;
+    skillErrors = catalog.errors;
     skillsLoaded = true;
     if (desktop) {
       try {
@@ -1161,6 +1206,7 @@ async function refreshSkills() {
     }
   } catch {
     skillsLoaded = true;
+    skillErrors = [];
     setStatus("无法读取风格", "error");
   }
   paintSkills();
@@ -1186,6 +1232,11 @@ async function onReviseClip() {
   }
   pendingKind = "revise-clip";
   const token = ++requestToken;
+  const context = requestContextKey("revise-clip", project.durationMs, {
+    id: current.id,
+    startMs: current.startMs,
+    endMs: current.endMs,
+  });
   setStatus("修改中", "info");
   paintInspector();
   try {
@@ -1200,6 +1251,16 @@ async function onReviseClip() {
       skills: project.skills,
     });
     if (token !== requestToken) return;
+    const clip = project.clips.find((item) => item.id === current.id);
+    const live = requestContextKey(
+      "revise-clip",
+      project.durationMs,
+      clip ? { id: clip.id, startMs: clip.startMs, endMs: clip.endMs } : null,
+    );
+    if (live !== context) {
+      setStatus("时间轴已变，未写入", "error");
+      return;
+    }
     applyFilmResult(result.code, result.cues);
     setStatus(finishedStatus(result.mode, result.steps), "ok");
   } catch (error) {
@@ -1322,15 +1383,20 @@ resetButton.addEventListener("click", () => {
   if (!window.confirm("确定清空本地项目吗？代码、断点、片段和参考分割都会删掉。")) return;
   void (async () => {
     if (desktop) {
+      clearingDesktop = true;
+      saveEpoch += 1;
       window.clearTimeout(desktopTimer);
       desktopTimer = 0;
       try {
         await desktopChain;
         await clearDesktopProject();
       } catch {
+        clearingDesktop = false;
         setStatus("无法保存", "error");
+        persist();
         return;
       }
+      clearingDesktop = false;
       adoptProject(createDefaultProject());
       return;
     }
@@ -1415,8 +1481,10 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
+window.addEventListener("pagehide", flushDesktopSaveSoon);
+
 window.addEventListener("message", (event: MessageEvent) => {
-  if (event.origin !== window.location.origin || event.source !== iframe.contentWindow) return;
+  if (event.origin !== "null" || event.source !== iframe.contentWindow) return;
   const data = event.data as Partial<PreviewToHost> | null;
   if (!data || typeof data !== "object") return;
   if (data.type === "ready") {

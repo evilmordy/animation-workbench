@@ -11,6 +11,7 @@ mod project_store;
 mod prompt;
 mod providers;
 mod skills;
+mod syntax;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
