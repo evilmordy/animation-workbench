@@ -1,3 +1,4 @@
+import type { SkillCatalog, SkillInfo, SkillSource } from "./skills";
 import type { CueDraft, GenerateRequest } from "./types";
 import { invokeCommand, isDesktop, readFailure } from "./tauri";
 
@@ -214,6 +215,55 @@ async function requestFilmDesktop(input: GenerateRequest): Promise<FilmResult> {
   } catch (error) {
     if (error instanceof ApiError) throw error;
     throw failureMessage(error, "无法连接生成服务");
+  }
+}
+
+function readSkillCatalog(payload: unknown): SkillCatalog {
+  if (!payload || typeof payload !== "object") throw new ApiError("无法读取风格", "skills");
+  const body = payload as { skills?: unknown };
+  if (!Array.isArray(body.skills)) throw new ApiError("无法读取风格", "skills");
+  const skills: SkillInfo[] = [];
+  for (const item of body.skills) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as { slug?: unknown; name?: unknown; description?: unknown; source?: unknown };
+    if (typeof record.slug !== "string" || typeof record.name !== "string" || typeof record.description !== "string") {
+      continue;
+    }
+    const source: SkillSource = record.source === "user" ? "user" : "builtin";
+    skills.push({ slug: record.slug, name: record.name, description: record.description, source });
+  }
+  return { skills, errors: [] };
+}
+
+export async function fetchSkills(): Promise<SkillCatalog> {
+  if (isDesktop()) {
+    try {
+      return readSkillCatalog(await invokeCommand<unknown>("list_skills"));
+    } catch (error) {
+      throw failureMessage(error, "无法读取风格");
+    }
+  }
+  let response: Response;
+  try {
+    response = await fetch("/api/skills");
+  } catch {
+    throw new ApiError("无法读取风格", "network");
+  }
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw failureMessage(payload, "无法读取风格");
+  return readSkillCatalog(payload);
+}
+
+export async function fetchSkillsDir(): Promise<string> {
+  try {
+    const payload = await invokeCommand<unknown>("skills_dir");
+    if (!payload || typeof payload !== "object") throw new ApiError("无法读取风格目录", "skills");
+    const dir = (payload as { path?: unknown }).path;
+    if (typeof dir !== "string" || !dir.trim()) throw new ApiError("无法读取风格目录", "skills");
+    return dir;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw failureMessage(error, "无法读取风格目录");
   }
 }
 

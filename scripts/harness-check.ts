@@ -3,6 +3,7 @@ import { AppError } from "../src/errors";
 import { findLegacyAnime } from "../src/guard";
 import {
   MAX_HARNESS_STEPS,
+  openingMessages,
   runHarness,
   type ModelComplete,
   type ModelTurn,
@@ -311,6 +312,35 @@ await check("revise-clip stops at four steps and keeps the original", async () =
   assert(result.message === "已重试 3 次，语法仍有错，已保留原代码", result.message);
   assert(!("code" in result), "clip has no replacement");
   assert(input.mode === "revise-clip" && input.code === FILM, "clip caller preserved");
+});
+
+await check("only the selected skill body is injected", async () => {
+  const messages = openingMessages(createInput(), [{ name: "geometric-intuition", body: "数值刻度要能读" }]);
+  assert(messages[0].content.includes("数值刻度要能读"), "selected");
+  assert(!messages[0].content.includes("一块黑板只讲一条主线"), "unselected blackboard");
+  assert(!messages[0].content.includes("留白大于装饰"), "unselected diagram");
+  assert(!messages[1].content.includes("数值刻度要能读"), "user message stays the request");
+  const model = scripted([fenced(FILM, "[]")]);
+  const result = await runHarness(createInput(), model.complete, [{ name: "geometric-intuition", body: "数值刻度要能读" }]);
+  assert(result.ok && result.steps === 1, "skill does not change the loop");
+  assert(model.seen[0][0].content.includes("数值刻度要能读"), "harness keeps the skill");
+  assert(!model.seen[0][0].content.includes("留白大于装饰"), "harness omits other skills");
+});
+
+await check("revise-clip injects only the selected skill", async () => {
+  const input = clipInput();
+  const skills = [{ name: "geometric-intuition", body: "数值刻度要能读" }];
+  const messages = openingMessages(input, skills);
+  assert(messages[0].content.includes("数值刻度要能读"), "clip selected skill");
+  assert(!messages[0].content.includes("一块黑板只讲一条主线"), "clip unselected blackboard");
+  assert(!messages[0].content.includes("留白大于装饰"), "clip unselected diagram");
+  assert(messages[1].content.includes("整段逻辑重写") && messages[1].content.includes("保持连贯"), "clip focus");
+  assert(!messages[1].content.includes("数值刻度要能读"), "clip user omits the skill body");
+  const model = scripted([patch(LINE, FASTER)]);
+  const result = await runHarness(input, model.complete, skills);
+  assert(result.ok && result.steps === 1 && result.mode === "revise-clip", "clip with skill");
+  assert(model.seen[0][0].content.includes("数值刻度要能读"), "clip harness skill");
+  assert(!model.seen[0][0].content.includes("留白大于装饰"), "clip harness omits other skills");
 });
 
 await check("status copy stays short", () => {

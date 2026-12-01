@@ -64,7 +64,11 @@ return tl;"#;
 
 pub fn build_user_message(input: &GenerateInput) -> String {
     match input {
-        GenerateInput::Create { prompt, duration_ms } => format!(
+        GenerateInput::Create {
+            prompt,
+            duration_ms,
+            ..
+        } => format!(
             "整片时长 {duration_ms} 毫秒。写一份连续动画。\n\n整片 prompt：\n{}\n\n代码放在 js 代码块里。参考分割放在后面的 json 代码块里。",
             prompt.trim()
         ),
@@ -74,6 +78,7 @@ pub fn build_user_message(input: &GenerateInput) -> String {
             duration_ms,
             code,
             cues,
+            ..
         } => {
             let guidance = if code.trim().is_empty() {
                 "当前还没有代码，请输出完整 js 代码块。"
@@ -91,6 +96,7 @@ pub fn build_user_message(input: &GenerateInput) -> String {
             duration_ms,
             code,
             cues,
+            ..
         } => {
             let guidance = if code.trim().is_empty() {
                 "当前还没有代码，请输出完整 js 代码块。"

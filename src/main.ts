@@ -1,6 +1,6 @@
-import { ApiError, requestFilm } from "./api";
+import { ApiError, fetchSkills, fetchSkillsDir, requestFilm } from "./api";
 import { finalizeModelCode } from "./code";
-import { MAX_CUE_TITLE, MAX_PROMPT_CHARS, MIN_CLIP_MS, STAGE_WIDTH } from "./constants";
+import { MAX_CUE_TITLE, MAX_PROMPT_CHARS, MAX_SKILLS, MIN_CLIP_MS, STAGE_WIDTH } from "./constants";
 import { finishedStatus, MISSING_API_KEY_MESSAGE } from "./messages";
 import { mountModelPanel } from "./model-panel";
 import {
@@ -21,7 +21,9 @@ import {
   setCode,
   setDuration,
   setPrompt,
+  setSkills,
 } from "./model";
+import type { SkillInfo } from "./skills";
 import {
   clearDesktopProject,
   clearStoredProject,
@@ -111,6 +113,9 @@ const fileSlot = byId<HTMLDivElement>("file-slot");
 const openButton = byId<HTMLButtonElement>("open-project");
 const saveButton = byId<HTMLButtonElement>("save-project");
 const saveAsButton = byId<HTMLButtonElement>("save-project-as");
+const skillList = byId<HTMLDivElement>("skill-list");
+const skillsRefresh = byId<HTMLButtonElement>("skills-refresh");
+const skillsPath = byId<HTMLParagraphElement>("skills-path");
 
 const desktop = isDesktop();
 let desktopReady = !desktop;
@@ -133,6 +138,9 @@ let builtClipKey = "";
 let shownPointId = "";
 let shownClipId = "";
 let filmPromptReady = false;
+let skillCatalog: SkillInfo[] = [];
+let skillsDir = "";
+let skillsLoaded = false;
 let revision = 0;
 let lastFilm = "";
 let raf = 0;
@@ -532,6 +540,7 @@ function syncProject() {
   paintPoints();
   paintClips();
   paintInspector();
+  paintSkills();
   sendFilm();
   syncPlayhead();
 }
@@ -1003,6 +1012,7 @@ async function onGenerate() {
       mode: "create",
       prompt: project.prompt.trim(),
       durationMs: project.durationMs,
+      skills: project.skills,
     });
     if (token !== requestToken) return;
     applyFilmResult(result.code, result.cues);
@@ -1056,6 +1066,7 @@ async function onRevise() {
       durationMs: project.durationMs,
       code: project.code,
       cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
+      skills: project.skills,
     });
     if (token !== requestToken) return;
     applyFilmResult(result.code, result.cues);
@@ -1077,6 +1088,82 @@ async function onRevise() {
       paintInspector();
     }
   }
+}
+
+function skillButton(skill: SkillInfo): HTMLButtonElement {
+  const selected = project.skills.includes(skill.slug);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = selected ? "skill-pill is-on" : "skill-pill";
+  button.setAttribute("aria-pressed", selected ? "true" : "false");
+  button.title = skill.description;
+  const name = document.createElement("span");
+  name.className = "skill-name";
+  name.textContent = skill.name;
+  const note = document.createElement("span");
+  note.className = "skill-note";
+  note.textContent = skill.source === "user" ? `本地 · ${skill.description}` : skill.description;
+  button.append(name, note);
+  button.addEventListener("click", () => {
+    const next = selected ? project.skills.filter((slug) => slug !== skill.slug) : [...project.skills, skill.slug];
+    if (!selected && project.skills.length >= MAX_SKILLS) {
+      setStatus(`最多 ${MAX_SKILLS} 个风格`, "error");
+      return;
+    }
+    project = setSkills(project, next);
+    persist();
+    paintSkills();
+  });
+  return button;
+}
+
+function paintSkills() {
+  skillList.replaceChildren();
+  if (!skillsLoaded) {
+    const note = document.createElement("p");
+    note.className = "skills-empty";
+    note.textContent = "读取中";
+    skillList.append(note);
+    return;
+  }
+  const known = new Set(skillCatalog.map((skill) => skill.slug));
+  for (const skill of skillCatalog) skillList.append(skillButton(skill));
+  for (const slug of project.skills) {
+    if (known.has(slug)) continue;
+    skillList.append(skillButton({ slug, name: slug, description: "不在列表中", source: "builtin" }));
+  }
+  if (skillList.childElementCount === 0) {
+    const note = document.createElement("p");
+    note.className = "skills-empty";
+    note.textContent = "没有风格 Skill";
+    skillList.append(note);
+  }
+  if (desktop && skillsDir) {
+    skillsPath.hidden = false;
+    skillsPath.textContent = skillsDir;
+  } else {
+    skillsPath.hidden = true;
+    skillsPath.textContent = "";
+  }
+}
+
+async function refreshSkills() {
+  try {
+    const catalog = await fetchSkills();
+    skillCatalog = catalog.skills;
+    skillsLoaded = true;
+    if (desktop) {
+      try {
+        skillsDir = await fetchSkillsDir();
+      } catch {
+        skillsDir = "";
+      }
+    }
+  } catch {
+    skillsLoaded = true;
+    setStatus("无法读取风格", "error");
+  }
+  paintSkills();
 }
 
 async function onReviseClip() {
@@ -1110,6 +1197,7 @@ async function onReviseClip() {
       durationMs: project.durationMs,
       code: project.code,
       cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
+      skills: project.skills,
     });
     if (token !== requestToken) return;
     applyFilmResult(result.code, result.cues);
@@ -1356,6 +1444,10 @@ function refreshKeyStatus(): Promise<void> {
   return modelPanel.refresh();
 }
 
+skillsRefresh.addEventListener("click", () => {
+  void refreshSkills();
+});
+
 fitFrame();
 if (desktop) {
   fileSlot.hidden = false;
@@ -1372,10 +1464,12 @@ if (desktop) {
     }
     syncProject();
     await refreshKeyStatus();
+    await refreshSkills();
   })();
 } else {
   syncProject();
   void refreshKeyStatus();
+  void refreshSkills();
 }
 
 generateButton.addEventListener("click", () => {

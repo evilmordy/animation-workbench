@@ -3,6 +3,7 @@ import { finalizeModelCode } from "./code";
 import { AppError } from "./errors";
 import { extractCues, parseFilmResponse } from "./film";
 import { applyPatches, hasPatchMarker, parsePatches, scopeProblem, shellProblem } from "./patch";
+import { composeSystemPrompt, type SkillText } from "./skills";
 import type { CueDraft, GenerateRequest } from "./types";
 
 export const MAX_HARNESS_STEPS = 4;
@@ -104,11 +105,21 @@ function failureKind(problem: string): string {
   return "仍未通过校验";
 }
 
-export async function runHarness(input: GenerateRequest, complete: ModelComplete): Promise<HarnessResult> {
-  const messages: ModelTurn[] = [
-    { role: "system", content: SYSTEM_PROMPT },
+export function openingMessages(input: GenerateRequest, skills: readonly SkillText[] = []): ModelTurn[] {
+  const composed = composeSystemPrompt(SYSTEM_PROMPT, skills);
+  if (!composed.ok) throw new AppError(composed.message, 400, "bad_request");
+  return [
+    { role: "system", content: composed.prompt },
     { role: "user", content: buildUserMessage(input) },
   ];
+}
+
+export async function runHarness(
+  input: GenerateRequest,
+  complete: ModelComplete,
+  skills: readonly SkillText[] = [],
+): Promise<HarnessResult> {
+  const messages: ModelTurn[] = openingMessages(input, skills);
   let lastProblem = "仍未通过校验";
   for (let step = 1; step <= MAX_HARNESS_STEPS; step += 1) {
     let raw = "";
