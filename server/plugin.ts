@@ -2,13 +2,17 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect, Plugin } from "vite";
 import { AppError } from "../src/errors";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
-import { DEEPSEEK_MODEL, generateFilm, parseGenerateRequest, resolveApiKey } from "./deepseek";
+import { ProviderError } from "../src/providers";
+import { activeGate } from "../src/providers";
+import { generateFilm, parseGenerateRequest } from "./deepseek";
+import { createProviderStore, type ProviderStore } from "./provider-store";
 
 function sendJson(res: ServerResponse, status: number, body: unknown) {
+  const encoded = JSON.stringify(body);
   res.statusCode = status;
   res.setHeader("content-type", "application/json; charset=utf-8");
   res.setHeader("cache-control", "no-store");
-  res.end(JSON.stringify(body));
+  res.end(encoded);
 }
 
 function readBody(req: IncomingMessage, limit = 131_072): Promise<string> {
@@ -39,16 +43,87 @@ function readBody(req: IncomingMessage, limit = 131_072): Promise<string> {
   });
 }
 
-export async function handleApi(req: IncomingMessage, res: ServerResponse, key: string): Promise<boolean> {
-  const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  if (url.pathname !== "/api/status" && url.pathname !== "/api/generate") return false;
+function statusFor(code: string): number {
+  if (code === "bad_request" || code === "bad_url" || code === "missing_api_key") return 400;
+  if (code === "not_found") return 404;
+  if (code === "keyring") return 502;
+  return 500;
+}
 
-  if (url.pathname === "/api/status") {
+function sendFailure(res: ServerResponse, error: unknown, store: ProviderStore) {
+  if (error instanceof AppError || error instanceof ProviderError) {
+    sendJson(res, error instanceof AppError ? error.status : statusFor(error.errorCode), {
+      message: error.message,
+      error: error.errorCode,
+    });
+    return;
+  }
+  const message = error instanceof Error ? error.message : "unknown";
+  console.error(store.scrub(message));
+  sendJson(res, 500, { message: "生成服务内部错误。", error: "internal" });
+}
+
+async function readJson(req: IncomingMessage, res: ServerResponse): Promise<unknown | undefined> {
+  let raw = "";
+  try {
+    raw = await readBody(req);
+  } catch (error) {
+    if (error instanceof AppError) {
+      sendJson(res, error.status, { message: error.message, error: error.errorCode });
+      return undefined;
+    }
+    throw error;
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    sendJson(res, 400, { message: "请求格式不对。", error: "bad_request" });
+    return undefined;
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return value as Record<string, unknown>;
+}
+
+function textField(record: Record<string, unknown>, key: string): string {
+  const value = record[key];
+  return typeof value === "string" ? value : "";
+}
+
+const PROVIDER_PATHS = new Set([
+  "/api/providers",
+  "/api/providers/activate",
+  "/api/providers/delete",
+  "/api/providers/clear-key",
+  "/api/models",
+  "/api/providers/test",
+]);
+
+export async function handleApi(req: IncomingMessage, res: ServerResponse, store: ProviderStore): Promise<boolean> {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const path = url.pathname;
+  if (path !== "/api/status" && path !== "/api/generate" && !PROVIDER_PATHS.has(path)) return false;
+
+  if (path === "/api/status") {
     if (req.method !== "GET") {
       sendJson(res, 405, { message: "请求方法不对。", error: "method" });
       return true;
     }
-    sendJson(res, 200, { hasApiKey: Boolean(key), model: DEEPSEEK_MODEL });
+    const view = store.view();
+    const gate = activeGate(view);
+    const active = view.providers.find((provider) => provider.id === view.activeId);
+    sendJson(res, 200, {
+      hasApiKey: gate.ready,
+      model: active?.model ?? "",
+      activeId: view.activeId,
+    });
+    return true;
+  }
+
+  if (path === "/api/providers" && req.method === "GET") {
+    sendJson(res, 200, store.view());
     return true;
   }
 
@@ -56,86 +131,108 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, key: 
     sendJson(res, 405, { message: "请求方法不对。", error: "method" });
     return true;
   }
-  if (!key) {
-    sendJson(res, 400, { message: MISSING_API_KEY_MESSAGE, error: "missing_api_key" });
-    return true;
-  }
 
-  let raw = "";
-  try {
-    raw = await readBody(req);
-  } catch (error) {
-    if (error instanceof AppError) {
-      sendJson(res, error.status, { message: error.message, error: error.errorCode });
+  if (path === "/api/generate") {
+    const target = store.activeTarget();
+    if (!target || !target.model.trim()) {
+      sendJson(res, 400, { message: "未配置模型", error: "missing_api_key" });
       return true;
     }
-    throw error;
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    sendJson(res, 400, { message: "请求格式不对。", error: "bad_request" });
-    return true;
-  }
-
-  try {
-    const film = await generateFilm(key, parseGenerateRequest(parsed));
-    if (!film.ok) {
-      sendJson(res, 422, {
-        ok: false,
-        message: film.message,
-        error: "harness",
+    if (!target.key && !target.local) {
+      sendJson(res, 400, { message: MISSING_API_KEY_MESSAGE, error: "missing_api_key" });
+      return true;
+    }
+    const parsed = await readJson(req, res);
+    if (parsed === undefined) return true;
+    try {
+      const film = await generateFilm(target, parseGenerateRequest(parsed), [target.key]);
+      if (!film.ok) {
+        sendJson(res, 422, {
+          ok: false,
+          message: film.message,
+          error: "harness",
+          steps: film.steps,
+          mode: film.mode,
+        });
+        return true;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        code: film.code,
+        cues: film.cues,
         steps: film.steps,
         mode: film.mode,
       });
+    } catch (error) {
+      sendFailure(res, error, store);
+    }
+    return true;
+  }
+
+  const parsed = await readJson(req, res);
+  if (parsed === undefined) return true;
+  const body = asRecord(parsed);
+  try {
+    if (path === "/api/providers") {
+      sendJson(res, 200, store.save({
+        id: textField(body, "id"),
+        name: textField(body, "name"),
+        baseUrl: textField(body, "baseUrl"),
+        model: textField(body, "model"),
+        apiKey: textField(body, "apiKey"),
+      }));
       return true;
     }
-    sendJson(res, 200, {
-      ok: true,
-      code: film.code,
-      cues: film.cues,
-      steps: film.steps,
-      mode: film.mode,
-    });
+    if (path === "/api/providers/activate") {
+      sendJson(res, 200, store.activate(textField(body, "id")));
+      return true;
+    }
+    if (path === "/api/providers/delete") {
+      sendJson(res, 200, store.delete(textField(body, "id")));
+      return true;
+    }
+    if (path === "/api/providers/clear-key") {
+      sendJson(res, 200, store.clearKey(textField(body, "id")));
+      return true;
+    }
+    const probe = {
+      id: textField(body, "id"),
+      baseUrl: textField(body, "baseUrl"),
+      model: textField(body, "model"),
+      apiKey: textField(body, "apiKey"),
+    };
+    if (path === "/api/models") {
+      sendJson(res, 200, await store.listModels(probe));
+      return true;
+    }
+    sendJson(res, 200, await store.testConnection(probe));
   } catch (error) {
-    if (error instanceof AppError) {
-      sendJson(res, error.status, { message: error.message, error: error.errorCode });
-      return true;
-    }
-    const message = error instanceof Error ? error.message : "unknown";
-    console.error(key ? message.replaceAll(key, "…") : message);
-    sendJson(res, 500, { message: "生成服务内部错误。", error: "internal" });
+    sendFailure(res, error, store);
   }
   return true;
 }
 
-function createMiddleware(key: string): Connect.NextHandleFunction {
+function createMiddleware(store: ProviderStore): Connect.NextHandleFunction {
   return (req, res, next) => {
-    void handleApi(req, res, key)
+    void handleApi(req, res, store)
       .then((handled) => {
         if (!handled) next();
       })
       .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : "unknown";
-        console.error(key ? message.replaceAll(key, "…") : message);
-        if (!res.headersSent) {
-          sendJson(res, 500, { message: "生成服务内部错误。", error: "internal" });
-        }
+        sendFailure(res, error, store);
       });
   };
 }
 
 export function deepseekPlugin(fileEnv: Record<string, string>): Plugin {
-  const key = resolveApiKey(fileEnv);
+  const store = createProviderStore(fileEnv);
   return {
     name: "awb-deepseek",
     configureServer(server) {
-      server.middlewares.use(createMiddleware(key));
+      server.middlewares.use(createMiddleware(store));
     },
     configurePreviewServer(server) {
-      server.middlewares.use(createMiddleware(key));
+      server.middlewares.use(createMiddleware(store));
     },
   };
 }

@@ -20,6 +20,7 @@ import {
 } from "../src/model";
 import { DEEPSEEK_MODEL, DEEPSEEK_URL, extractMessageContent, parseGenerateRequest, resolveApiKey } from "../server/deepseek";
 import { handleApi } from "../server/plugin";
+import { createProviderStore } from "../server/provider-store";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -60,10 +61,10 @@ try {
 }
 
 assert(DEEPSEEK_MODEL === "deepseek-flash", "model");
-assert(DEEPSEEK_URL === "https://api.deepseek.com/chat/completions", "url");
-const rustDeepseek = readFileSync(path.join(process.cwd(), "src-tauri/src/deepseek.rs"), "utf8");
-assert(rustDeepseek.includes('pub const MODEL: &str = "deepseek-flash";'), "rust model");
-assert(rustDeepseek.includes('pub const URL: &str = "https://api.deepseek.com/chat/completions";'), "rust url");
+assert(DEEPSEEK_URL === "https://api.deepseek.com/v1/chat/completions", "url");
+const rustProviders = readFileSync(path.join(process.cwd(), "src-tauri/src/providers.rs"), "utf8");
+assert(rustProviders.includes('pub const PRESET_MODEL: &str = "deepseek-flash";'), "rust model");
+assert(rustProviders.includes('pub const PRESET_BASE: &str = "https://api.deepseek.com";'), "rust preset");
 assert(SYSTEM_PROMPT.includes("anime.js"), "prompt library");
 assert(/GSAP|gsap/.test(SYSTEM_PROMPT), "prompt ban");
 assert(SYSTEM_PROMPT.includes("<<<<<<< SEARCH"), "prompt patch");
@@ -233,32 +234,44 @@ function mockResponse() {
   };
 }
 
-const statusResponse = mockResponse();
-const handledStatus = await handleApi(
-  { method: "GET", url: "/api/status" } as IncomingMessage,
-  statusResponse as unknown as ServerResponse,
-  "",
-);
-assert(handledStatus && statusResponse.statusCode === 200, "status status");
-const statusBody = JSON.parse(statusResponse.body) as { hasApiKey: boolean; model: string };
-assert(statusBody.hasApiKey === false && statusBody.model === "deepseek-flash", "status body");
+const isolatedKey = process.env.DEEPSEEK_API_KEY;
+const isolatedFallback = process.env.AWB_VISION_API_KEY;
+delete process.env.DEEPSEEK_API_KEY;
+delete process.env.AWB_VISION_API_KEY;
+const store = createProviderStore({});
+try {
+  const statusResponse = mockResponse();
+  const handledStatus = await handleApi(
+    { method: "GET", url: "/api/status" } as IncomingMessage,
+    statusResponse as unknown as ServerResponse,
+    store,
+  );
+  assert(handledStatus && statusResponse.statusCode === 200, "status status");
+  const statusBody = JSON.parse(statusResponse.body) as { hasApiKey: boolean; model: string };
+  assert(statusBody.hasApiKey === false && statusBody.model === "deepseek-flash", "status body");
 
-const missingResponse = mockResponse();
-const handledMissing = await handleApi(
-  { method: "POST", url: "/api/generate" } as IncomingMessage,
-  missingResponse as unknown as ServerResponse,
-  "",
-);
-assert(handledMissing && missingResponse.statusCode === 400, "missing status");
-const missingBody = JSON.parse(missingResponse.body) as { message: string; error: string };
-assert(missingBody.error === "missing_api_key", "missing code");
-assert(missingBody.message === MISSING_API_KEY_MESSAGE, "missing message");
+  const missingResponse = mockResponse();
+  const handledMissing = await handleApi(
+    { method: "POST", url: "/api/generate" } as IncomingMessage,
+    missingResponse as unknown as ServerResponse,
+    store,
+  );
+  assert(handledMissing && missingResponse.statusCode === 400, "missing status");
+  const missingBody = JSON.parse(missingResponse.body) as { message: string; error: string };
+  assert(missingBody.error === "missing_api_key", "missing code");
+  assert(missingBody.message === MISSING_API_KEY_MESSAGE, "missing message");
 
-const ignored = await handleApi(
-  { method: "GET", url: "/index.html" } as IncomingMessage,
-  mockResponse() as unknown as ServerResponse,
-  "",
-);
-assert(ignored === false, "pass through");
+  const ignored = await handleApi(
+    { method: "GET", url: "/index.html" } as IncomingMessage,
+    mockResponse() as unknown as ServerResponse,
+    store,
+  );
+  assert(ignored === false, "pass through");
+} finally {
+  if (isolatedKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+  else process.env.DEEPSEEK_API_KEY = isolatedKey;
+  if (isolatedFallback === undefined) delete process.env.AWB_VISION_API_KEY;
+  else process.env.AWB_VISION_API_KEY = isolatedFallback;
+}
 
 console.log("self-check ok");

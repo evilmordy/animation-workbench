@@ -2,9 +2,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::error::CommandError;
-
-pub const MODEL: &str = "deepseek-flash";
-pub const URL: &str = "https://api.deepseek.com/chat/completions";
+use crate::providers::{self, NetStatus, NormalizedBase};
 
 const MAX_MESSAGE_CHARS: usize = 400_000;
 const MAX_TOKENS: u32 = 8192;
@@ -33,18 +31,34 @@ pub fn validate_messages(messages: &[ChatMessage]) -> Result<(), CommandError> {
     Ok(())
 }
 
-pub fn chat_body(messages: &[ChatMessage]) -> serde_json::Value {
+pub fn chat_body(model: &str, thinking: bool, messages: &[ChatMessage]) -> serde_json::Value {
     let messages: Vec<serde_json::Value> = messages
         .iter()
         .map(|message| serde_json::json!({ "role": message.role, "content": message.content }))
         .collect();
-    serde_json::json!({
-        "model": MODEL,
+    let mut body = serde_json::json!({
+        "model": model,
         "messages": messages,
-        "thinking": { "type": "disabled" },
         "stream": false,
         "max_tokens": MAX_TOKENS
-    })
+    });
+    if thinking {
+        body["thinking"] = serde_json::json!({ "type": "disabled" });
+    }
+    body
+}
+
+pub fn probe_body(model: &str, thinking: bool) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": "ping" }],
+        "stream": false,
+        "max_tokens": 1
+    });
+    if thinking {
+        body["thinking"] = serde_json::json!({ "type": "disabled" });
+    }
+    body
 }
 
 pub fn scrub(text: &str, key: &str) -> String {
@@ -143,17 +157,35 @@ fn client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .timeout(Duration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("http client")
     })
 }
 
-pub async fn complete(key: &str, messages: &[ChatMessage]) -> Result<String, CommandError> {
+fn with_auth(builder: reqwest::RequestBuilder, key: &str) -> reqwest::RequestBuilder {
+    if key.is_empty() {
+        builder
+    } else {
+        builder.bearer_auth(key)
+    }
+}
+
+pub enum ProbeFail {
+    Timeout,
+    Network,
+}
+
+pub async fn complete(
+    chat_url: &str,
+    model: &str,
+    key: &str,
+    thinking: bool,
+    messages: &[ChatMessage],
+) -> Result<String, CommandError> {
     validate_messages(messages)?;
-    let response = match client()
-        .post(URL)
-        .bearer_auth(key)
-        .json(&chat_body(messages))
+    let response = match with_auth(client().post(chat_url), key)
+        .json(&chat_body(model, thinking, messages))
         .send()
         .await
     {
@@ -177,24 +209,63 @@ pub async fn complete(key: &str, messages: &[ChatMessage]) -> Result<String, Com
     extract_message_content(&payload)
 }
 
+async fn probe_send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response, ProbeFail> {
+    match builder.timeout(Duration::from_secs(20)).send().await {
+        Ok(response) => Ok(response),
+        Err(error) if error.is_timeout() => Err(ProbeFail::Timeout),
+        Err(_) => Err(ProbeFail::Network),
+    }
+}
+
+pub async fn fetch_models(endpoint: &NormalizedBase, key: &str) -> providers::ModelsResult {
+    let response = match probe_send(with_auth(client().get(&endpoint.models_url), key)).await {
+        Ok(response) => response,
+        Err(ProbeFail::Timeout) => return providers::interpret_models(NetStatus::Timeout, "", key),
+        Err(ProbeFail::Network) => return providers::interpret_models(NetStatus::Network, "", key),
+    };
+    let status = response.status().as_u16();
+    let body = match response.bytes().await {
+        Ok(bytes) if bytes.len() <= 1_000_000 => String::from_utf8_lossy(&bytes).to_string(),
+        _ => String::new(),
+    };
+    providers::interpret_models(NetStatus::Code(status), &body, key)
+}
+
+pub async fn test_connection(endpoint: &NormalizedBase, model: &str, key: &str) -> providers::TestResult {
+    let response = match probe_send(
+        with_auth(client().post(&endpoint.chat_url), key).json(&probe_body(model, endpoint.thinking)),
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(ProbeFail::Timeout) => return providers::interpret_test(NetStatus::Timeout),
+        Err(ProbeFail::Network) => return providers::interpret_test(NetStatus::Network),
+    };
+    providers::interpret_test(NetStatus::Code(response.status().as_u16()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{chat_body, explain_status, extract_message_content, scrub, MODEL, URL};
+    use super::{chat_body, explain_status, extract_message_content, probe_body, scrub};
+    use crate::providers::PRESET_MODEL;
 
     #[test]
     fn endpoint_and_body_stay_fixed() {
-        assert_eq!(MODEL, "deepseek-flash");
-        assert_eq!(URL, "https://api.deepseek.com/chat/completions");
-        let body = chat_body(&[
-            super::ChatMessage {
-                role: "system".to_string(),
-                content: "system".to_string(),
-            },
-            super::ChatMessage {
-                role: "user".to_string(),
-                content: "user".to_string(),
-            },
-        ]);
+        assert_eq!(PRESET_MODEL, "deepseek-flash");
+        let body = chat_body(
+            PRESET_MODEL,
+            true,
+            &[
+                super::ChatMessage {
+                    role: "system".to_string(),
+                    content: "system".to_string(),
+                },
+                super::ChatMessage {
+                    role: "user".to_string(),
+                    content: "user".to_string(),
+                },
+            ],
+        );
         assert_eq!(body["model"], "deepseek-flash");
         assert_eq!(body["stream"], false);
         assert_eq!(body["thinking"]["type"], "disabled");
@@ -203,6 +274,16 @@ mod tests {
         assert_eq!(body["messages"][1]["content"], "user");
         assert!(body.get("authorization").is_none());
         assert!(!body.to_string().contains("sk-secret"));
+        let plain = chat_body("other-model", false, &[super::ChatMessage {
+            role: "user".to_string(),
+            content: "ping".to_string(),
+        }]);
+        assert!(plain.get("thinking").is_none());
+        assert_eq!(plain["model"], "other-model");
+        let probe = probe_body("relay-model", false);
+        assert_eq!(probe["max_tokens"], 1);
+        assert_eq!(probe["messages"][0]["content"], "ping");
+        assert!(!probe.to_string().contains("sk-secret"));
     }
 
     #[test]

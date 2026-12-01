@@ -15,13 +15,13 @@ pnpm dev
 
 浏览器打开 <http://localhost:5173>。
 
-生成走开发服务器，密钥不会写进页面。在项目根目录建 `.env.local`（已被 git 忽略）：
+生成走开发服务器。浏览器里的密钥只留在这个开发进程中，不写进页面，也不进 localStorage。在项目根目录建 `.env.local`（已被 git 忽略）可以给默认的 DeepSeek 配置兜底：
 
 ```bash
 DEEPSEEK_API_KEY=你的密钥
 ```
 
-也可以在启动前导出环境变量。只有 `DEEPSEEK_API_KEY` 为空时，才会改用 `AWB_VISION_API_KEY`。改完密钥后需要重新运行 `pnpm dev`。没有密钥时，顶栏显示「未配置 API」。
+也可以在启动前导出环境变量。只有 `DEEPSEEK_API_KEY` 为空时，才会改用 `AWB_VISION_API_KEY`。改完环境变量后需要重新运行 `pnpm dev`。顶栏显示当前模型；还不能调用时显示「未配置模型」。
 
 ## 桌面（Ubuntu）
 
@@ -38,20 +38,24 @@ pnpm tauri:dev
 
 `pnpm tauri:build` 打的是 `.deb`。浏览器模式 `pnpm dev` 仍然可用。
 
-密钥由 Rust 写入系统钥匙串（Secret Service，Ubuntu 上通常是 gnome-keyring），不进配置文件，页面里的 JavaScript 也读不到。顶栏「未配置 API / 已配置 API」点开后可以保存或清除。钥匙串不可用或还没有保存时，回退到环境变量 `DEEPSEEK_API_KEY`。两边都没有，就显示「未配置 API」。
+每个模型配置的地址和名称写在应用数据目录的 `providers.json`，API Key 按配置分开写入系统钥匙串（Secret Service，Ubuntu 上通常是 gnome-keyring）。页面只能看到有没有密钥。删除配置时会一并删掉对应钥匙串条目。旧的 `deepseek-api-key` 或环境变量 `DEEPSEEK_API_KEY` 仍可作为默认 DeepSeek 配置的兜底。本地地址（`localhost`、`127.0.0.1`）可以不填密钥。
 
 项目自动写到本机应用数据目录。顶栏的「打开」「保存」「另存为」通过 GTK 文件对话框读写一份 JSON，页面不能任意指定路径。对话框不依赖 xdg-desktop-portal。
 
 ## 模型
 
-接口是 DeepSeek 的 OpenAI 兼容 API。浏览器和桌面用同一套整片 `create` / 断点 `revise` 循环：写完就校验，不过就把具体问题交回模型再改，最多 4 步。失败不覆盖已有代码。
+默认是 DeepSeek 的 OpenAI 兼容接口。顶栏点当前模型，可以新增、切换或删除配置，填写 Base URL 和 API Key，获取模型列表或自己填模型名，并测试连接。
 
-- base URL：`https://api.deepseek.com`
-- 模型：`deepseek-flash`
+- 预设：`https://api.deepseek.com` / `deepseek-flash`
+- 也适用于 OpenRouter、硅基流动、中转站，以及本机的 Ollama 等 OpenAI 兼容服务
 
-`deepseek-chat` 已于 2026-07-24 停用。当前官方文档的默认模型是 `deepseek-flash`（DeepSeek-V4.1-Flash），所以这里用这个，而不是已停用的名字。
+Base URL 只接受 `http://` 和 `https://`。末尾的 `/`、重复的 `/v1` 会在保存和请求前整理掉，避免拼出 `//` 或 `/v1/v1`。
 
-没有密钥时，时间轴和已经保存的成片仍可使用，不会把已有代码清掉。
+浏览器和桌面用同一套整片 `create` / 断点 `revise` 循环：写完就校验，不过就把具体问题交回模型再改，最多 4 步。请求发往当前选中的配置。失败不覆盖已有代码。
+
+`deepseek-chat` 已于 2026-07-24 停用。当前官方文档的默认模型是 `deepseek-flash`（DeepSeek-V4.1-Flash）。
+
+没有可用模型时，时间轴和已经保存的成片仍可使用，不会把已有代码清掉。
 
 ## 怎么用
 

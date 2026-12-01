@@ -2,11 +2,20 @@ import { AppError } from "../src/errors";
 import { runHarness, type HarnessResult, type ModelTurn } from "../src/harness";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
 import { MAX_CODE_CHARS, MAX_CUE_TITLE, MAX_CUES, MAX_DURATION_MS, MAX_PROMPT_CHARS, MIN_DURATION_MS } from "../src/constants";
+import { PRESET_BASE_INPUT, PRESET_MODEL, buildChatBody, normalizeBaseUrl, scrubText } from "../src/providers";
 import type { CueDraft, GenerateRequest } from "../src/types";
 
 // deepseek-chat 已于 2026-07-24 停用。官方文档当前默认模型是 deepseek-flash。
-export const DEEPSEEK_MODEL = "deepseek-flash";
-export const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
+export const DEEPSEEK_MODEL = PRESET_MODEL;
+export const DEEPSEEK_URL = normalizeBaseUrl(PRESET_BASE_INPUT).chatUrl;
+
+export type ChatTarget = {
+  key: string;
+  model: string;
+  chatUrl: string;
+  local: boolean;
+  thinking: boolean;
+};
 
 export function resolveApiKey(fileEnv: Record<string, string>): string {
   const candidates = [
@@ -110,35 +119,31 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
   };
 }
 
-function scrub(text: string, key: string): string {
-  const hidden = key ? text.replaceAll(key, "…") : text;
-  return hidden.replace(/\s+/g, " ").trim().slice(0, 180);
-}
-
 const MAX_MESSAGE_CHARS = 400_000;
 
-export async function completeChat(key: string, messages: ModelTurn[]): Promise<string> {
+export async function completeChat(target: ChatTarget, messages: ModelTurn[], secrets: string[] = []): Promise<string> {
   if (messages.length === 0 || messages.some((message) => !message.content.trim())) {
     throw new AppError("请求格式不对", 400, "bad_request");
   }
   const total = messages.reduce((sum, message) => sum + message.content.length, 0);
   if (total > MAX_MESSAGE_CHARS) throw new AppError("请求太大了", 400, "bad_request");
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (target.key) headers.authorization = `Bearer ${target.key}`;
   let response: Response;
   try {
-    response = await fetch(DEEPSEEK_URL, {
+    response = await fetch(target.chatUrl, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({
-        model: DEEPSEEK_MODEL,
-        messages: messages.map((message) => ({ role: message.role, content: message.content })),
-        thinking: { type: "disabled" },
-        stream: false,
-        max_tokens: 8192,
-      }),
+      headers,
+      body: JSON.stringify(
+        buildChatBody(
+          target.model,
+          messages.map((message) => ({ role: message.role, content: message.content })),
+          target.thinking,
+          8192,
+        ),
+      ),
       signal: AbortSignal.timeout(90_000),
+      redirect: "manual",
     });
   } catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") {
@@ -155,7 +160,7 @@ export async function completeChat(key: string, messages: ModelTurn[]): Promise<
     } catch {
       detail = "";
     }
-    detail = scrub(detail, key);
+    detail = scrubText(detail, [target.key, ...secrets]);
     if (response.status === 401 || response.status === 403) {
       throw new AppError("密钥被拒绝", 502, "upstream");
     }
@@ -174,7 +179,8 @@ export async function completeChat(key: string, messages: ModelTurn[]): Promise<
   return extractMessageContent(payload);
 }
 
-export async function generateFilm(key: string, input: GenerateRequest): Promise<HarnessResult> {
-  if (!key.trim()) throw new AppError(MISSING_API_KEY_MESSAGE, 400, "missing_api_key");
-  return runHarness(input, (messages) => completeChat(key, messages));
+export async function generateFilm(target: ChatTarget, input: GenerateRequest, secrets: string[] = []): Promise<HarnessResult> {
+  if (!target.model.trim()) throw new AppError("未配置模型", 400, "missing_api_key");
+  if (!target.key.trim() && !target.local) throw new AppError(MISSING_API_KEY_MESSAGE, 400, "missing_api_key");
+  return runHarness(input, (messages) => completeChat(target, messages, secrets));
 }

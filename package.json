@@ -9,7 +9,7 @@
     "prebuild": "node scripts/check-no-gsap.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "check": "node scripts/check-no-gsap.mjs --self-test && node scripts/run-self-check.mjs && node scripts/run-harness-check.mjs && tsc --noEmit",
+    "check": "node scripts/check-no-gsap.mjs --self-test && node scripts/run-self-check.mjs && node scripts/run-harness-check.mjs && node scripts/run-provider-check.mjs && tsc --noEmit",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build --bundles deb"

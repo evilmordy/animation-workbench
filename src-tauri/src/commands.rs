@@ -7,12 +7,14 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use crate::deepseek::{self, complete};
 use crate::error::CommandError;
 use crate::harness::{self, HarnessOutcome};
-use crate::keystore::{self, current_key};
+use crate::keystore::KeyringStore;
 use crate::project_store::{self, autosave_path};
+use crate::providers::{self, ModelsResult, ProbeInput, PublicCatalog, SaveInput, TestResult};
 
 pub struct Session {
     current_file: Mutex<Option<PathBuf>>,
     pending_file: Mutex<Option<PathBuf>>,
+    providers: Mutex<()>,
 }
 
 impl Default for Session {
@@ -20,6 +22,7 @@ impl Default for Session {
         Self {
             current_file: Mutex::new(None),
             pending_file: Mutex::new(None),
+            providers: Mutex::new(()),
         }
     }
 }
@@ -30,47 +33,171 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KeyStatus {
-    has_api_key: bool,
-    model: String,
-}
-
-fn key_status() -> KeyStatus {
-    KeyStatus {
-        has_api_key: current_key().is_some(),
-        model: deepseek::MODEL.to_string(),
+fn env_key() -> String {
+    for name in ["DEEPSEEK_API_KEY", "AWB_VISION_API_KEY"] {
+        if let Ok(value) = std::env::var(name) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
     }
+    String::new()
+}
+
+fn provider_path(app: &tauri::AppHandle) -> Result<PathBuf, CommandError> {
+    Ok(app_dir(app)?.join("providers.json"))
+}
+
+fn load_providers(app: &tauri::AppHandle) -> Result<(PathBuf, providers::Catalog), CommandError> {
+    let path = provider_path(app)?;
+    let catalog = providers::load_catalog(&path);
+    Ok((path, catalog))
+}
+
+fn publish(catalog: &providers::Catalog) -> Result<PublicCatalog, CommandError> {
+    providers::to_public(catalog, &KeyringStore, &env_key())
 }
 
 #[tauri::command]
-pub fn api_key_status() -> KeyStatus {
-    key_status()
+pub fn list_providers(app: tauri::AppHandle, session: tauri::State<'_, Session>) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (_path, catalog) = load_providers(&app)?;
+    publish(&catalog)
 }
 
 #[tauri::command]
-pub fn save_api_key(key: String) -> Result<KeyStatus, CommandError> {
-    keystore::save_key(&key)?;
-    Ok(key_status())
+pub fn save_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: SaveInput,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let planned = providers::prepare_save(&catalog, &input, &providers::new_id())?;
+    providers::store_catalog(&path, &planned.catalog)?;
+    providers::write_secret(&KeyringStore, &planned)?;
+    publish(&planned.catalog)
 }
 
 #[tauri::command]
-pub fn clear_api_key() -> Result<KeyStatus, CommandError> {
-    keystore::clear_key()?;
-    Ok(key_status())
+pub fn activate_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    id: String,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let next = providers::activate(&catalog, id.trim())?;
+    providers::store_catalog(&path, &next)?;
+    publish(&next)
 }
 
 #[tauri::command]
-pub async fn generate(request: harness::GenerateBody) -> Result<HarnessOutcome, CommandError> {
-    let Some(key) = current_key() else {
-        return Err(CommandError::new("未配置 API", "missing_api_key"));
+pub fn delete_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    id: String,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let next = providers::delete_provider(&catalog, &KeyringStore, id.trim())?;
+    providers::store_catalog(&path, &next)?;
+    publish(&next)
+}
+
+#[tauri::command]
+pub fn clear_provider_key(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    id: String,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    providers::clear_provider_key(&catalog, &KeyringStore, id.trim())?;
+    providers::store_catalog(&path, &catalog)?;
+    publish(&catalog)
+}
+
+fn probe_ready(prepared: &providers::PreparedProbe) -> Option<String> {
+    if prepared.model.is_empty() {
+        return Some("需要模型".to_string());
+    }
+    if prepared.key.is_empty() && !prepared.normalized.local {
+        return Some("需要密钥".to_string());
+    }
+    None
+}
+
+#[tauri::command]
+pub async fn list_models(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: ProbeInput,
+) -> Result<ModelsResult, CommandError> {
+    let prepared = {
+        let _guard = lock(&session.providers);
+        let (_path, catalog) = load_providers(&app)?;
+        providers::prepare_probe(&catalog, &KeyringStore, &env_key(), &input)?
     };
+    if prepared.key.is_empty() && !prepared.normalized.local {
+        return Ok(ModelsResult {
+            ok: false,
+            models: Vec::new(),
+            message: "需要密钥".to_string(),
+        });
+    }
+    Ok(deepseek::fetch_models(&prepared.normalized, &prepared.key).await)
+}
+
+#[tauri::command]
+pub async fn test_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: ProbeInput,
+) -> Result<TestResult, CommandError> {
+    let prepared = {
+        let _guard = lock(&session.providers);
+        let (_path, catalog) = load_providers(&app)?;
+        providers::prepare_probe(&catalog, &KeyringStore, &env_key(), &input)?
+    };
+    if let Some(message) = probe_ready(&prepared) {
+        return Ok(TestResult { ok: false, message });
+    }
+    Ok(deepseek::test_connection(&prepared.normalized, &prepared.model, &prepared.key).await)
+}
+
+#[tauri::command]
+pub async fn generate(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    request: harness::GenerateBody,
+) -> Result<HarnessOutcome, CommandError> {
     let input = harness::parse_body(request)?;
+    let (key, chat_url, model, thinking) = {
+        let _guard = lock(&session.providers);
+        let (_path, catalog) = load_providers(&app)?;
+        let provider = catalog
+            .providers
+            .iter()
+            .find(|provider| provider.id == catalog.active_id)
+            .ok_or_else(|| CommandError::new("未配置模型", "missing_api_key"))?;
+        if provider.model.trim().is_empty() {
+            return Err(CommandError::new("未配置模型", "missing_api_key"));
+        }
+        let normalized = providers::normalize_base_url(&provider.base_url)?;
+        let key = providers::resolve_secret(&KeyringStore, &provider.id, &env_key())?.unwrap_or_default();
+        if key.is_empty() && !normalized.local {
+            return Err(CommandError::new("未配置 API", "missing_api_key"));
+        }
+        (key, normalized.chat_url, provider.model.clone(), normalized.thinking)
+    };
     harness::run_harness(&input, move |messages| {
         let messages = messages.to_vec();
         let key = key.clone();
-        async move { complete(&key, &messages).await }
+        let chat_url = chat_url.clone();
+        let model = model.clone();
+        async move { complete(&chat_url, &model, &key, thinking, &messages).await }
     })
     .await
 }

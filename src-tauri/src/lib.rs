@@ -8,6 +8,7 @@ mod keystore;
 mod patch;
 mod project_store;
 mod prompt;
+mod providers;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -15,9 +16,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::Session::default())
         .invoke_handler(tauri::generate_handler![
-            commands::api_key_status,
-            commands::save_api_key,
-            commands::clear_api_key,
+            commands::list_providers,
+            commands::save_provider,
+            commands::activate_provider,
+            commands::delete_provider,
+            commands::clear_provider_key,
+            commands::list_models,
+            commands::test_provider,
             commands::generate,
             commands::load_autosave,
             commands::autosave_project,
