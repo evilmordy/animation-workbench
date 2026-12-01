@@ -1,4 +1,4 @@
-import type { GenerateRequest } from "./types";
+import type { CueDraft, GenerateRequest } from "./types";
 
 export class ApiError extends Error {
   readonly errorCode: string;
@@ -15,12 +15,30 @@ export type KeyStatus = {
   model: string;
 };
 
+export type FilmResult = {
+  code: string;
+  cues: CueDraft[] | null;
+};
+
 function failureMessage(payload: unknown, fallback: string): ApiError {
   if (!payload || typeof payload !== "object") return new ApiError(fallback, "upstream");
   const body = payload as { message?: unknown; error?: unknown };
   const message = typeof body.message === "string" && body.message.trim() ? body.message : fallback;
   const errorCode = typeof body.error === "string" && body.error ? body.error : "upstream";
   return new ApiError(message, errorCode);
+}
+
+function readResultCues(value: unknown): CueDraft[] | null {
+  if (value === null || value === undefined) return null;
+  if (!Array.isArray(value)) return null;
+  const cues: CueDraft[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as { timeMs?: unknown; title?: unknown };
+    if (typeof record.timeMs !== "number" || typeof record.title !== "string") continue;
+    cues.push({ timeMs: record.timeMs, title: record.title });
+  }
+  return cues;
 }
 
 export async function fetchStatus(): Promise<KeyStatus> {
@@ -36,7 +54,7 @@ export async function fetchStatus(): Promise<KeyStatus> {
   };
 }
 
-export async function requestSegment(input: GenerateRequest): Promise<string> {
+export async function requestFilm(input: GenerateRequest): Promise<FilmResult> {
   let response: Response;
   try {
     response = await fetch("/api/generate", {
@@ -48,9 +66,10 @@ export async function requestSegment(input: GenerateRequest): Promise<string> {
     throw new ApiError("无法连接生成服务", "network");
   }
   const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) throw failureMessage(payload, "生成失败。");
-  if (!payload || typeof payload !== "object" || typeof (payload as { segmentCode?: unknown }).segmentCode !== "string") {
-    throw new ApiError("生成服务没有返回代码。", "bad_response");
+  if (!response.ok) throw failureMessage(payload, "生成失败");
+  if (!payload || typeof payload !== "object" || typeof (payload as { code?: unknown }).code !== "string") {
+    throw new ApiError("没有返回代码", "bad_response");
   }
-  return (payload as { segmentCode: string }).segmentCode;
+  const body = payload as { code: string; cues?: unknown };
+  return { code: body.code, cues: readResultCues(body.cues) };
 }

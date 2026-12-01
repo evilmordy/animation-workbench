@@ -1,16 +1,16 @@
 import {
   DEFAULT_DURATION_MS,
+  MAX_BREAKPOINTS,
+  MAX_CODE_CHARS,
+  MAX_CUE_TITLE,
+  MAX_CUES,
   MAX_DURATION_MS,
   MAX_PROMPT_CHARS,
-  MAX_SEGMENTS,
-  MAX_CODE_CHARS,
   MIN_DURATION_MS,
   MIN_GAP_MS,
 } from "./constants";
-import { clamp, formatTime } from "./time";
-import type { Project, Segment } from "./types";
-
-export type SegmentSpan = Segment & { index: number; endMs: number };
+import { clamp } from "./time";
+import type { Breakpoint, Cue, CueDraft, Project } from "./types";
 
 export type Ok<T> = { ok: true } & T;
 export type Err = { ok: false; message: string };
@@ -19,148 +19,184 @@ export function createId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
-  return `seg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function createDefaultProject(): Project {
   return {
-    version: 1,
+    version: 2,
     durationMs: DEFAULT_DURATION_MS,
-    segments: [{ id: createId(), startMs: 0, prompt: "", code: "" }],
+    prompt: "",
+    code: "",
+    cues: [],
+    breakpoints: [],
   };
 }
 
-export function segmentSpans(project: Project): SegmentSpan[] {
-  return project.segments.map((segment, index) => ({
-    ...segment,
-    index,
-    endMs:
-      index + 1 < project.segments.length
-        ? project.segments[index + 1].startMs
-        : project.durationMs,
-  }));
+export function setPrompt(project: Project, prompt: string): Project {
+  return { ...project, prompt: prompt.slice(0, MAX_PROMPT_CHARS) };
 }
 
-export function indexAtTime(starts: number[], timeMs: number, durationMs: number): number {
-  const time = clamp(timeMs, 0, durationMs);
-  let index = 0;
-  for (let cursor = 0; cursor < starts.length; cursor += 1) {
-    if (starts[cursor] <= time) index = cursor;
-  }
-  return index;
+export function setCode(project: Project, code: string): Project {
+  return { ...project, code };
 }
 
-export function setPrompt(project: Project, id: string, prompt: string): Project {
+export function setBreakpointPrompt(project: Project, id: string, prompt: string): Project {
   return {
     ...project,
-    segments: project.segments.map((segment) =>
-      segment.id === id ? { ...segment, prompt: prompt.slice(0, MAX_PROMPT_CHARS) } : segment,
-    ),
-  };
-}
-
-export function setSegmentCode(project: Project, id: string, code: string): Project {
-  return {
-    ...project,
-    segments: project.segments.map((segment) =>
-      segment.id === id ? { ...segment, code } : segment,
+    breakpoints: project.breakpoints.map((item) =>
+      item.id === id ? { ...item, prompt: prompt.slice(0, MAX_PROMPT_CHARS) } : item,
     ),
   };
 }
 
 export function addBreakpoint(project: Project, timeMs: number): Ok<{ project: Project; id: string }> | Err {
-  if (project.segments.length >= MAX_SEGMENTS) {
-    return { ok: false, message: `最多 ${MAX_SEGMENTS} 个断点` };
+  if (project.breakpoints.length >= MAX_BREAKPOINTS) {
+    return { ok: false, message: `最多 ${MAX_BREAKPOINTS} 个断点` };
   }
-  const time = Math.round(timeMs);
-  if (time < MIN_GAP_MS || time > project.durationMs - MIN_GAP_MS) {
-    return { ok: false, message: "离两端太近" };
-  }
-  for (const segment of project.segments) {
-    if (Math.abs(segment.startMs - time) < MIN_GAP_MS) {
+  const time = clamp(Math.round(timeMs), 0, project.durationMs);
+  for (const item of project.breakpoints) {
+    if (Math.abs(item.timeMs - time) < MIN_GAP_MS) {
       return { ok: false, message: "离已有断点太近" };
     }
   }
   const id = createId();
-  const segments = [...project.segments, { id, startMs: time, prompt: "", code: "" }].sort(
-    (left, right) => left.startMs - right.startMs,
+  const breakpoints = [...project.breakpoints, { id, timeMs: time, prompt: "" }].sort(
+    (left, right) => left.timeMs - right.timeMs,
   );
-  return { ok: true, project: { ...project, segments }, id };
+  return { ok: true, project: { ...project, breakpoints }, id };
 }
 
 export function moveBreakpoint(project: Project, id: string, timeMs: number): Project {
-  const index = project.segments.findIndex((segment) => segment.id === id);
-  if (index <= 0) return project;
-  const previous = project.segments[index - 1].startMs;
+  const index = project.breakpoints.findIndex((item) => item.id === id);
+  if (index < 0) return project;
+  const previous = index > 0 ? project.breakpoints[index - 1].timeMs : -MIN_GAP_MS;
   const next =
-    index + 1 < project.segments.length
-      ? project.segments[index + 1].startMs
-      : project.durationMs;
-  const min = previous + MIN_GAP_MS;
-  const max = next - MIN_GAP_MS;
+    index + 1 < project.breakpoints.length
+      ? project.breakpoints[index + 1].timeMs
+      : project.durationMs + MIN_GAP_MS;
+  const min = Math.max(0, previous + MIN_GAP_MS);
+  const max = Math.min(project.durationMs, next - MIN_GAP_MS);
   if (min > max) return project;
-  const startMs = clamp(Math.round(timeMs), min, max);
-  if (startMs === project.segments[index].startMs) return project;
+  const nextTime = clamp(Math.round(timeMs), min, max);
+  if (nextTime === project.breakpoints[index].timeMs) return project;
   return {
     ...project,
-    segments: project.segments.map((segment, cursor) =>
-      cursor === index ? { ...segment, startMs } : segment,
+    breakpoints: project.breakpoints.map((item, cursor) =>
+      cursor === index ? { ...item, timeMs: nextTime } : item,
     ),
   };
 }
 
-export function removeBreakpoint(
-  project: Project,
-  id: string,
-): Ok<{ project: Project; selectedId: string }> | Err {
-  const index = project.segments.findIndex((segment) => segment.id === id);
-  if (index < 0) return { ok: false, message: "找不到断点" };
-  if (index === 0) return { ok: false, message: "起点不可删除" };
-  const segments = project.segments.filter((segment) => segment.id !== id);
+export function removeBreakpoint(project: Project, id: string): Ok<{ project: Project }> | Err {
+  if (!project.breakpoints.some((item) => item.id === id)) {
+    return { ok: false, message: "找不到断点" };
+  }
   return {
     ok: true,
-    project: { ...project, segments },
-    selectedId: segments[index - 1].id,
+    project: {
+      ...project,
+      breakpoints: project.breakpoints.filter((item) => item.id !== id),
+    },
   };
+}
+
+export function replaceCues(project: Project, drafts: CueDraft[]): Project {
+  const cues: Cue[] = [];
+  const sorted = [...drafts].sort((left, right) => left.timeMs - right.timeMs);
+  for (const draft of sorted) {
+    if (cues.length >= MAX_CUES) break;
+    const title = draft.title.trim().slice(0, MAX_CUE_TITLE);
+    const timeMs = Math.round(draft.timeMs);
+    if (!title || !Number.isFinite(timeMs) || timeMs < 0 || timeMs > project.durationMs) continue;
+    cues.push({ id: createId(), timeMs, title });
+  }
+  return { ...project, cues };
+}
+
+export function renameCue(project: Project, id: string, title: string): Project {
+  const next = title.trim().slice(0, MAX_CUE_TITLE);
+  if (!next) return project;
+  const current = project.cues.find((cue) => cue.id === id);
+  if (!current || current.title === next) return project;
+  return {
+    ...project,
+    cues: project.cues.map((cue) => (cue.id === id ? { ...cue, title: next } : cue)),
+  };
+}
+
+export function moveCue(project: Project, id: string, timeMs: number): Project {
+  const current = project.cues.find((cue) => cue.id === id);
+  if (!current) return project;
+  const nextTime = clamp(Math.round(timeMs), 0, project.durationMs);
+  if (nextTime === current.timeMs) return project;
+  return {
+    ...project,
+    cues: project.cues
+      .map((cue) => (cue.id === id ? { ...cue, timeMs: nextTime } : cue))
+      .sort((left, right) => left.timeMs - right.timeMs || left.id.localeCompare(right.id)),
+  };
+}
+
+export function removeCue(project: Project, id: string): Project {
+  if (!project.cues.some((cue) => cue.id === id)) return project;
+  return { ...project, cues: project.cues.filter((cue) => cue.id !== id) };
 }
 
 export function setDuration(project: Project, durationMs: number): Ok<{ project: Project }> | Err {
   if (!Number.isFinite(durationMs)) return { ok: false, message: "时长需要是数字" };
   const duration = Math.round(durationMs);
   if (duration > MAX_DURATION_MS) return { ok: false, message: "最长 180 秒" };
-  const last = project.segments[project.segments.length - 1];
-  const min = Math.max(MIN_DURATION_MS, last.startMs + MIN_GAP_MS);
-  if (duration < min) {
-    return {
-      ok: false,
-      message: `不能短于 ${formatTime(min)}`,
-    };
-  }
+  if (duration < MIN_DURATION_MS) return { ok: false, message: "最短 2 秒" };
   if (duration === project.durationMs) return { ok: true, project };
-  return { ok: true, project: { ...project, durationMs: duration } };
+  return {
+    ok: true,
+    project: {
+      ...project,
+      durationMs: duration,
+      breakpoints: project.breakpoints.filter((item) => item.timeMs <= duration),
+      cues: project.cues.filter((cue) => cue.timeMs <= duration),
+    },
+  };
 }
 
-function isSegment(value: unknown): value is Segment {
+function isId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 80;
+}
+
+function isBreakpoint(value: unknown, durationMs: number): value is Breakpoint {
   if (!value || typeof value !== "object") return false;
-  const segment = value as Partial<Segment>;
+  const item = value as Partial<Breakpoint>;
   return (
-    typeof segment.id === "string" &&
-    segment.id.length > 0 &&
-    segment.id.length <= 80 &&
-    typeof segment.startMs === "number" &&
-    Number.isInteger(segment.startMs) &&
-    segment.startMs >= 0 &&
-    typeof segment.prompt === "string" &&
-    segment.prompt.length <= MAX_PROMPT_CHARS &&
-    typeof segment.code === "string" &&
-    segment.code.length <= MAX_CODE_CHARS
+    isId(item.id) &&
+    typeof item.timeMs === "number" &&
+    Number.isInteger(item.timeMs) &&
+    item.timeMs >= 0 &&
+    item.timeMs <= durationMs &&
+    typeof item.prompt === "string" &&
+    item.prompt.length <= MAX_PROMPT_CHARS
+  );
+}
+
+function isCue(value: unknown, durationMs: number): value is Cue {
+  if (!value || typeof value !== "object") return false;
+  const cue = value as Partial<Cue>;
+  return (
+    isId(cue.id) &&
+    typeof cue.timeMs === "number" &&
+    Number.isInteger(cue.timeMs) &&
+    cue.timeMs >= 0 &&
+    cue.timeMs <= durationMs &&
+    typeof cue.title === "string" &&
+    cue.title.trim().length > 0 &&
+    cue.title.length <= MAX_CUE_TITLE
   );
 }
 
 export function parseProject(value: unknown): Project | null {
   if (!value || typeof value !== "object") return null;
   const project = value as Partial<Project>;
-  if (project.version !== 1) return null;
+  if (project.version !== 2) return null;
   if (
     typeof project.durationMs !== "number" ||
     !Number.isInteger(project.durationMs) ||
@@ -169,19 +205,33 @@ export function parseProject(value: unknown): Project | null {
   ) {
     return null;
   }
-  if (!Array.isArray(project.segments) || project.segments.length === 0 || project.segments.length > MAX_SEGMENTS) {
-    return null;
+  if (typeof project.prompt !== "string" || project.prompt.length > MAX_PROMPT_CHARS) return null;
+  if (typeof project.code !== "string" || project.code.length > MAX_CODE_CHARS) return null;
+  if (!Array.isArray(project.breakpoints) || project.breakpoints.length > MAX_BREAKPOINTS) return null;
+  if (!Array.isArray(project.cues) || project.cues.length > MAX_CUES) return null;
+  if (!project.breakpoints.every((item) => isBreakpoint(item, project.durationMs as number))) return null;
+  if (!project.cues.every((cue) => isCue(cue, project.durationMs as number))) return null;
+  const breakpoints = project.breakpoints as Breakpoint[];
+  const cues = project.cues as Cue[];
+  const breakpointIds = new Set<string>();
+  for (let index = 0; index < breakpoints.length; index += 1) {
+    if (breakpointIds.has(breakpoints[index].id)) return null;
+    breakpointIds.add(breakpoints[index].id);
+    if (index > 0 && breakpoints[index].timeMs < breakpoints[index - 1].timeMs) return null;
+    if (index > 0 && breakpoints[index].timeMs - breakpoints[index - 1].timeMs < MIN_GAP_MS) return null;
   }
-  if (!project.segments.every(isSegment)) return null;
-  const segments = project.segments as Segment[];
-  if (segments[0].startMs !== 0) return null;
-  const ids = new Set<string>();
-  for (let index = 0; index < segments.length; index += 1) {
-    if (ids.has(segments[index].id)) return null;
-    ids.add(segments[index].id);
-    if (index > 0 && segments[index].startMs - segments[index - 1].startMs < MIN_GAP_MS) return null;
+  const cueIds = new Set<string>();
+  for (let index = 0; index < cues.length; index += 1) {
+    if (cueIds.has(cues[index].id)) return null;
+    cueIds.add(cues[index].id);
+    if (index > 0 && cues[index].timeMs < cues[index - 1].timeMs) return null;
   }
-  const last = segments[segments.length - 1];
-  if (last.startMs > project.durationMs - MIN_GAP_MS) return null;
-  return { version: 1, durationMs: project.durationMs, segments };
+  return {
+    version: 2,
+    durationMs: project.durationMs,
+    prompt: project.prompt,
+    code: project.code,
+    cues,
+    breakpoints,
+  };
 }

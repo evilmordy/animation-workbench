@@ -1,19 +1,23 @@
-import { ApiError, fetchStatus, requestSegment } from "./api";
+import { ApiError, fetchStatus, requestFilm } from "./api";
 import { finalizeModelCode } from "./code";
-import { MAX_PROMPT_CHARS, STAGE_WIDTH } from "./constants";
+import { MAX_CUE_TITLE, MAX_PROMPT_CHARS, STAGE_WIDTH } from "./constants";
 import { MISSING_API_KEY_MESSAGE } from "./messages";
 import {
   addBreakpoint,
   moveBreakpoint,
+  moveCue,
   removeBreakpoint,
-  segmentSpans,
+  removeCue,
+  renameCue,
+  replaceCues,
+  setBreakpointPrompt,
+  setCode,
   setDuration,
   setPrompt,
-  setSegmentCode,
 } from "./model";
 import { clearStoredProject, loadProject, saveProject } from "./storage";
 import { formatTime } from "./time";
-import type { HostToPreview, PreviewToHost, Project } from "./types";
+import type { CueDraft, HostToPreview, PreviewToHost, Project } from "./types";
 
 function byId<T extends HTMLElement>(id: string): T {
   const node = document.querySelector<T>(`#${id}`);
@@ -40,16 +44,23 @@ function surfaceMessage(message: string): string {
   return message;
 }
 
+function idKey(ids: string[]): string {
+  return [...ids].sort().join("|");
+}
+
 const frame = byId<HTMLDivElement>("frame");
 const stageViewParent = frame.parentElement;
 if (!stageViewParent) throw new Error("页面缺少预览区域");
 const stageView: HTMLElement = stageViewParent;
 const iframe = byId<HTMLIFrameElement>("preview");
+const filmPanel = byId<HTMLDivElement>("film-panel");
+const pointPanel = byId<HTMLDivElement>("point-panel");
 const promptInput = byId<HTMLTextAreaElement>("prompt");
-const segmentTitle = byId<HTMLSpanElement>("segment-title");
-const meta = byId<HTMLSpanElement>("segment-meta");
-const codeView = byId<HTMLPreElement>("code-view");
+const pointPrompt = byId<HTMLTextAreaElement>("point-prompt");
+const pointTime = byId<HTMLSpanElement>("point-time");
 const generateButton = byId<HTMLButtonElement>("generate");
+const reviseButton = byId<HTMLButtonElement>("revise");
+const showFilmButton = byId<HTMLButtonElement>("show-film");
 const playButton = byId<HTMLButtonElement>("play");
 const playIcon = playButton.querySelector<Element>(".icon-play");
 const pauseIcon = playButton.querySelector<Element>(".icon-pause");
@@ -59,8 +70,8 @@ const monitorTime = byId<HTMLSpanElement>("monitor-time");
 const seekInput = byId<HTMLInputElement>("seek");
 const track = byId<HTMLDivElement>("track");
 const ruler = byId<HTMLDivElement>("ruler");
-const spanLayer = byId<HTMLDivElement>("spans");
-const markerLayer = byId<HTMLDivElement>("markers");
+const cueLayer = byId<HTMLDivElement>("cues");
+const pointLayer = byId<HTMLDivElement>("breakpoints");
 const playhead = byId<HTMLDivElement>("playhead");
 const addButton = byId<HTMLButtonElement>("add-breakpoint");
 const deleteButton = byId<HTMLButtonElement>("delete-breakpoint");
@@ -73,18 +84,21 @@ const apiLabel = byId<HTMLSpanElement>("api-chip-label");
 const apiPop = byId<HTMLDivElement>("api-pop");
 
 let project: Project = loadProject();
-let selectedId = project.segments[0].id;
+let breakpointId: string | null = null;
+let cueId: string | null = null;
 let playheadMs = 0;
 let playing = false;
-let pendingId: string | null = null;
+let pendingKind: "create" | "revise" | null = null;
 let requestToken = 0;
 let hasApiKey: boolean | null = null;
 let apiUnreachable = false;
 let holdApiPop = false;
-let builtIds = "";
-let shownId = "";
+let builtCueKey = "";
+let builtPointKey = "";
+let shownPointId = "";
+let filmPromptReady = false;
 let revision = 0;
-let lastPreview = "";
+let lastFilm = "";
 let raf = 0;
 let lastTick = 0;
 
@@ -116,10 +130,6 @@ function persist() {
   }
 }
 
-function selectedSpan() {
-  return segmentSpans(project).find((span) => span.id === selectedId) ?? segmentSpans(project)[0];
-}
-
 function fitFrame() {
   const style = getComputedStyle(stageView);
   const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
@@ -140,24 +150,20 @@ function post(message: HostToPreview): boolean {
   return true;
 }
 
-function currentSegments() {
-  return segmentSpans(project).map((span) => ({
-    id: span.id,
-    startMs: span.startMs,
-    endMs: span.endMs,
-    code: span.code,
-  }));
-}
-
-function sendSegments(force = false) {
-  const segments = currentSegments();
-  const payload = JSON.stringify(segments);
-  if (!force && payload === lastPreview) return;
+function sendFilm(force = false) {
+  const payload = JSON.stringify({ code: project.code, durationMs: project.durationMs });
+  if (!force && payload === lastFilm) return;
   const nextRevision = revision + 1;
-  const sent = post({ type: "segments", revision: nextRevision, timeMs: playheadMs, segments });
+  const sent = post({
+    type: "film",
+    revision: nextRevision,
+    timeMs: playheadMs,
+    durationMs: project.durationMs,
+    code: project.code,
+  });
   if (!sent) return;
   revision = nextRevision;
-  lastPreview = payload;
+  lastFilm = payload;
 }
 
 function sendTime() {
@@ -207,84 +213,55 @@ function paintRuler() {
   ruler.replaceChildren(fragment);
 }
 
-function paintTrack() {
-  const spans = segmentSpans(project);
-  spans.forEach((span, index) => {
-    const left = (span.startMs / project.durationMs) * 100;
-    const width = ((span.endMs - span.startMs) / project.durationMs) * 100;
-    const block = spanLayer.children[index] as HTMLElement | undefined;
-    const marker = markerLayer.children[index] as HTMLElement | undefined;
-    if (!block || !marker) return;
-    block.style.left = `${left}%`;
-    block.style.width = `${width}%`;
-    block.classList.toggle("is-selected", span.id === selectedId);
-    block.classList.toggle("has-code", span.code.trim().length > 0);
-    block.setAttribute("aria-pressed", span.id === selectedId ? "true" : "false");
-    block.setAttribute(
-      "aria-label",
-      `段 ${index + 1}，${formatTime(span.startMs)} 至 ${formatTime(span.endMs)}`,
-    );
-    block.title = `${formatTime(span.startMs)} – ${formatTime(span.endMs)}`;
-    const name = block.querySelector(".clip-id");
-    const range = block.querySelector(".clip-range");
-    if (name) name.textContent = String(index + 1).padStart(2, "0");
-    if (range) range.textContent = formatTime(span.startMs);
-    marker.style.left = `${left}%`;
-    marker.classList.toggle("is-selected", span.id === selectedId);
-    marker.classList.toggle("is-fixed", index === 0);
-    marker.setAttribute("aria-pressed", span.id === selectedId ? "true" : "false");
-    marker.setAttribute("aria-label", index === 0 ? "起点" : `断点 ${formatTime(span.startMs)}`);
-  });
+function paintCues() {
+  for (const cue of project.cues) {
+    const node = cueLayer.querySelector<HTMLElement>(`[data-id="${cue.id}"]`);
+    const name = node?.querySelector<HTMLInputElement>(".cue-name");
+    if (!node || !name) continue;
+    node.style.left = `${(cue.timeMs / project.durationMs) * 100}%`;
+    node.classList.toggle("is-selected", cue.id === cueId);
+    node.classList.toggle("is-end", cue.timeMs > project.durationMs * 0.82);
+    node.setAttribute("aria-label", cue.title);
+    if (document.activeElement !== name) name.value = cue.title;
+    name.readOnly = cue.id !== cueId;
+  }
+}
+
+function paintPoints() {
+  for (const point of project.breakpoints) {
+    const node = pointLayer.querySelector<HTMLElement>(`[data-id="${point.id}"]`);
+    if (!node) continue;
+    node.style.left = `${(point.timeMs / project.durationMs) * 100}%`;
+    node.classList.toggle("is-selected", point.id === breakpointId);
+    node.setAttribute("aria-pressed", point.id === breakpointId ? "true" : "false");
+    node.setAttribute("aria-label", `断点 ${formatTime(point.timeMs)}`);
+  }
 }
 
 function paintInspector() {
-  const span = selectedSpan();
-  selectedId = span.id;
-  if (shownId !== span.id) {
-    promptInput.value = span.prompt;
-    shownId = span.id;
-    codeView.scrollTop = 0;
+  const point = project.breakpoints.find((item) => item.id === breakpointId) ?? null;
+  if (!point) breakpointId = null;
+  if (cueId && !project.cues.some((cue) => cue.id === cueId)) cueId = null;
+  filmPanel.hidden = breakpointId !== null;
+  pointPanel.hidden = breakpointId === null;
+  generateButton.hidden = breakpointId !== null;
+  reviseButton.hidden = breakpointId === null;
+  deleteButton.hidden = breakpointId === null;
+  if (!filmPromptReady) {
+    promptInput.value = project.prompt;
+    filmPromptReady = true;
   }
-  segmentTitle.textContent = `段 ${span.index + 1}`;
-  meta.textContent = `${formatTime(span.startMs)} – ${formatTime(span.endMs)}`;
-  const hasCode = span.code.trim().length > 0;
-  codeView.textContent = hasCode ? span.code : "";
-  codeView.classList.toggle("is-empty", !hasCode);
-  const emptyPrompt = span.prompt.trim().length === 0;
-  generateButton.disabled = pendingId !== null || emptyPrompt;
-  deleteButton.disabled = span.index === 0;
-  if (pendingId === span.id) generateButton.textContent = "生成中";
-  else if (pendingId) generateButton.textContent = "等待中";
-  else generateButton.textContent = hasCode ? "重做" : "生成";
-}
-
-function selectSegment(id: string) {
-  selectedId = id;
-  const span = segmentSpans(project).find((item) => item.id === id);
-  if (span) playheadMs = span.startMs;
-  playing = false;
-  lastTick = 0;
-  paintTrack();
-  paintInspector();
-  syncPlayhead();
-}
-
-function paintApiState() {
-  if (hasApiKey === false) {
-    apiChip.hidden = false;
-    apiLabel.textContent = "未配置 API";
-    apiPop.textContent = "生成不可用，配置密钥后重启。";
-    return;
+  if (point && shownPointId !== point.id) {
+    pointPrompt.value = point.prompt;
+    shownPointId = point.id;
   }
-  if (apiUnreachable) {
-    apiChip.hidden = false;
-    apiLabel.textContent = "无法检查";
-    apiPop.textContent = "稍后再试。";
-    return;
-  }
-  apiChip.hidden = true;
-  apiPop.textContent = "";
-  closeApiPop();
+  if (!point) shownPointId = "";
+  pointTime.textContent = point ? formatTime(point.timeMs) : "";
+  const pending = pendingKind !== null;
+  generateButton.disabled = pending || project.prompt.trim().length === 0;
+  generateButton.textContent = pendingKind === "create" ? "生成中" : project.code.trim() ? "重新生成" : "生成";
+  reviseButton.disabled = pending || !point || point.prompt.trim().length === 0;
+  reviseButton.textContent = pendingKind === "revise" ? "修改中" : "修改";
 }
 
 function syncPlayhead() {
@@ -304,49 +281,110 @@ function syncPlayhead() {
   sendTime();
 }
 
+function buildCues() {
+  cueLayer.replaceChildren();
+  for (const cue of project.cues) {
+    const node = document.createElement("div");
+    node.className = "cue";
+    node.dataset.id = cue.id;
+    node.role = "button";
+    node.tabIndex = -1;
+    const line = document.createElement("div");
+    line.className = "cue-line";
+    const name = document.createElement("input");
+    name.className = "cue-name";
+    name.type = "text";
+    name.maxLength = MAX_CUE_TITLE;
+    name.spellcheck = false;
+    name.tabIndex = -1;
+    name.value = cue.title;
+    name.addEventListener("pointerdown", (event) => event.stopPropagation());
+    name.addEventListener("input", () => {
+      project = renameCue(project, cue.id, name.value);
+      persist();
+    });
+    name.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.key === "Enter") name.blur();
+    });
+    name.addEventListener("blur", () => {
+      const current = project.cues.find((item) => item.id === cue.id);
+      if (current && !name.value.trim()) name.value = current.title;
+    });
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "cue-x";
+    remove.textContent = "×";
+    remove.tabIndex = -1;
+    remove.setAttribute("aria-label", "删除参考");
+    remove.addEventListener("pointerdown", (event) => event.stopPropagation());
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      deleteCue(cue.id);
+    });
+    node.append(line, name, remove);
+    node.addEventListener("pointerdown", onCueDown);
+    cueLayer.append(node);
+  }
+  builtCueKey = idKey(project.cues.map((cue) => cue.id));
+}
+
+function buildPoints() {
+  pointLayer.replaceChildren();
+  for (const point of project.breakpoints) {
+    const node = document.createElement("div");
+    node.className = "marker";
+    node.dataset.id = point.id;
+    node.role = "button";
+    node.tabIndex = -1;
+    node.addEventListener("pointerdown", onPointDown);
+    pointLayer.append(node);
+  }
+  builtPointKey = idKey(project.breakpoints.map((point) => point.id));
+}
+
 function syncProject() {
-  const ids = project.segments.map((segment) => segment.id).join("|");
-  if (ids !== builtIds) {
-    buildTrack();
-    builtIds = ids;
-  }
-  if (!project.segments.some((segment) => segment.id === selectedId)) {
-    selectedId = project.segments[0].id;
-  }
+  if (idKey(project.cues.map((cue) => cue.id)) !== builtCueKey) buildCues();
+  if (idKey(project.breakpoints.map((point) => point.id)) !== builtPointKey) buildPoints();
   if (document.activeElement !== durationInput) {
     durationInput.value = String(project.durationMs / 1000);
   }
   paintRuler();
-  paintTrack();
+  paintCues();
+  paintPoints();
   paintInspector();
-  sendSegments();
+  sendFilm();
   syncPlayhead();
 }
 
-function buildTrack() {
-  spanLayer.replaceChildren();
-  markerLayer.replaceChildren();
-  for (const span of segmentSpans(project)) {
-    const block = document.createElement("div");
-    block.className = "clip";
-    block.role = "button";
-    block.tabIndex = -1;
-    block.dataset.id = span.id;
-    const name = document.createElement("span");
-    name.className = "clip-id";
-    const range = document.createElement("span");
-    range.className = "clip-range";
-    block.append(name, range);
-    spanLayer.append(block);
+function selectBreakpoint(id: string) {
+  breakpointId = id;
+  cueId = null;
+  const point = project.breakpoints.find((item) => item.id === id);
+  if (point) playheadMs = point.timeMs;
+  playing = false;
+  lastTick = 0;
+  paintCues();
+  paintPoints();
+  paintInspector();
+  syncPlayhead();
+}
 
-    const marker = document.createElement("div");
-    marker.className = "marker";
-    marker.role = "button";
-    marker.tabIndex = -1;
-    marker.dataset.id = span.id;
-    marker.addEventListener("pointerdown", onMarkerDown);
-    markerLayer.append(marker);
-  }
+function showFilm() {
+  breakpointId = null;
+  shownPointId = "";
+  paintPoints();
+  paintInspector();
+}
+
+function selectCue(id: string) {
+  cueId = id;
+  const cue = project.cues.find((item) => item.id === id);
+  if (cue) playheadMs = cue.timeMs;
+  playing = false;
+  lastTick = 0;
+  paintCues();
+  syncPlayhead();
 }
 
 function timeFromClientX(clientX: number): number {
@@ -356,73 +394,112 @@ function timeFromClientX(clientX: number): number {
   return Math.round(Math.min(1, Math.max(0, ratio)) * project.durationMs);
 }
 
-function onMarkerDown(event: PointerEvent) {
+function onPointDown(event: PointerEvent) {
   const marker = event.currentTarget as HTMLElement;
   const id = marker.dataset.id;
   if (!id) return;
-  const index = project.segments.findIndex((segment) => segment.id === id);
-  if (index <= 0) {
-    const originX = event.clientX;
-    const watch = (ev: PointerEvent) => {
-      if (Math.abs(ev.clientX - originX) > 3) {
-        setStatus("起点不可移动", "info");
-        end();
-      }
-    };
-    const end = () => {
-      marker.removeEventListener("pointermove", watch);
-      marker.removeEventListener("pointerup", end);
-      marker.removeEventListener("pointercancel", end);
-    };
-    marker.addEventListener("pointermove", watch);
-    marker.addEventListener("pointerup", end);
-    marker.addEventListener("pointercancel", end);
-    selectSegment(id);
-    return;
-  }
   event.preventDefault();
   event.stopPropagation();
-  selectSegment(id);
+  const wasSelected = breakpointId === id;
+  const originX = event.clientX;
+  let dragged = false;
+  selectBreakpoint(id);
   try {
     marker.setPointerCapture(event.pointerId);
   } catch {
     /* already released */
   }
-  const before = project.segments[index]?.startMs;
   const move = (ev: PointerEvent) => {
+    if (Math.abs(ev.clientX - originX) > 3) dragged = true;
+    if (!dragged) return;
     project = moveBreakpoint(project, id, timeFromClientX(ev.clientX));
-    paintTrack();
+    const point = project.breakpoints.find((item) => item.id === id);
+    if (point) playheadMs = point.timeMs;
+    paintPoints();
     paintInspector();
-    sendSegments();
+    syncPlayhead();
   };
   const up = (ev: PointerEvent) => {
     marker.removeEventListener("pointermove", move);
     marker.removeEventListener("pointerup", up);
     marker.removeEventListener("pointercancel", up);
-    project = moveBreakpoint(project, id, timeFromClientX(ev.clientX));
-    const after = project.segments.find((segment) => segment.id === id)?.startMs;
-    if (before !== after) {
-      persist();
-      setStatus("已移动断点", "ok");
+    if (!dragged && wasSelected) {
+      showFilm();
+      return;
     }
-    paintTrack();
+    if (!dragged) return;
+    project = moveBreakpoint(project, id, timeFromClientX(ev.clientX));
+    const point = project.breakpoints.find((item) => item.id === id);
+    if (point) playheadMs = point.timeMs;
+    persist();
+    paintPoints();
     paintInspector();
-    sendSegments();
+    syncPlayhead();
   };
   marker.addEventListener("pointermove", move);
   marker.addEventListener("pointerup", up);
   marker.addEventListener("pointercancel", up);
 }
 
+function onCueDown(event: PointerEvent) {
+  const node = event.currentTarget as HTMLElement;
+  const id = node.dataset.id;
+  if (!id) return;
+  const target = event.target;
+  if (target instanceof Element && target.closest(".cue-name, .cue-x")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const wasSelected = cueId === id;
+  const originX = event.clientX;
+  let dragged = false;
+  try {
+    node.setPointerCapture(event.pointerId);
+  } catch {
+    /* already released */
+  }
+  const move = (ev: PointerEvent) => {
+    if (Math.abs(ev.clientX - originX) > 3) dragged = true;
+    if (!dragged) return;
+    project = moveCue(project, id, timeFromClientX(ev.clientX));
+    const cue = project.cues.find((item) => item.id === id);
+    if (cue) playheadMs = cue.timeMs;
+    cueId = id;
+    paintCues();
+    syncPlayhead();
+  };
+  const up = (ev: PointerEvent) => {
+    node.removeEventListener("pointermove", move);
+    node.removeEventListener("pointerup", up);
+    node.removeEventListener("pointercancel", up);
+    if (!dragged) {
+      if (wasSelected) {
+        cueId = null;
+        paintCues();
+        return;
+      }
+      selectCue(id);
+      return;
+    }
+    project = moveCue(project, id, timeFromClientX(ev.clientX));
+    const cue = project.cues.find((item) => item.id === id);
+    if (cue) playheadMs = cue.timeMs;
+    cueId = id;
+    persist();
+    paintCues();
+    syncPlayhead();
+  };
+  node.addEventListener("pointermove", move);
+  node.addEventListener("pointerup", up);
+  node.addEventListener("pointercancel", up);
+}
+
 function onTrackPointerDown(event: PointerEvent) {
   if (event.button !== 0) return;
   const target = event.target;
   if (!(target instanceof Element)) return;
-  if (target.closest(".marker")) return;
-  const clip = target.closest<HTMLElement>(".clip");
+  if (target.closest(".marker, .cue")) return;
   const originX = event.clientX;
-  const originY = event.clientY;
-  let scrubbing = clip === null;
+  let moved = false;
   try {
     track.setPointerCapture(event.pointerId);
   } catch {
@@ -433,20 +510,16 @@ function onTrackPointerDown(event: PointerEvent) {
     syncPlayhead();
   };
   const move = (ev: PointerEvent) => {
-    if (!scrubbing && Math.hypot(ev.clientX - originX, ev.clientY - originY) >= 4) scrubbing = true;
-    if (scrubbing) apply(ev.clientX);
+    if (Math.abs(ev.clientX - originX) > 3) moved = true;
+    if (moved) apply(ev.clientX);
   };
   const up = (ev: PointerEvent) => {
     track.removeEventListener("pointermove", move);
     track.removeEventListener("pointerup", up);
     track.removeEventListener("pointercancel", up);
-    if (!scrubbing && clip?.dataset.id) {
-      selectSegment(clip.dataset.id);
-      return;
-    }
-    apply(ev.clientX);
+    if (moved) apply(ev.clientX);
   };
-  if (scrubbing) apply(event.clientX);
+  apply(event.clientX);
   track.addEventListener("pointermove", move);
   track.addEventListener("pointerup", up);
   track.addEventListener("pointercancel", up);
@@ -459,22 +532,33 @@ function applyAdd(timeMs: number) {
     return;
   }
   project = result.project;
-  selectedId = result.id;
+  breakpointId = result.id;
+  cueId = null;
+  const point = project.breakpoints.find((item) => item.id === result.id);
+  if (point) playheadMs = point.timeMs;
+  playing = false;
+  lastTick = 0;
   persist();
-  setStatus("已添加断点", "ok");
   syncProject();
+  pointPrompt.focus();
 }
 
-function onDelete() {
-  const result = removeBreakpoint(project, selectedId);
+function deleteBreakpoint(id: string) {
+  const result = removeBreakpoint(project, id);
   if (!result.ok) {
     setStatus(result.message, "error");
     return;
   }
   project = result.project;
-  selectedId = result.selectedId;
+  if (breakpointId === id) showFilm();
   persist();
-  setStatus("已删除断点", "ok");
+  syncProject();
+}
+
+function deleteCue(id: string) {
+  project = removeCue(project, id);
+  if (cueId === id) cueId = null;
+  persist();
   syncProject();
 }
 
@@ -505,59 +589,42 @@ function stopPlaying() {
   syncPlayhead();
 }
 
-async function onGenerate() {
-  const id = selectedId;
-  project = setPrompt(project, id, promptInput.value);
+function applyFilmResult(code: string, cues: CueDraft[] | null) {
+  const prepared = finalizeModelCode(code);
+  project = setCode(project, prepared);
+  if (cues) project = replaceCues(project, cues);
+  if (cueId && !project.cues.some((cue) => cue.id === cueId)) cueId = null;
   persist();
-  const span = segmentSpans(project).find((item) => item.id === id);
-  if (!span) return;
-  if (!span.prompt.trim()) {
+  syncProject();
+}
+
+async function onGenerate() {
+  project = setPrompt(project, promptInput.value);
+  persist();
+  if (!project.prompt.trim()) {
     setStatus("需要 Prompt", "error");
     paintInspector();
     return;
   }
-  if (pendingId) {
-    setStatus("生成中", "error");
-    return;
-  }
+  if (pendingKind) return;
   if (hasApiKey === false) {
     setStatus("未配置 API", "error");
     openApiPop();
     return;
   }
-  const hadCode = span.code.trim().length > 0;
-  const neighbors = segmentSpans(project);
-  pendingId = id;
+  pendingKind = "create";
   const token = ++requestToken;
-  setStatus(hadCode ? "重做中" : "生成中", "info");
+  setStatus("生成中", "info");
   paintInspector();
   try {
-    const raw = await requestSegment({
-      prompt: span.prompt.trim(),
-      startMs: span.startMs,
-      endMs: span.endMs,
-      durationMs: span.endMs - span.startMs,
-      previousPrompt: neighbors[span.index - 1]?.prompt.trim() ?? "",
-      nextPrompt: neighbors[span.index + 1]?.prompt.trim() ?? "",
+    const result = await requestFilm({
+      mode: "create",
+      prompt: project.prompt.trim(),
+      durationMs: project.durationMs,
     });
     if (token !== requestToken) return;
-    const segmentCode = finalizeModelCode(raw);
-    if (!project.segments.some((segment) => segment.id === id)) {
-      setStatus("段落已删除", "error");
-      return;
-    }
-    const next = setSegmentCode(project, id, segmentCode);
-    for (const segment of project.segments) {
-      if (segment.id === id) continue;
-      const kept = next.segments.find((item) => item.id === segment.id);
-      if (!kept || kept.code !== segment.code || kept.prompt !== segment.prompt) {
-        throw new Error("其他段被改动");
-      }
-    }
-    project = next;
-    persist();
-    setStatus(hadCode ? "已重做" : "已生成", "ok");
-    syncProject();
+    applyFilmResult(result.code, result.cues);
+    setStatus("已生成", "ok");
   } catch (error) {
     if (token !== requestToken) return;
     if (error instanceof ApiError && error.errorCode === "missing_api_key") {
@@ -571,10 +638,81 @@ async function onGenerate() {
     setStatus(error instanceof Error ? error.message : "生成失败", "error");
   } finally {
     if (token === requestToken) {
-      pendingId = null;
+      pendingKind = null;
       paintInspector();
     }
   }
+}
+
+async function onRevise() {
+  const id = breakpointId;
+  const point = project.breakpoints.find((item) => item.id === id);
+  if (!point) return;
+  project = setBreakpointPrompt(project, point.id, pointPrompt.value);
+  persist();
+  const current = project.breakpoints.find((item) => item.id === point.id);
+  if (!current || !current.prompt.trim()) {
+    setStatus("需要 Prompt", "error");
+    paintInspector();
+    return;
+  }
+  if (pendingKind) return;
+  if (hasApiKey === false) {
+    setStatus("未配置 API", "error");
+    openApiPop();
+    return;
+  }
+  pendingKind = "revise";
+  const token = ++requestToken;
+  setStatus("修改中", "info");
+  paintInspector();
+  try {
+    const result = await requestFilm({
+      mode: "revise",
+      prompt: current.prompt.trim(),
+      timeMs: current.timeMs,
+      durationMs: project.durationMs,
+      code: project.code,
+      cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
+    });
+    if (token !== requestToken) return;
+    applyFilmResult(result.code, result.cues);
+    setStatus("已修改", "ok");
+  } catch (error) {
+    if (token !== requestToken) return;
+    if (error instanceof ApiError && error.errorCode === "missing_api_key") {
+      hasApiKey = false;
+      apiUnreachable = false;
+      paintApiState();
+      setStatus("未配置 API", "error");
+      openApiPop();
+      return;
+    }
+    setStatus(error instanceof Error ? error.message : "修改失败", "error");
+  } finally {
+    if (token === requestToken) {
+      pendingKind = null;
+      paintInspector();
+    }
+  }
+}
+
+function paintApiState() {
+  if (hasApiKey === false) {
+    apiChip.hidden = false;
+    apiLabel.textContent = "未配置 API";
+    apiPop.textContent = "未配置 API 密钥，暂不可生成。";
+    return;
+  }
+  if (apiUnreachable) {
+    apiChip.hidden = false;
+    apiLabel.textContent = "无法检查";
+    apiPop.textContent = "稍后再试。";
+    return;
+  }
+  apiChip.hidden = true;
+  apiPop.textContent = "";
+  closeApiPop();
 }
 
 playButton.addEventListener("click", () => {
@@ -588,20 +726,28 @@ seekInput.addEventListener("input", () => {
 });
 
 addButton.addEventListener("click", () => applyAdd(playheadMs));
-deleteButton.addEventListener("click", onDelete);
+deleteButton.addEventListener("click", () => {
+  if (breakpointId) deleteBreakpoint(breakpointId);
+});
+showFilmButton.addEventListener("click", showFilm);
 track.addEventListener("pointerdown", onTrackPointerDown);
-
 track.addEventListener("dblclick", (event) => {
   const target = event.target;
-  if (target instanceof Element && target.closest(".marker")) return;
+  if (target instanceof Element && target.closest(".marker, .cue")) return;
   applyAdd(timeFromClientX(event.clientX));
 });
 
 promptInput.addEventListener("input", () => {
-  if (promptInput.value.length > MAX_PROMPT_CHARS) {
-    promptInput.value = promptInput.value.slice(0, MAX_PROMPT_CHARS);
-  }
-  project = setPrompt(project, selectedId, promptInput.value);
+  if (promptInput.value.length > MAX_PROMPT_CHARS) promptInput.value = promptInput.value.slice(0, MAX_PROMPT_CHARS);
+  project = setPrompt(project, promptInput.value);
+  persist();
+  paintInspector();
+});
+
+pointPrompt.addEventListener("input", () => {
+  if (!breakpointId) return;
+  if (pointPrompt.value.length > MAX_PROMPT_CHARS) pointPrompt.value = pointPrompt.value.slice(0, MAX_PROMPT_CHARS);
+  project = setBreakpointPrompt(project, breakpointId, pointPrompt.value);
   persist();
   paintInspector();
 });
@@ -616,21 +762,21 @@ durationInput.addEventListener("change", () => {
   project = result.project;
   if (playheadMs > project.durationMs) playheadMs = project.durationMs;
   persist();
-  setStatus("已更新时长", "ok");
   syncProject();
 });
 
 resetButton.addEventListener("click", () => {
-  if (!window.confirm("确定清空本地项目吗？断点、prompt 和已生成的代码都会删掉。")) return;
+  if (!window.confirm("确定清空本地项目吗？代码、断点和参考分割都会删掉。")) return;
   clearStoredProject();
   project = loadProject();
-  selectedId = project.segments[0].id;
-  shownId = "";
+  breakpointId = null;
+  cueId = null;
+  shownPointId = "";
+  filmPromptReady = false;
   playheadMs = 0;
   playing = false;
-  pendingId = null;
+  pendingKind = null;
   requestToken += 1;
-  setStatus("已清空项目", "ok");
   syncProject();
 });
 
@@ -649,6 +795,14 @@ document.addEventListener("click", (event) => {
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     closeApiPop();
+    if (breakpointId || cueId) {
+      breakpointId = null;
+      cueId = null;
+      shownPointId = "";
+      paintCues();
+      paintPoints();
+      paintInspector();
+    }
     return;
   }
   if (event.key === " " || event.code === "Space") {
@@ -660,7 +814,8 @@ window.addEventListener("keydown", (event) => {
   }
   if (blocksShortcut(event.target)) return;
   if (event.key === "Delete") {
-    onDelete();
+    if (breakpointId) deleteBreakpoint(breakpointId);
+    else if (cueId) deleteCue(cueId);
     return;
   }
   if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
@@ -684,15 +839,15 @@ window.addEventListener("message", (event: MessageEvent) => {
   const data = event.data as Partial<PreviewToHost> | null;
   if (!data || typeof data !== "object") return;
   if (data.type === "ready") {
-    sendSegments(true);
+    sendFilm(true);
     return;
   }
-  if (data.type === "segment-error" && data.revision === revision && data.id === selectedId && typeof data.message === "string") {
+  if (data.type === "error" && data.revision === revision && typeof data.message === "string") {
     setStatus(data.message, "error");
   }
 });
 
-iframe.addEventListener("load", () => sendSegments(true));
+iframe.addEventListener("load", () => sendFilm(true));
 new ResizeObserver(() => {
   fitFrame();
   paintRuler();
@@ -714,4 +869,7 @@ void fetchStatus()
 
 generateButton.addEventListener("click", () => {
   void onGenerate();
+});
+reviseButton.addEventListener("click", () => {
+  void onRevise();
 });

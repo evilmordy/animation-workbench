@@ -36,21 +36,35 @@
           </div>
         </section>
 
-        <aside class="inspector" aria-label="当前段落">
-          <div class="chrome-bar">
-            <span id="segment-title">段 1</span>
-            <span id="segment-meta" class="mono">0:00.0 – 0:12.0</span>
+        <aside class="inspector" aria-label="整片">
+          <div id="film-panel" class="panel">
+            <div class="chrome-bar">
+              <span>整片</span>
+              <label class="dur">
+                <input id="duration" type="number" min="2" max="180" step="1" value="12" aria-label="总时长（秒）" />
+                <span>秒</span>
+              </label>
+            </div>
+            <label class="field-label" for="prompt">Prompt</label>
+            <textarea id="prompt" spellcheck="false"></textarea>
           </div>
-          <label class="field-label" for="prompt">Prompt</label>
-          <textarea id="prompt" rows="5" spellcheck="false"></textarea>
+          <div id="point-panel" class="panel" hidden>
+            <div class="chrome-bar">
+              <span class="point-heading">
+                <button id="show-film" type="button" class="btn btn-ghost">整片</button>
+                <span>断点</span>
+              </span>
+              <span id="point-time" class="mono">0:00.0</span>
+            </div>
+            <label class="field-label" for="point-prompt">Prompt</label>
+            <textarea id="point-prompt" spellcheck="false"></textarea>
+          </div>
           <div class="action-row">
             <button id="generate" type="button" class="btn btn-primary">生成</button>
+            <button id="revise" type="button" class="btn btn-primary" hidden>修改</button>
+            <button id="delete-breakpoint" type="button" class="btn btn-ghost" hidden>删除</button>
             <p id="status" class="status" role="status"></p>
           </div>
-          <div class="chrome-bar code-bar">
-            <span>代码</span>
-          </div>
-          <pre id="code-view" class="code is-empty">空</pre>
         </aside>
       </div>
 
@@ -80,28 +94,20 @@
               <path d="M8 3.25v9.5M3.25 8h9.5" />
             </svg>
           </button>
-          <button id="delete-breakpoint" type="button" class="icon-btn" data-tip="删除断点（Delete）" aria-label="删除断点">
-            <svg class="icon icon-stroke" viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M3.25 8h9.5" />
-            </svg>
-          </button>
           <div class="spacer"></div>
-          <label class="dur">
-            <span>时长</span>
-            <input id="duration" type="number" min="2" max="180" step="1" value="12" aria-label="总时长（秒）" />
-            <span>秒</span>
-          </label>
         </div>
         <div class="tl-body">
           <div class="gutter-ruler" aria-hidden="true"></div>
+          <div class="gutter-cues" aria-hidden="true"></div>
           <div class="gutter-track" aria-hidden="true">画面</div>
-          <div id="track" class="tl-main" title="双击添加断点，拖动断点可移动">
+          <div id="track" class="tl-main" title="双击添加断点">
             <div id="ruler" class="ruler" aria-hidden="true"></div>
             <div class="lane">
-              <div id="spans" class="clips"></div>
+              <div class="film"></div>
             </div>
+            <div id="cues" class="cues"></div>
             <div id="playhead" class="playhead" aria-hidden="true"></div>
-            <div id="markers" class="markers"></div>
+            <div id="breakpoints" class="markers"></div>
             <input
               id="seek"
               class="seek"

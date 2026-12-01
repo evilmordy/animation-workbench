@@ -2,11 +2,16 @@ import { MAX_CODE_CHARS } from "./constants";
 import { AppError } from "./errors";
 import { findBannedLibrary } from "./guard";
 
+function fenceLanguage(fence: string): string {
+  return /^```([a-z0-9-]*)/i.exec(fence)?.[1]?.toLowerCase() ?? "";
+}
+
 export function extractCode(raw: string): string {
   const text = raw.replace(/^\uFEFF/, "").trim();
-  const fences = [
-    ...text.matchAll(/```(?:javascript|js|ts)?[ \t]*\r?\n?([\s\S]*?)```/gi),
-  ];
+  const fences = [...text.matchAll(/```(?:[a-z0-9-]*)?[ \t]*\r?\n?([\s\S]*?)```/gi)].filter((match) => {
+    const language = fenceLanguage(match[0]);
+    return language === "" || language === "js" || language === "javascript" || language === "ts";
+  });
   if (fences.length === 0) return text;
   return fences
     .map((match) => (match[1] ?? "").trim())
@@ -40,7 +45,7 @@ export function finalizeModelCode(raw: string): string {
   const banned = findBannedLibrary(code);
   if (banned) {
     throw new AppError(
-      `包含禁止的库（${banned}），这一段没有写入`,
+      `包含禁止的库（${banned}），没有写入`,
       422,
       "banned_library",
     );

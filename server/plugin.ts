@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect, Plugin } from "vite";
 import { AppError } from "../src/errors";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
-import { DEEPSEEK_MODEL, generateSegment, parseGenerateRequest, resolveApiKey } from "./deepseek";
+import { DEEPSEEK_MODEL, generateFilm, parseGenerateRequest, resolveApiKey } from "./deepseek";
 
 function sendJson(res: ServerResponse, status: number, body: unknown) {
   res.statusCode = status;
@@ -11,7 +11,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-function readBody(req: IncomingMessage, limit = 65_536): Promise<string> {
+function readBody(req: IncomingMessage, limit = 131_072): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -81,8 +81,8 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, key: 
   }
 
   try {
-    const segmentCode = await generateSegment(key, parseGenerateRequest(parsed));
-    sendJson(res, 200, { segmentCode });
+    const film = await generateFilm(key, parseGenerateRequest(parsed));
+    sendJson(res, 200, { code: film.code, cues: film.cues });
   } catch (error) {
     if (error instanceof AppError) {
       sendJson(res, error.status, { message: error.message, error: error.errorCode });

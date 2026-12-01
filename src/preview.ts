@@ -9,19 +9,16 @@ import {
 import { finalizeModelCode } from "./code";
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./constants";
 import { findBannedLibrary } from "./guard";
-import { indexAtTime } from "./model";
-import type { HostToPreview, PreviewSegment, PreviewToHost } from "./types";
+import type { HostToPreview, PreviewToHost } from "./types";
 
 type Seekable = {
   pause: () => void;
   seek: (time: number, muteCallbacks?: boolean | number) => void;
 };
 
-type Mount = {
-  id: string;
+type Film = {
   code: string;
-  startMs: number;
-  endMs: number;
+  durationMs: number;
   host: HTMLElement;
   seek: (ms: number) => void;
 };
@@ -34,7 +31,7 @@ const SHADOW_CSS = `
     width: 100%;
     height: 100%;
     overflow: hidden;
-    color: #f6f1e8;
+    color: #f3f4f6;
     font-family: "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
   }
   .note {
@@ -45,11 +42,10 @@ const SHADOW_CSS = `
     justify-content: center;
     padding: 28px;
     text-align: center;
-    font-size: 18px;
-    line-height: 1.5;
-    color: #c8c0b4;
+    font-size: 14px;
+    line-height: 1.4;
+    color: #ffb4a2;
   }
-  .note.is-error { color: #ffb4a2; }
 `;
 
 const stageElement = document.querySelector<HTMLElement>("#stage");
@@ -58,7 +54,7 @@ const stage: HTMLElement = stageElement;
 stage.style.width = `${STAGE_WIDTH}px`;
 stage.style.height = `${STAGE_HEIGHT}px`;
 
-let ordered: Mount[] = [];
+let film: Film | null = null;
 
 function post(message: PreviewToHost) {
   window.parent.postMessage(message, window.location.origin);
@@ -77,7 +73,7 @@ function remember(created: Seekable[], value: unknown) {
   created.push(candidate as Seekable);
 }
 
-function runSegment(root: HTMLElement, duration: number, code: string): (ms: number) => void {
+function runFilm(root: HTMLElement, duration: number, code: string): (ms: number) => void {
   const created: Seekable[] = [];
   const animateTracked = (targets: TargetsParam, parameters: AnimationParams) => {
     const animation = animate(targets, { ...parameters, autoplay: false });
@@ -107,30 +103,22 @@ function runSegment(root: HTMLElement, duration: number, code: string): (ms: num
   ) => unknown;
   remember(created, fn(root, duration, animateTracked, timelineTracked, stagger));
   return (ms: number) => {
-    const time = Math.max(0, ms);
+    const time = Math.max(0, Math.min(duration, ms));
     for (const item of created) item.seek(time, true);
   };
 }
 
-function showNote(root: HTMLElement, message: string, isError = false) {
+function showNote(root: HTMLElement, message: string) {
   root.replaceChildren();
   const note = document.createElement("p");
-  note.className = isError ? "note is-error" : "note";
+  note.className = "note";
   note.textContent = message;
   root.append(note);
 }
 
-function explainRunError(error: unknown): string {
-  const message = error instanceof Error ? error.message : "未知错误";
-  if (error instanceof SyntaxError) return `语法错误：${message}`;
-  return `运行失败：${message}`;
-}
-
-function mountSegment(segment: PreviewSegment, revision: number): Mount {
+function mountFilm(code: string, durationMs: number, revision: number): Film {
   const host = document.createElement("div");
   host.className = "layer";
-  host.dataset.id = segment.id;
-  host.style.visibility = "hidden";
   const shadow = host.attachShadow({ mode: "open" });
   const style = document.createElement("style");
   style.textContent = SHADOW_CSS;
@@ -139,84 +127,45 @@ function mountSegment(segment: PreviewSegment, revision: number): Mount {
   shadow.append(style, root);
 
   let seek = (_ms: number) => {};
-  const source = segment.code.trim();
-  if (!source) {
-    root.replaceChildren();
-  } else {
+  const source = code.trim();
+  if (source) {
     const banned = findBannedLibrary(source);
     if (banned) {
       const message = `已拒绝：${banned}`;
-      showNote(root, message, true);
-      post({ type: "segment-error", revision, id: segment.id, message });
+      showNote(root, message);
+      post({ type: "error", revision, message });
     } else {
       try {
-        const prepared = finalizeModelCode(source);
-        seek = runSegment(root, segment.endMs - segment.startMs, prepared);
+        seek = runFilm(root, durationMs, finalizeModelCode(source));
       } catch (error) {
-        const message = error instanceof Error ? error.message : explainRunError(error);
-        showNote(root, message, true);
-        post({ type: "segment-error", revision, id: segment.id, message });
+        const message = error instanceof Error ? error.message : "运行失败";
+        showNote(root, message);
+        post({ type: "error", revision, message });
       }
     }
   }
 
-  return {
-    id: segment.id,
-    code: segment.code,
-    startMs: segment.startMs,
-    endMs: segment.endMs,
-    host,
-    seek,
-  };
+  return { code, durationMs, host, seek };
 }
 
-function applyTime(timeMs: number) {
-  if (ordered.length === 0) return;
-  const duration = ordered[ordered.length - 1].endMs;
-  const index = indexAtTime(
-    ordered.map((mount) => mount.startMs),
-    timeMs,
-    duration,
-  );
-  ordered.forEach((mount, cursor) => {
-    const active = cursor === index;
-    mount.host.style.visibility = active ? "visible" : "hidden";
-    if (active) mount.seek(Math.max(0, timeMs - mount.startMs));
-  });
-}
-
-function applySegments(segments: PreviewSegment[], timeMs: number, revision: number) {
-  const incoming = new Set(segments.map((segment) => segment.id));
-  const next: Mount[] = [];
-  for (const segment of segments) {
-    const existing = ordered.find((mount) => mount.id === segment.id && mount.code === segment.code);
-    if (existing) {
-      existing.startMs = segment.startMs;
-      existing.endMs = segment.endMs;
-      next.push(existing);
-      stage.append(existing.host);
-      continue;
-    }
-    const mount = mountSegment(segment, revision);
-    next.push(mount);
-    stage.append(mount.host);
+function applyFilm(code: string, durationMs: number, timeMs: number, revision: number) {
+  if (!film || film.code !== code || film.durationMs !== durationMs) {
+    film?.host.remove();
+    film = mountFilm(code, durationMs, revision);
+    stage.append(film.host);
   }
-  for (const mount of ordered) {
-    if (!incoming.has(mount.id) || !next.includes(mount)) mount.host.remove();
-  }
-  ordered = next;
-  applyTime(timeMs);
+  film.seek(timeMs);
 }
 
 function onMessage(event: MessageEvent) {
   if (event.origin !== window.location.origin || event.source !== window.parent) return;
   const data = event.data as Partial<HostToPreview> | null;
   if (!data || typeof data !== "object") return;
-  if (data.type === "segments" && Array.isArray(data.segments) && typeof data.revision === "number") {
-    applySegments(data.segments, Number(data.timeMs) || 0, data.revision);
+  if (data.type === "film" && typeof data.code === "string" && typeof data.revision === "number") {
+    applyFilm(data.code, Number(data.durationMs) || 0, Number(data.timeMs) || 0, data.revision);
     return;
   }
-  if (data.type === "time") applyTime(Number(data.timeMs) || 0);
+  if (data.type === "time") film?.seek(Number(data.timeMs) || 0);
 }
 
 window.addEventListener("message", onMessage);
