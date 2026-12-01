@@ -111,55 +111,157 @@ button { cursor: pointer; }
 
 .api-chip.is-ready .led { background: var(--ok); }
 
+#api-chip-label {
+  max-width: 168px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .api-pop {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
   z-index: 40;
-  padding: 6px 8px;
+  width: 360px;
+  padding: 8px;
   background: var(--well);
   color: var(--ink);
   border: 1px solid var(--line-strong);
   border-radius: 3px;
   font-size: 12px;
   line-height: 1.35;
-  white-space: nowrap;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
-.api-pop.has-form {
-  white-space: normal;
-  padding: 8px;
+.provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 112px;
+  margin-bottom: 8px;
+  overflow: auto;
 }
 
-.api-pop-text { margin: 0; }
+.provider-list:empty { display: none; }
 
-.api-pop.has-form .api-pop-text { margin-bottom: 8px; }
-
-.api-key-form {
+.provider-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
+  min-width: 0;
 }
 
-.api-key-form input {
-  width: 148px;
+.provider-pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  text-align: left;
+}
+
+.provider-pick.is-active { box-shadow: inset 2px 0 0 var(--ok); }
+
+.provider-pick.is-editing,
+.provider-pick:hover { background: rgba(255, 255, 255, 0.04); }
+
+.provider-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-model {
+  margin-left: auto;
+  max-width: 148px;
+  overflow: hidden;
+  color: var(--faint);
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", "Source Code Pro", monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-delete {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 6px;
+}
+
+.provider-form {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.provider-list:empty + .provider-form {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.provider-field {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.provider-inline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.provider-field input {
+  width: 100%;
+  min-width: 0;
   height: 26px;
   padding: 0 8px;
   border: 1px solid var(--line-strong);
   border-radius: 3px;
   background: var(--field);
+  color: var(--ink);
+  font-size: 12px;
 }
 
-.api-key-form input:focus {
+.provider-field input:focus {
   outline: none;
   border-color: #6e8298;
 }
 
-.api-key-form .btn {
+.provider-inline .btn,
+.provider-actions .btn {
   flex: 0 0 auto;
   padding: 0 8px;
+  white-space: nowrap;
 }
+
+.provider-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.provider-note {
+  min-height: 16px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.provider-note[data-tone="ok"] { color: var(--ok); }
+.provider-note[data-tone="error"] { color: var(--err); }
 
 .file-slot {
   display: flex;

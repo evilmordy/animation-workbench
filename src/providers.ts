@@ -1,0 +1,397 @@
+export const PRESET_ID = "deepseek";
+export const PRESET_NAME = "DeepSeek";
+export const PRESET_MODEL = "deepseek-flash";
+export const PRESET_BASE_INPUT = "https://api.deepseek.com";
+export const LEGACY_ACCOUNT = "deepseek-api-key";
+export const MAX_PROVIDERS = 16;
+
+const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+export class ProviderError extends Error {
+  readonly errorCode: string;
+
+  constructor(message: string, errorCode: string) {
+    super(message);
+    this.name = "ProviderError";
+    this.errorCode = errorCode;
+  }
+}
+
+export type NormalizedBase = {
+  baseUrl: string;
+  chatUrl: string;
+  modelsUrl: string;
+  local: boolean;
+  thinking: boolean;
+};
+
+export type ProviderDraft = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+};
+
+export type Catalog = {
+  activeId: string;
+  providers: ProviderDraft[];
+};
+
+export type SecretMap = Record<string, string>;
+
+export type Engine = {
+  catalog: Catalog;
+  secrets: SecretMap;
+};
+
+export type PublicProvider = ProviderDraft & {
+  hasKey: boolean;
+  local: boolean;
+};
+
+export type PublicCatalog = {
+  activeId: string;
+  providers: PublicProvider[];
+};
+
+export type SaveInput = {
+  id?: string;
+  name?: string;
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string;
+};
+
+export type ProbeInput = {
+  id?: string;
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string;
+};
+
+export type ModelsResult =
+  | { ok: true; models: string[] }
+  | { ok: false; message: string };
+
+export type TestResult = {
+  ok: boolean;
+  message: string;
+};
+
+export type NetStatus = number | "network" | "timeout";
+
+export function accountFor(id: string): string {
+  return `provider:${id}`;
+}
+
+export function accountsFor(id: string): string[] {
+  const accounts = [accountFor(id)];
+  if (id === PRESET_ID) accounts.push(LEGACY_ACCOUNT);
+  return accounts;
+}
+
+function charCount(value: string): number {
+  return [...value].length;
+}
+
+function hasControl(value: string): boolean {
+  return [...value].some((char) => {
+    const code = char.charCodeAt(0);
+    return code < 32 || code === 127;
+  });
+}
+
+function hostIsLocal(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return host === "localhost" || host === "127.0.0.1" || host === "::1";
+}
+
+function hostWantsThinking(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "api.deepseek.com" || host.endsWith(".deepseek.com");
+}
+
+function cleanPath(pathname: string): string {
+  let path = pathname.replace(/\/{2,}/g, "/");
+  if (path.length > 1) path = path.replace(/\/+$/, "");
+  if (path === "/") path = "";
+  path = path.replace(/\/chat\/completions$/i, "").replace(/\/models$/i, "").replace(/\/+$/, "");
+  const segments = path.split("/").filter(Boolean);
+  while (
+    segments.length >= 2 &&
+    segments[segments.length - 1].toLowerCase() === "v1" &&
+    segments[segments.length - 2].toLowerCase() === "v1"
+  ) {
+    segments.pop();
+  }
+  if (segments.length === 0 || segments[segments.length - 1].toLowerCase() !== "v1") {
+    segments.push("v1");
+  } else {
+    segments[segments.length - 1] = "v1";
+  }
+  return `/${segments.join("/")}`;
+}
+
+export function normalizeBaseUrl(input: string): NormalizedBase {
+  const trimmed = input.trim();
+  if (!trimmed) throw new ProviderError("需要 Base URL", "bad_request");
+  if (trimmed.length > 300 || hasControl(trimmed)) throw new ProviderError("地址格式不对", "bad_url");
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new ProviderError("地址格式不对", "bad_url");
+  }
+  const protocol = url.protocol.toLowerCase();
+  if (protocol !== "http:" && protocol !== "https:") {
+    throw new ProviderError("只接受 http 或 https", "bad_url");
+  }
+  if (url.username || url.password || url.search || url.hash || !url.hostname) {
+    throw new ProviderError("地址格式不对", "bad_url");
+  }
+  const path = cleanPath(url.pathname);
+  const baseUrl = `${url.origin}${path}`;
+  return {
+    baseUrl,
+    chatUrl: `${baseUrl}/chat/completions`,
+    modelsUrl: `${baseUrl}/models`,
+    local: hostIsLocal(url.hostname),
+    thinking: hostWantsThinking(url.hostname),
+  };
+}
+
+export function presetBaseUrl(): string {
+  return normalizeBaseUrl(PRESET_BASE_INPUT).baseUrl;
+}
+
+export function defaultEngine(): Engine {
+  const base = normalizeBaseUrl(PRESET_BASE_INPUT);
+  return {
+    catalog: {
+      activeId: PRESET_ID,
+      providers: [
+        {
+          id: PRESET_ID,
+          name: PRESET_NAME,
+          baseUrl: base.baseUrl,
+          model: PRESET_MODEL,
+        },
+      ],
+    },
+    secrets: {},
+  };
+}
+
+export function resolveSecret(id: string, secrets: SecretMap, envKey: string): string {
+  const own = secrets[accountFor(id)]?.trim() ?? "";
+  if (own) return own;
+  if (id !== PRESET_ID) return "";
+  const legacy = secrets[LEGACY_ACCOUNT]?.trim() ?? "";
+  if (legacy) return legacy;
+  return envKey.trim();
+}
+
+export function toPublic(engine: Engine, envKey: string): PublicCatalog {
+  return {
+    activeId: engine.catalog.activeId,
+    providers: engine.catalog.providers.map((provider) => ({
+      ...provider,
+      hasKey: Boolean(resolveSecret(provider.id, engine.secrets, envKey)),
+      local: normalizeBaseUrl(provider.baseUrl).local,
+    })),
+  };
+}
+
+export function activeGate(list: PublicCatalog): { ready: boolean; label: string } {
+  const active = list.providers.find((provider) => provider.id === list.activeId);
+  if (!active || !active.model.trim()) return { ready: false, label: "" };
+  return { ready: active.hasKey || active.local, label: active.model };
+}
+
+function hostLabel(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).host;
+  } catch {
+    return "模型";
+  }
+}
+
+function containsSecret(value: string, secret: string): boolean {
+  return secret.length >= 8 && value.includes(secret);
+}
+
+export function saveProvider(engine: Engine, input: SaveInput, newId: string): Engine {
+  const base = normalizeBaseUrl(typeof input.baseUrl === "string" ? input.baseUrl : "");
+  const apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+  let name = typeof input.name === "string" ? input.name.trim() : "";
+  if (charCount(name) > 40) throw new ProviderError("名称太长", "bad_request");
+  if (!name) name = hostLabel(base.baseUrl).slice(0, 40);
+  const model = typeof input.model === "string" ? input.model.trim() : "";
+  if (charCount(model) > 128) throw new ProviderError("模型名太长", "bad_request");
+  if (hasControl(name) || hasControl(model)) throw new ProviderError("格式不对", "bad_request");
+  if (containsSecret(name, apiKey) || containsSecret(model, apiKey) || containsSecret(base.baseUrl, apiKey)) {
+    throw new ProviderError("不能把密钥写进配置", "bad_request");
+  }
+  const requested = typeof input.id === "string" ? input.id.trim() : "";
+  const existing = requested ? engine.catalog.providers.find((provider) => provider.id === requested) : undefined;
+  if (requested && !existing) throw new ProviderError("没有这个配置", "not_found");
+  let id = requested;
+  if (!id) {
+    if (engine.catalog.providers.length >= MAX_PROVIDERS) throw new ProviderError("配置太多了", "bad_request");
+    if (!ID_PATTERN.test(newId) || engine.catalog.providers.some((provider) => provider.id === newId)) {
+      throw new ProviderError("无法保存", "bad_request");
+    }
+    id = newId;
+  }
+  const next = { id, name, baseUrl: base.baseUrl, model };
+  const providers = existing
+    ? engine.catalog.providers.map((provider) => (provider.id === id ? next : provider))
+    : [...engine.catalog.providers, next];
+  const secrets = { ...engine.secrets };
+  if (apiKey) secrets[accountFor(id)] = apiKey;
+  return { catalog: { activeId: id, providers }, secrets };
+}
+
+export function activateProvider(engine: Engine, id: string): Engine {
+  if (!engine.catalog.providers.some((provider) => provider.id === id)) {
+    throw new ProviderError("没有这个配置", "not_found");
+  }
+  return { ...engine, catalog: { ...engine.catalog, activeId: id } };
+}
+
+export function deleteFromEngine(engine: Engine, id: string, remove: (account: string) => "ok" | "error"): Engine {
+  if (!engine.catalog.providers.some((provider) => provider.id === id)) {
+    throw new ProviderError("没有这个配置", "not_found");
+  }
+  for (const account of accountsFor(id)) {
+    if (remove(account) === "error") throw new ProviderError("钥匙串不可用", "keyring");
+  }
+  const secrets = { ...engine.secrets };
+  for (const account of accountsFor(id)) delete secrets[account];
+  const providers = engine.catalog.providers.filter((provider) => provider.id !== id);
+  const activeId = engine.catalog.activeId === id ? (providers[0]?.id ?? "") : engine.catalog.activeId;
+  return { catalog: { activeId, providers }, secrets };
+}
+
+export function clearFromEngine(engine: Engine, id: string, remove: (account: string) => "ok" | "error"): Engine {
+  if (!engine.catalog.providers.some((provider) => provider.id === id)) {
+    throw new ProviderError("没有这个配置", "not_found");
+  }
+  for (const account of accountsFor(id)) {
+    if (remove(account) === "error") throw new ProviderError("钥匙串不可用", "keyring");
+  }
+  const secrets = { ...engine.secrets };
+  for (const account of accountsFor(id)) delete secrets[account];
+  return { ...engine, secrets };
+}
+
+export function probeTarget(engine: Engine, envKey: string, input: ProbeInput): {
+  key: string;
+  normalized: NormalizedBase;
+  model: string;
+} {
+  const normalized = normalizeBaseUrl(typeof input.baseUrl === "string" ? input.baseUrl : "");
+  const typed = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+  let key = typed;
+  const requested = typeof input.id === "string" ? input.id.trim() : "";
+  if (!key) {
+    if (requested) {
+      if (!engine.catalog.providers.some((provider) => provider.id === requested)) {
+        throw new ProviderError("没有这个配置", "not_found");
+      }
+      key = resolveSecret(requested, engine.secrets, envKey);
+    } else if (normalized.baseUrl === presetBaseUrl()) {
+      key = resolveSecret(PRESET_ID, engine.secrets, envKey);
+    }
+  }
+  return {
+    key,
+    normalized,
+    model: typeof input.model === "string" ? input.model.trim() : "",
+  };
+}
+
+export function parseModelIds(body: string, key: string): string[] {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    throw new ProviderError("无法解析模型列表", "bad_response");
+  }
+  if (!payload || typeof payload !== "object") throw new ProviderError("无法解析模型列表", "bad_response");
+  const data = (payload as { data?: unknown }).data;
+  if (!Array.isArray(data)) throw new ProviderError("无法解析模型列表", "bad_response");
+  const ids: string[] = [];
+  for (const item of data) {
+    let id = "";
+    if (typeof item === "string") id = item;
+    else if (item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string") {
+      id = (item as { id: string }).id;
+    }
+    const trimmed = id.trim();
+    if (!trimmed || charCount(trimmed) > 128 || hasControl(trimmed)) continue;
+    if (key && trimmed.includes(key)) continue;
+    ids.push(trimmed);
+  }
+  ids.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  const unique: string[] = [];
+  for (const id of ids) {
+    if (unique[unique.length - 1] !== id) unique.push(id);
+  }
+  return unique.slice(0, 200);
+}
+
+export function interpretModels(status: NetStatus, body: string, key: string): ModelsResult {
+  if (status === "timeout") return { ok: false, message: "请求超时" };
+  if (status === "network") return { ok: false, message: "无法连接" };
+  if (status === 401 || status === 403) return { ok: false, message: `密钥无效 (${status})` };
+  if (status === 404) return { ok: false, message: "不支持模型列表" };
+  if (status < 200 || status >= 300) return { ok: false, message: `获取失败 (${status})` };
+  try {
+    return { ok: true, models: parseModelIds(body, key) };
+  } catch (error) {
+    if (error instanceof ProviderError && !error.message.includes(key)) {
+      return { ok: false, message: error.message };
+    }
+    return { ok: false, message: "无法解析模型列表" };
+  }
+}
+
+export function interpretTest(status: NetStatus): TestResult {
+  if (status === "timeout") return { ok: false, message: "请求超时" };
+  if (status === "network") return { ok: false, message: "无法连接" };
+  if (status === 401 || status === 403) return { ok: false, message: `密钥无效 (${status})` };
+  if (status === 404) return { ok: false, message: "模型不存在 (404)" };
+  if (status >= 200 && status < 300) return { ok: true, message: "连接正常" };
+  return { ok: false, message: `连接失败 (${status})` };
+}
+
+export function scrubText(text: string, secrets: string[]): string {
+  let hidden = text;
+  const unique = [...new Set(secrets.map((secret) => secret.trim()).filter((secret) => secret.length >= 4))];
+  unique.sort((left, right) => right.length - left.length);
+  for (const secret of unique) hidden = hidden.split(secret).join("…");
+  return hidden.replace(/\s+/g, " ").trim().slice(0, 180);
+}
+
+export function buildChatBody(
+  model: string,
+  messages: { role: string; content: string }[],
+  thinking: boolean,
+  maxTokens: number,
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    model,
+    messages,
+    stream: false,
+    max_tokens: maxTokens,
+  };
+  if (thinking) body.thinking = { type: "disabled" };
+  return body;
+}
+
+export function createProviderId(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return `p${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}

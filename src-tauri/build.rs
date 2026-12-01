@@ -1,9 +1,13 @@
 fn main() {
     let attributes =
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
-            "api_key_status",
-            "save_api_key",
-            "clear_api_key",
+            "list_providers",
+            "save_provider",
+            "activate_provider",
+            "delete_provider",
+            "clear_provider_key",
+            "list_models",
+            "test_provider",
             "generate",
             "load_autosave",
             "autosave_project",

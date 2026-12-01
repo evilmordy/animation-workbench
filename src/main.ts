@@ -1,7 +1,8 @@
-import { ApiError, clearApiKey, fetchStatus, requestFilm, saveApiKey } from "./api";
+import { ApiError, requestFilm } from "./api";
 import { finalizeModelCode } from "./code";
 import { MAX_CUE_TITLE, MAX_PROMPT_CHARS, STAGE_WIDTH } from "./constants";
 import { finishedStatus, MISSING_API_KEY_MESSAGE } from "./messages";
+import { mountModelPanel } from "./model-panel";
 import {
   addBreakpoint,
   createDefaultProject,
@@ -89,14 +90,8 @@ const deleteButton = byId<HTMLButtonElement>("delete-breakpoint");
 const durationInput = byId<HTMLInputElement>("duration");
 const resetButton = byId<HTMLButtonElement>("reset");
 const statusEl = byId<HTMLParagraphElement>("status");
-const apiSlot = byId<HTMLDivElement>("api-slot");
 const apiChip = byId<HTMLButtonElement>("api-chip");
 const apiLabel = byId<HTMLSpanElement>("api-chip-label");
-const apiPop = byId<HTMLDivElement>("api-pop");
-const apiPopText = byId<HTMLParagraphElement>("api-pop-text");
-const apiKeyForm = byId<HTMLFormElement>("api-key-form");
-const apiKeyInput = byId<HTMLInputElement>("api-key-input");
-const apiKeyClear = byId<HTMLButtonElement>("api-key-clear");
 const fileSlot = byId<HTMLDivElement>("file-slot");
 const openButton = byId<HTMLButtonElement>("open-project");
 const saveButton = byId<HTMLButtonElement>("save-project");
@@ -112,8 +107,8 @@ let playing = false;
 let pendingKind: "create" | "revise" | null = null;
 let requestToken = 0;
 let hasApiKey: boolean | null = null;
+let modelLabel = "";
 let apiUnreachable = false;
-let holdApiPop = false;
 let builtCueKey = "";
 let builtPointKey = "";
 let shownPointId = "";
@@ -128,26 +123,41 @@ function setStatus(message: string, tone: "info" | "ok" | "error") {
   statusEl.dataset.tone = tone;
 }
 
-function closeApiPop() {
-  apiPop.hidden = true;
-  apiChip.setAttribute("aria-expanded", "false");
+function paintApiState() {
+  if (hasApiKey === null && !apiUnreachable) {
+    apiChip.hidden = true;
+    return;
+  }
+  apiChip.hidden = false;
+  if (apiUnreachable && hasApiKey === null) {
+    apiChip.classList.remove("is-ready");
+    apiLabel.textContent = "无法检查";
+    return;
+  }
+  apiLabel.textContent = modelLabel || "未配置模型";
+  apiChip.classList.toggle("is-ready", hasApiKey === true);
 }
 
-function setApiNote(text: string) {
-  apiPopText.textContent = text;
-  apiPopText.hidden = text.length === 0;
+const modelPanel = mountModelPanel(
+  (gate) => {
+    hasApiKey = gate.ready;
+    modelLabel = gate.label;
+    apiUnreachable = false;
+    paintApiState();
+  },
+  () => {
+    apiUnreachable = hasApiKey === null;
+    paintApiState();
+  },
+);
+
+function closeApiPop() {
+  modelPanel.close();
 }
 
 function openApiPop() {
   if (apiChip.hidden) return;
-  if (!desktop && !apiPopText.textContent) return;
-  apiPop.hidden = false;
-  apiChip.setAttribute("aria-expanded", "true");
-  holdApiPop = true;
-  queueMicrotask(() => {
-    holdApiPop = false;
-  });
-  if (desktop) apiKeyInput.focus();
+  modelPanel.open();
 }
 
 let desktopTimer = 0;
@@ -675,7 +685,7 @@ async function onGenerate() {
   }
   if (pendingKind) return;
   if (hasApiKey === false) {
-    setStatus("未配置 API", "error");
+    setStatus(modelLabel ? "未配置 API" : "未配置模型", "error");
     openApiPop();
     return;
   }
@@ -725,7 +735,7 @@ async function onRevise() {
   }
   if (pendingKind) return;
   if (hasApiKey === false) {
-    setStatus("未配置 API", "error");
+    setStatus(modelLabel ? "未配置 API" : "未配置模型", "error");
     openApiPop();
     return;
   }
@@ -762,36 +772,6 @@ async function onRevise() {
       paintInspector();
     }
   }
-}
-
-function paintApiState() {
-  apiKeyForm.hidden = !desktop;
-  apiPop.classList.toggle("has-form", desktop);
-  if (hasApiKey === false) {
-    apiChip.hidden = false;
-    apiChip.classList.remove("is-ready");
-    apiLabel.textContent = "未配置 API";
-    setApiNote(desktop ? "" : "未配置 API 密钥，暂不可生成。");
-    return;
-  }
-  if (apiUnreachable) {
-    apiChip.hidden = false;
-    apiChip.classList.remove("is-ready");
-    apiLabel.textContent = "无法检查";
-    setApiNote("稍后再试。");
-    return;
-  }
-  if (desktop && hasApiKey) {
-    apiChip.hidden = false;
-    apiChip.classList.add("is-ready");
-    apiLabel.textContent = "已配置 API";
-    setApiNote("");
-    return;
-  }
-  apiChip.hidden = true;
-  apiChip.classList.remove("is-ready");
-  setApiNote("");
-  closeApiPop();
 }
 
 playButton.addEventListener("click", () => {
@@ -901,56 +881,6 @@ saveAsButton.addEventListener("click", () => {
   void onSaveProject(true);
 });
 
-apiKeyForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  if (!desktop) return;
-  const key = apiKeyInput.value.trim();
-  if (!key) {
-    setApiNote("需要密钥");
-    return;
-  }
-  void saveApiKey(key)
-    .then((status) => {
-      apiKeyInput.value = "";
-      hasApiKey = status.hasApiKey;
-      apiUnreachable = false;
-      paintApiState();
-      closeApiPop();
-    })
-    .catch((error: unknown) => {
-      setApiNote(error instanceof Error ? error.message : "钥匙串不可用");
-    });
-});
-
-apiKeyClear.addEventListener("click", () => {
-  if (!desktop) return;
-  if (!window.confirm("清除已保存的密钥？")) return;
-  void clearApiKey()
-    .then((status) => {
-      apiKeyInput.value = "";
-      hasApiKey = status.hasApiKey;
-      apiUnreachable = false;
-      paintApiState();
-      if (status.hasApiKey) setApiNote("环境变量仍可用");
-      else closeApiPop();
-    })
-    .catch((error: unknown) => {
-      setApiNote(error instanceof Error ? error.message : "钥匙串不可用");
-    });
-});
-
-apiChip.addEventListener("click", (event) => {
-  event.stopPropagation();
-  if (apiPop.hidden) openApiPop();
-  else closeApiPop();
-});
-
-document.addEventListener("click", (event) => {
-  if (holdApiPop) return;
-  if (event.target instanceof Node && apiSlot.contains(event.target)) return;
-  closeApiPop();
-});
-
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     closeApiPop();
@@ -1018,16 +948,8 @@ function enableFileButtons() {
   saveAsButton.disabled = false;
 }
 
-async function refreshKeyStatus() {
-  try {
-    const status = await fetchStatus();
-    hasApiKey = status.hasApiKey;
-    apiUnreachable = false;
-    paintApiState();
-  } catch {
-    apiUnreachable = hasApiKey === null;
-    paintApiState();
-  }
+function refreshKeyStatus(): Promise<void> {
+  return modelPanel.refresh();
 }
 
 fitFrame();

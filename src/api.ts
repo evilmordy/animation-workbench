@@ -11,9 +11,40 @@ export class ApiError extends Error {
   }
 }
 
-export type KeyStatus = {
-  hasApiKey: boolean;
+export type ProviderInfo = {
+  id: string;
+  name: string;
+  baseUrl: string;
   model: string;
+  hasKey: boolean;
+  local: boolean;
+};
+
+export type ProviderList = {
+  activeId: string;
+  providers: ProviderInfo[];
+};
+
+export type ProviderInput = {
+  id?: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+};
+
+export type ProbeInput = {
+  id?: string;
+  baseUrl: string;
+  model?: string;
+  apiKey?: string;
+};
+
+export type ModelsResult = { ok: true; models: string[] } | { ok: false; message: string };
+
+export type TestResult = {
+  ok: boolean;
+  message: string;
 };
 
 export type FilmResult = {
@@ -42,43 +73,119 @@ function readResultCues(value: unknown): CueDraft[] | null {
   return cues;
 }
 
-function readKeyStatus(payload: unknown): KeyStatus {
-  if (!payload || typeof payload !== "object") throw new ApiError("无法检查", "status");
-  const body = payload as { hasApiKey?: unknown; model?: unknown };
+function readProvider(value: unknown): ProviderInfo | null {
+  if (!value || typeof value !== "object") return null;
+  const body = value as {
+    id?: unknown;
+    name?: unknown;
+    baseUrl?: unknown;
+    model?: unknown;
+    hasKey?: unknown;
+    local?: unknown;
+  };
+  if (typeof body.id !== "string" || typeof body.name !== "string" || typeof body.baseUrl !== "string") return null;
   return {
-    hasApiKey: body.hasApiKey === true,
+    id: body.id,
+    name: body.name,
+    baseUrl: body.baseUrl,
     model: typeof body.model === "string" ? body.model : "",
+    hasKey: body.hasKey === true,
+    local: body.local === true,
   };
 }
 
-export async function fetchStatus(): Promise<KeyStatus> {
+export function readProviderList(payload: unknown): ProviderList {
+  if (!payload || typeof payload !== "object") throw new ApiError("无法检查", "status");
+  const body = payload as { activeId?: unknown; providers?: unknown };
+  const providers = Array.isArray(body.providers) ? body.providers.map(readProvider).filter((item) => item !== null) : [];
+  return {
+    activeId: typeof body.activeId === "string" ? body.activeId : "",
+    providers,
+  };
+}
+
+function readModels(payload: unknown): ModelsResult {
+  if (!payload || typeof payload !== "object") return { ok: false, message: "无法获取模型" };
+  const body = payload as { ok?: unknown; models?: unknown; message?: unknown };
+  if (body.ok === true && Array.isArray(body.models)) {
+    return { ok: true, models: body.models.filter((item): item is string => typeof item === "string") };
+  }
+  const message = typeof body.message === "string" && body.message.trim() ? body.message : "无法获取模型";
+  return { ok: false, message };
+}
+
+function readTest(payload: unknown): TestResult {
+  if (!payload || typeof payload !== "object") return { ok: false, message: "无法连接" };
+  const body = payload as { ok?: unknown; message?: unknown };
+  const message = typeof body.message === "string" && body.message.trim() ? body.message : body.ok === true ? "连接正常" : "无法连接";
+  return { ok: body.ok === true, message };
+}
+
+async function providerCommand<T>(desktopName: string, path: string, body: unknown, read: (payload: unknown) => T, fallback: string): Promise<T> {
   if (isDesktop()) {
     try {
-      return readKeyStatus(await invokeCommand<unknown>("api_key_status"));
+      const args = body === undefined ? undefined : { input: body };
+      return read(await invokeCommand<unknown>(desktopName, args));
     } catch (error) {
-      throw failureMessage(error, "无法检查");
+      throw failureMessage(error, fallback);
     }
   }
-  const response = await fetch("/api/status");
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError(fallback, "network");
+  }
   const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) throw failureMessage(payload, "无法检查");
-  return readKeyStatus(payload);
+  if (!response.ok) throw failureMessage(payload, fallback);
+  return read(payload);
 }
 
-export async function saveApiKey(key: string): Promise<KeyStatus> {
-  try {
-    return readKeyStatus(await invokeCommand<unknown>("save_api_key", { key }));
-  } catch (error) {
-    throw failureMessage(error, "钥匙串不可用");
-  }
+export function fetchProviders(): Promise<ProviderList> {
+  return providerCommand("list_providers", "/api/providers", undefined, readProviderList, "无法检查");
 }
 
-export async function clearApiKey(): Promise<KeyStatus> {
-  try {
-    return readKeyStatus(await invokeCommand<unknown>("clear_api_key"));
-  } catch (error) {
-    throw failureMessage(error, "钥匙串不可用");
+export function saveProvider(input: ProviderInput): Promise<ProviderList> {
+  return providerCommand("save_provider", "/api/providers", input, readProviderList, "无法保存");
+}
+
+export function activateProvider(id: string): Promise<ProviderList> {
+  if (isDesktop()) {
+    return invokeCommand<unknown>("activate_provider", { id }).then(readProviderList, (error: unknown) => {
+      throw failureMessage(error, "无法保存");
+    });
   }
+  return providerCommand("activate_provider", "/api/providers/activate", { id }, readProviderList, "无法保存");
+}
+
+export function deleteProvider(id: string): Promise<ProviderList> {
+  if (isDesktop()) {
+    return invokeCommand<unknown>("delete_provider", { id }).then(readProviderList, (error: unknown) => {
+      throw failureMessage(error, "无法删除");
+    });
+  }
+  return providerCommand("delete_provider", "/api/providers/delete", { id }, readProviderList, "无法删除");
+}
+
+export function clearProviderKey(id: string): Promise<ProviderList> {
+  if (isDesktop()) {
+    return invokeCommand<unknown>("clear_provider_key", { id }).then(readProviderList, (error: unknown) => {
+      throw failureMessage(error, "钥匙串不可用");
+    });
+  }
+  return providerCommand("clear_provider_key", "/api/providers/clear-key", { id }, readProviderList, "钥匙串不可用");
+}
+
+export function fetchModels(input: ProbeInput): Promise<ModelsResult> {
+  return providerCommand("list_models", "/api/models", input, readModels, "无法获取模型");
+}
+
+export function testProvider(input: ProbeInput): Promise<TestResult> {
+  return providerCommand("test_provider", "/api/providers/test", input, readTest, "无法连接");
 }
 
 function readFilmResult(payload: unknown): FilmResult {

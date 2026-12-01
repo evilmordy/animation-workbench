@@ -1,7 +1,8 @@
 use crate::error::CommandError;
 
+use crate::providers::SecretStore;
+
 pub const SERVICE: &str = "animation-workbench";
-pub const ACCOUNT: &str = "deepseek-api-key";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoredKey {
@@ -10,6 +11,7 @@ pub enum StoredKey {
     Unavailable,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn resolve_api_key(stored: &StoredKey, env_value: Option<&str>) -> Option<String> {
     if let StoredKey::Present(value) = stored {
         if let Some(trimmed) = nonempty(value) {
@@ -40,37 +42,52 @@ fn is_missing(error: &keyring::Error) -> bool {
     matches!(error, keyring::Error::NoEntry)
 }
 
-pub fn read_stored_key() -> StoredKey {
-    let entry = match keyring::Entry::new(SERVICE, ACCOUNT) {
+pub fn read_account(account: &str) -> StoredKey {
+    let entry = match keyring::Entry::new(SERVICE, account) {
         Ok(entry) => entry,
         Err(_) => return StoredKey::Unavailable,
     };
     classify_password(entry.get_password())
 }
 
-pub fn current_key() -> Option<String> {
-    let env = std::env::var("DEEPSEEK_API_KEY").ok();
-    resolve_api_key(&read_stored_key(), env.as_deref())
-}
-
-pub fn save_key(secret: &str) -> Result<(), CommandError> {
+pub fn write_account(account: &str, secret: &str) -> Result<(), CommandError> {
     let Some(trimmed) = nonempty(secret) else {
         return Err(CommandError::new("需要密钥", "bad_request"));
     };
-    let entry = keyring::Entry::new(SERVICE, ACCOUNT)
+    let entry = keyring::Entry::new(SERVICE, account)
         .map_err(|_| CommandError::new("钥匙串不可用", "keyring"))?;
     entry
         .set_password(&trimmed)
         .map_err(|_| CommandError::new("钥匙串不可用", "keyring"))
 }
 
-pub fn clear_key() -> Result<(), CommandError> {
-    let entry = keyring::Entry::new(SERVICE, ACCOUNT)
+pub fn delete_account(account: &str) -> Result<(), CommandError> {
+    let entry = keyring::Entry::new(SERVICE, account)
         .map_err(|_| CommandError::new("钥匙串不可用", "keyring"))?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
         Err(error) if is_missing(&error) => Ok(()),
         Err(_) => Err(CommandError::new("钥匙串不可用", "keyring")),
+    }
+}
+
+pub struct KeyringStore;
+
+impl SecretStore for KeyringStore {
+    fn get(&self, account: &str) -> Result<Option<String>, ()> {
+        match read_account(account) {
+            StoredKey::Present(value) => Ok(nonempty(&value)),
+            StoredKey::Missing => Ok(None),
+            StoredKey::Unavailable => Err(()),
+        }
+    }
+
+    fn put(&self, account: &str, secret: &str) -> Result<(), ()> {
+        write_account(account, secret).map_err(|_| ())
+    }
+
+    fn remove(&self, account: &str) -> Result<(), ()> {
+        delete_account(account).map_err(|_| ())
     }
 }
 

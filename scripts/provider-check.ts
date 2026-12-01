@@ -1,0 +1,325 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { handleApi } from "../server/plugin";
+import { createProviderStore, type FetchLike } from "../server/provider-store";
+import {
+  LEGACY_ACCOUNT,
+  PRESET_ID,
+  ProviderError,
+  accountFor,
+  accountsFor,
+  activeGate,
+  clearFromEngine,
+  defaultEngine,
+  deleteFromEngine,
+  interpretModels,
+  interpretTest,
+  normalizeBaseUrl,
+  presetBaseUrl,
+  resolveSecret,
+  saveProvider,
+  scrubText,
+  toPublic,
+  type Engine,
+} from "../src/providers";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function assertNoSecret(value: unknown, secret: string, label: string) {
+  assert(!JSON.stringify(value).includes(secret), `${label} leaked`);
+}
+
+const SECRET = "sk-provider-secret-value";
+const LEGACY = "sk-legacy-keyring-value";
+const ENV_KEY = "sk-env-fallback-value";
+
+const expectedBase = "https://api.deepseek.com/v1";
+const cases: Array<[string, string, boolean]> = [
+  ["https://api.deepseek.com", expectedBase, false],
+  ["https://api.deepseek.com/", expectedBase, false],
+  ["https://api.deepseek.com/v1", expectedBase, false],
+  ["https://api.deepseek.com/v1/", expectedBase, false],
+  ["https://api.deepseek.com/v1/v1", expectedBase, false],
+  ["https://api.deepseek.com//v1/", expectedBase, false],
+  ["https://api.deepseek.com/v1/chat/completions", expectedBase, false],
+  ["https://api.deepseek.com/chat/completions", expectedBase, false],
+  ["https://api.deepseek.com/v1/models", expectedBase, false],
+  ["HTTPS://API.DEEPSEEK.COM/V1", expectedBase, false],
+  ["https://openrouter.ai/api/v1/", "https://openrouter.ai/api/v1", false],
+  ["http://localhost:11434/v1", "http://localhost:11434/v1", true],
+  ["http://127.0.0.1:11434", "http://127.0.0.1:11434/v1", true],
+  ["http://[::1]:11434/v1/", "http://[::1]:11434/v1", true],
+];
+
+for (const [input, base, local] of cases) {
+  const normalized = normalizeBaseUrl(input);
+  assert(normalized.baseUrl === base, `base ${input}`);
+  assert(normalized.chatUrl === `${base}/chat/completions`, `chat ${input}`);
+  assert(normalized.modelsUrl === `${base}/models`, `models ${input}`);
+  assert(!normalized.chatUrl.includes("/v1/v1"), `doubled v1 ${input}`);
+  assert(!normalized.chatUrl.replace(/^https?:\/\//, "").includes("//"), `double slash ${input}`);
+  assert(normalized.local === local, `local ${input}`);
+}
+
+assert(normalizeBaseUrl("https://api.deepseek.com").thinking, "deepseek thinking");
+assert(!normalizeBaseUrl("https://openrouter.ai/api/v1").thinking, "other thinking");
+assert(presetBaseUrl() === expectedBase, "preset base");
+
+for (const input of ["ftp://example.com/v1", "file:///tmp/x", "javascript:alert(1)", "http://", "not a url", ""]) {
+  let rejected = false;
+  try {
+    normalizeBaseUrl(input);
+  } catch (error) {
+    rejected = error instanceof ProviderError && !error.message.includes("sk-");
+  }
+  assert(rejected, `reject ${input || "empty"}`);
+}
+
+let credentialRejected = false;
+try {
+  normalizeBaseUrl(`https://user:${SECRET}@example.com/v1`);
+} catch (error) {
+  credentialRejected = error instanceof ProviderError && !error.message.includes(SECRET) && !String(error).includes(SECRET);
+}
+assert(credentialRejected, "reject credential url without echoing the secret");
+
+let engine = defaultEngine();
+assert(engine.catalog.providers[0]?.model === "deepseek-flash", "default model");
+assert(resolveSecret(PRESET_ID, { [LEGACY_ACCOUNT]: `  ${LEGACY}  ` }, ENV_KEY) === LEGACY, "legacy wins over env");
+assert(resolveSecret(PRESET_ID, { [accountFor(PRESET_ID)]: SECRET, [LEGACY_ACCOUNT]: LEGACY }, ENV_KEY) === SECRET, "own key wins");
+assert(resolveSecret(PRESET_ID, {}, `  ${ENV_KEY}  `) === ENV_KEY, "env fallback");
+assert(resolveSecret("pabc", {}, ENV_KEY) === "", "env does not leak to other providers");
+
+const legacyEngine: Engine = { ...defaultEngine(), secrets: { [LEGACY_ACCOUNT]: LEGACY } };
+const legacyView = toPublic(legacyEngine, "");
+assert(legacyView.providers[0]?.hasKey === true, "legacy hasKey");
+assertNoSecret(legacyView, LEGACY, "legacy view");
+const envView = toPublic(defaultEngine(), ENV_KEY);
+assert(envView.providers[0]?.hasKey === true, "env hasKey");
+assertNoSecret(envView, ENV_KEY, "env view");
+assert(activeGate(envView).ready && activeGate(envView).label === "deepseek-flash", "env gate");
+assert(!activeGate(toPublic(defaultEngine(), "")).ready, "empty gate");
+
+engine = saveProvider(engine, { name: "  硅基流动  ", baseUrl: "https://api.siliconflow.cn/v1/", model: "Qwen/Qwen2.5", apiKey: SECRET }, "p1111111111111111");
+const saved = engine.catalog.providers.find((provider) => provider.id === "p1111111111111111");
+assert(saved?.name === "硅基流动" && saved.baseUrl === "https://api.siliconflow.cn/v1" && saved.model === "Qwen/Qwen2.5", "saved fields");
+assert(engine.secrets[accountFor("p1111111111111111")] === SECRET, "secret stored by id");
+assert(engine.catalog.activeId === "p1111111111111111", "save activates");
+assertNoSecret(toPublic(engine, ""), SECRET, "save view");
+
+engine = saveProvider(engine, { id: "p1111111111111111", name: "硅基流动", baseUrl: "https://api.siliconflow.cn/v1", model: "new-model", apiKey: "   " }, "");
+assert(engine.secrets[accountFor("p1111111111111111")] === SECRET, "blank key keeps the old secret");
+assert(engine.catalog.providers.find((provider) => provider.id === "p1111111111111111")?.model === "new-model", "edit model");
+
+engine = saveProvider(engine, { id: "p1111111111111111", name: "硅基流动", baseUrl: "https://api.siliconflow.cn/v1", model: "new-model", apiKey: "sk-replaced-secret-value" }, "");
+assert(engine.secrets[accountFor("p1111111111111111")] === "sk-replaced-secret-value", "new key overwrites");
+assertNoSecret(toPublic(engine, ""), "sk-replaced-secret-value", "overwrite view");
+
+const local = saveProvider(defaultEngine(), { name: "Ollama", baseUrl: "http://localhost:11434/v1", model: "llama3.2", apiKey: "" }, "plocal000000000001");
+assert(local.secrets[accountFor("plocal000000000001")] === undefined, "local may omit the key");
+assert(toPublic(local, "").providers.find((provider) => provider.id === "plocal000000000001")?.local === true, "local flag");
+assert(activeGate(toPublic(local, "")).ready, "local can run without a key");
+
+let removedAccounts: string[] = [];
+const deleted = deleteFromEngine(engine, "p1111111111111111", (account) => {
+  removedAccounts.push(account);
+  return "ok";
+});
+assert(removedAccounts.join() === accountFor("p1111111111111111"), "delete removes that account");
+assert(deleted.secrets[accountFor("p1111111111111111")] === undefined, "secret map dropped");
+assert(!deleted.catalog.providers.some((provider) => provider.id === "p1111111111111111"), "provider removed");
+
+const presetWithBoth: Engine = {
+  ...defaultEngine(),
+  secrets: { [accountFor(PRESET_ID)]: SECRET, [LEGACY_ACCOUNT]: LEGACY },
+};
+removedAccounts = [];
+const presetDeleted = deleteFromEngine(presetWithBoth, PRESET_ID, (account) => {
+  removedAccounts.push(account);
+  return "ok";
+});
+assert(removedAccounts.join() === accountsFor(PRESET_ID).join(), "preset delete clears legacy too");
+assert(presetDeleted.secrets[LEGACY_ACCOUNT] === undefined && presetDeleted.catalog.providers.length === 0, "preset gone");
+
+let failed = false;
+try {
+  deleteFromEngine(presetWithBoth, PRESET_ID, () => "error");
+} catch (error) {
+  failed = error instanceof ProviderError && error.message === "钥匙串不可用" && !error.message.includes(SECRET);
+}
+assert(failed, "keyring failure aborts delete");
+assert(presetWithBoth.secrets[accountFor(PRESET_ID)] === SECRET, "failed delete keeps the secret");
+assert(presetWithBoth.catalog.providers.some((provider) => provider.id === PRESET_ID), "failed delete keeps the provider");
+
+const cleared = clearFromEngine(presetWithBoth, PRESET_ID, () => "ok");
+assert(cleared.catalog.providers.some((provider) => provider.id === PRESET_ID), "clear keeps the provider");
+assert(cleared.secrets[accountFor(PRESET_ID)] === undefined && cleared.secrets[LEGACY_ACCOUNT] === undefined, "clear drops both secrets");
+assert(!toPublic(cleared, "").providers[0]?.hasKey, "cleared hasKey");
+
+const models = interpretModels(200, JSON.stringify({ data: [{ id: "b" }, { id: "a" }, { id: "a" }, { id: "" }, { id: "  b  " }, "c", { id: SECRET }] }), SECRET);
+assert(models.ok && models.models.join() === "a,b,c", "models deduped and sorted");
+assertNoSecret(models, SECRET, "models");
+
+for (const [status, message] of [
+  [401, "密钥无效 (401)"],
+  [403, "密钥无效 (403)"],
+  [404, "不支持模型列表"],
+  ["network", "无法连接"],
+  ["timeout", "请求超时"],
+] as const) {
+  const result = interpretModels(status, `nope ${SECRET}`, SECRET);
+  assert(!result.ok && result.message === message, `models ${String(status)}`);
+  assertNoSecret(result, SECRET, `models ${String(status)}`);
+}
+const badList = interpretModels(200, `{"data":${SECRET}}`, SECRET);
+assert(!badList.ok && badList.message === "无法解析模型列表", "bad models payload");
+assertNoSecret(badList, SECRET, "bad models payload");
+
+assert(interpretTest(200).message === "连接正常" && interpretTest(200).ok, "test ok");
+assert(interpretTest(401).message === "密钥无效 (401)" && !interpretTest(401).ok, "test 401");
+assert(interpretTest(404).message === "模型不存在 (404)", "test 404");
+assert(interpretTest("network").message === "无法连接", "test network");
+assert(!interpretTest(500).message.includes(SECRET), "test status has no secret");
+assert(scrubText(`rejected ${SECRET} now`, [SECRET]) === "rejected … now", "scrub");
+
+type Call = { url: string; method: string; authorization: string; body: string };
+const calls: Call[] = [];
+const fetchImpl: FetchLike = async (url, init) => {
+  calls.push({
+    url,
+    method: init.method,
+    authorization: init.headers.authorization ?? "",
+    body: init.body ?? "",
+  });
+  if (url.endsWith("/models")) {
+    if (init.headers.authorization === `Bearer ${SECRET}`) {
+      return { status: 200, body: JSON.stringify({ data: [{ id: "zeta" }, { id: "alpha" }] }) };
+    }
+    return { status: 401, body: JSON.stringify({ error: { message: SECRET } }) };
+  }
+  if (url.includes("missing-model")) return { status: 404, body: SECRET };
+  if (url.includes("down.example")) throw new Error(`connect ${SECRET}`);
+  return { status: 200, body: JSON.stringify({ choices: [{ message: { content: SECRET } }] }) };
+};
+
+const previousEnv = process.env.DEEPSEEK_API_KEY;
+const previousFallback = process.env.AWB_VISION_API_KEY;
+delete process.env.DEEPSEEK_API_KEY;
+delete process.env.AWB_VISION_API_KEY;
+try {
+  const store = createProviderStore({ DEEPSEEK_API_KEY: ENV_KEY }, fetchImpl);
+  const seeded = store.view();
+  assert(seeded.providers[0]?.hasKey === true, "store env hasKey");
+  assertNoSecret(seeded, ENV_KEY, "store env view");
+  calls.length = 0;
+  const listed = await store.listModels({ baseUrl: "https://api.deepseek.com/", apiKey: "" });
+  const listedCall = calls[0];
+  assert(listedCall?.url === "https://api.deepseek.com/v1/models", "models url");
+  assert(listedCall?.authorization === `Bearer ${ENV_KEY}`, "models uses env key");
+  assert(!listed.ok && listed.message === "密钥无效 (401)", "env key rejected by mock");
+  assertNoSecret(listed, ENV_KEY, "list result");
+
+  const savedView = store.save({
+    name: "Relay",
+    baseUrl: "https://relay.example/v1/v1/",
+    model: "relay-model",
+    apiKey: SECRET,
+  });
+  const relay = savedView.providers.find((provider) => provider.name === "Relay");
+  assert(relay && relay.baseUrl === "https://relay.example/v1" && relay.hasKey && savedView.activeId === relay.id, "http save");
+  const active = store.activeTarget();
+  assert(active?.model === "relay-model" && active.chatUrl === "https://relay.example/v1/chat/completions", "harness target");
+  assert(active?.key === SECRET && !JSON.stringify({ model: active?.model, url: active?.chatUrl }).includes(SECRET), "target key stays off the url");
+  assertNoSecret(savedView, SECRET, "http save");
+
+  calls.length = 0;
+  const fetched = await store.listModels({ id: relay.id, baseUrl: "https://relay.example/v1", apiKey: "" });
+  const fetchedCall = calls[0];
+  assert(fetched.ok && fetched.models.join() === "alpha,zeta", "stored key lists models");
+  assert(fetchedCall?.authorization === `Bearer ${SECRET}`, "stored key sent once");
+  assert(!fetchedCall?.body.includes(SECRET), "models body has no key");
+  assertNoSecret(fetched, SECRET, "fetched models");
+
+  calls.length = 0;
+  const tested = await store.testConnection({ id: relay.id, baseUrl: relay.baseUrl, model: "relay-model", apiKey: "" });
+  const testedCall = calls[0];
+  assert(tested.ok && tested.message === "连接正常", "test ok through store");
+  assert(testedCall?.url === "https://relay.example/v1/chat/completions", "test url");
+  assert(testedCall?.authorization === `Bearer ${SECRET}` && testedCall.method === "POST", "test auth");
+  const sent = JSON.parse(testedCall?.body ?? "{}") as { model?: string; max_tokens?: number; messages?: unknown[] };
+  assert(sent.model === "relay-model" && sent.max_tokens === 1 && sent.messages?.length === 1, "minimal test body");
+  assert(!testedCall?.body.includes(SECRET), "test body has no key");
+  assertNoSecret(tested, SECRET, "test result");
+
+  calls.length = 0;
+  const missing = await store.testConnection({ id: relay.id, baseUrl: "https://relay.example/missing-model/v1", model: "nope", apiKey: "" });
+  assert(!missing.ok && missing.message === "模型不存在 (404)", "store 404");
+  assertNoSecret(missing, SECRET, "store 404");
+
+  calls.length = 0;
+  const offline = await store.testConnection({ baseUrl: "https://down.example/v1", model: "m", apiKey: SECRET });
+  assert(!offline.ok && offline.message === "无法连接", "store network");
+  assertNoSecret(offline, SECRET, "store network");
+
+  const kept = store.save({ id: relay.id, name: "Relay", baseUrl: relay.baseUrl, model: "relay-model", apiKey: "" });
+  assert(kept.providers.find((provider) => provider.id === relay.id)?.hasKey, "blank form key keeps stored key");
+  const removed = store.delete(relay.id);
+  assert(!removed.providers.some((provider) => provider.id === relay.id), "http delete");
+  calls.length = 0;
+  const after = await store.listModels({ id: relay.id, baseUrl: relay.baseUrl, apiKey: "" });
+  assert(!after.ok && after.message === "没有这个配置", "deleted id cannot use the old key");
+  assert(calls.length === 0, "deleted provider makes no request");
+  assertNoSecret(removed, SECRET, "delete response");
+
+  function mockResponse() {
+    return {
+      statusCode: 0,
+      body: "",
+      setHeader() {},
+      end(payload: string) {
+        this.body = payload;
+      },
+    };
+  }
+  function mockRequest(method: string, url: string, body = ""): IncomingMessage {
+    const stream = Readable.from(body ? [Buffer.from(body)] : []);
+    const request = stream as IncomingMessage;
+    request.method = method;
+    request.url = url;
+    return request;
+  }
+  const boundary = createProviderStore({}, fetchImpl);
+  const saveResponse = mockResponse();
+  const savedHttp = await handleApi(
+    mockRequest("POST", "/api/providers", JSON.stringify({ name: "边界", baseUrl: "https://relay.example/v1", model: "m", apiKey: SECRET })),
+    saveResponse as unknown as ServerResponse,
+    boundary,
+  );
+  assert(savedHttp && saveResponse.statusCode === 200, "save status");
+  assert(!saveResponse.body.includes(SECRET), "save http body");
+  const saveBody = JSON.parse(saveResponse.body) as { providers: Array<{ id: string; hasKey: boolean }> };
+  const created = saveBody.providers.find((provider) => provider.hasKey && provider.id !== PRESET_ID);
+  assert(created, "created provider");
+  const readResponse = mockResponse();
+  await handleApi(mockRequest("GET", "/api/providers"), readResponse as unknown as ServerResponse, boundary);
+  assert(!readResponse.body.includes(SECRET), "get http body");
+  const deleteResponse = mockResponse();
+  const deletedHttp = await handleApi(
+    mockRequest("POST", "/api/providers/delete", JSON.stringify({ id: created.id })),
+    deleteResponse as unknown as ServerResponse,
+    boundary,
+  );
+  assert(deletedHttp && deleteResponse.statusCode === 200, "delete status");
+  assert(!deleteResponse.body.includes(SECRET), "delete http body");
+  const listedAfter = JSON.parse(deleteResponse.body) as { providers: Array<{ id: string }> };
+  assert(!listedAfter.providers.some((provider) => provider.id === created.id), "boundary delete");
+} finally {
+  if (previousEnv === undefined) delete process.env.DEEPSEEK_API_KEY;
+  else process.env.DEEPSEEK_API_KEY = previousEnv;
+  if (previousFallback === undefined) delete process.env.AWB_VISION_API_KEY;
+  else process.env.AWB_VISION_API_KEY = previousFallback;
+}
+
+console.log("provider-check ok");

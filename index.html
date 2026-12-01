@@ -13,16 +13,43 @@
       <header class="topbar">
         <div class="brand">动画工作台</div>
         <div class="api-slot" id="api-slot">
-          <button id="api-chip" type="button" class="api-chip" hidden aria-expanded="false" aria-controls="api-pop">
+          <button id="api-chip" type="button" class="api-chip" hidden aria-expanded="false" aria-controls="api-pop" aria-label="模型">
             <span class="led" aria-hidden="true"></span>
-            <span id="api-chip-label">未配置 API</span>
+            <span id="api-chip-label">未配置模型</span>
           </button>
-          <div id="api-pop" class="api-pop" hidden>
-            <p id="api-pop-text" class="api-pop-text" hidden></p>
-            <form id="api-key-form" class="api-key-form" hidden>
-              <input id="api-key-input" type="password" autocomplete="off" spellcheck="false" aria-label="API 密钥" />
-              <button type="submit" class="btn btn-primary">保存</button>
-              <button id="api-key-clear" type="button" class="btn btn-ghost">清除</button>
+          <div id="api-pop" class="api-pop model-pop" hidden role="dialog" aria-label="模型">
+            <div id="provider-list" class="provider-list"></div>
+            <form id="provider-form" class="provider-form">
+              <label class="provider-field">
+                <span>名称</span>
+                <input id="provider-name" maxlength="40" autocomplete="off" spellcheck="false" />
+              </label>
+              <label class="provider-field">
+                <span>Base URL</span>
+                <input id="provider-base" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://api.deepseek.com" />
+              </label>
+              <div class="provider-field">
+                <span id="provider-key-label">API Key</span>
+                <span class="provider-inline">
+                  <input id="provider-key" type="password" autocomplete="off" spellcheck="false" aria-labelledby="provider-key-label" />
+                  <button id="provider-clear-key" type="button" class="btn btn-ghost" hidden>清除</button>
+                </span>
+              </div>
+              <div class="provider-field">
+                <span id="provider-model-label">模型</span>
+                <span class="provider-inline">
+                  <input id="provider-model" list="provider-models" maxlength="128" autocomplete="off" spellcheck="false" aria-labelledby="provider-model-label" />
+                  <button id="provider-fetch" type="button" class="btn btn-ghost">获取模型</button>
+                </span>
+              </div>
+              <datalist id="provider-models"></datalist>
+              <div class="provider-actions">
+                <button id="provider-new" type="button" class="btn btn-ghost">新增</button>
+                <span class="spacer"></span>
+                <button id="provider-test" type="button" class="btn btn-ghost">测试连接</button>
+                <button type="submit" class="btn btn-primary">保存</button>
+              </div>
+              <p id="provider-note" class="provider-note" role="status"></p>
             </form>
           </div>
         </div>
