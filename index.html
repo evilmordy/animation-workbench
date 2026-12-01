@@ -4,79 +4,125 @@
     <meta charset="UTF-8" />
     <meta name="google" content="notranslate" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
     <title>动画工作台</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <div class="app">
-      <div class="top">
-        <header class="header">
-          <div>
-            <h1>动画工作台</h1>
-            <p>按时间轴断点分段。生成和重做只改当前这一段。</p>
+      <header class="topbar">
+        <div class="brand">动画工作台</div>
+        <div class="api-slot" id="api-slot">
+          <button id="api-chip" type="button" class="api-chip" hidden aria-expanded="false">
+            <span class="led" aria-hidden="true"></span>
+            <span id="api-chip-label">未配置 API</span>
+          </button>
+          <div id="api-pop" class="api-pop" hidden role="status"></div>
+        </div>
+        <div class="spacer"></div>
+        <button id="reset" type="button" class="btn btn-ghost" data-tip="清空项目">清空</button>
+      </header>
+
+      <div class="workspace">
+        <section class="monitor" aria-label="预览">
+          <div class="chrome-bar">
+            <span>预览</span>
+            <span id="monitor-time" class="mono">0:00.0</span>
           </div>
-          <button id="reset" type="button" class="button button-quiet">清空项目</button>
-        </header>
-        <p id="key-banner" class="banner" role="status" hidden></p>
+          <div class="stage-view">
+            <div id="frame" class="frame">
+              <iframe id="preview" title="动画预览" src="/preview.html"></iframe>
+            </div>
+          </div>
+        </section>
+
+        <aside class="inspector" aria-label="整片">
+          <div id="film-panel" class="panel">
+            <div class="chrome-bar">
+              <span>整片</span>
+              <label class="dur">
+                <input id="duration" type="number" min="2" max="180" step="1" value="12" aria-label="总时长（秒）" />
+                <span>秒</span>
+              </label>
+            </div>
+            <label class="field-label" for="prompt">Prompt</label>
+            <textarea id="prompt" spellcheck="false"></textarea>
+          </div>
+          <div id="point-panel" class="panel" hidden>
+            <div class="chrome-bar">
+              <span class="point-heading">
+                <button id="show-film" type="button" class="btn btn-ghost">整片</button>
+                <span>断点</span>
+              </span>
+              <span id="point-time" class="mono">0:00.0</span>
+            </div>
+            <label class="field-label" for="point-prompt">Prompt</label>
+            <textarea id="point-prompt" spellcheck="false"></textarea>
+          </div>
+          <div class="action-row">
+            <button id="generate" type="button" class="btn btn-primary">生成</button>
+            <button id="revise" type="button" class="btn btn-primary" hidden>修改</button>
+            <button id="delete-breakpoint" type="button" class="btn btn-ghost" hidden>删除</button>
+            <p id="status" class="status" role="status"></p>
+          </div>
+        </aside>
       </div>
-      <main>
-        <section class="stage-panel" aria-label="预览">
-          <h2>预览</h2>
-          <div id="frame" class="frame">
-            <iframe id="preview" title="动画预览" src="/preview.html"></iframe>
+
+      <section class="timeline" aria-label="时间轴">
+        <div class="tl-bar">
+          <button
+            id="play"
+            type="button"
+            class="icon-btn"
+            data-tip="播放（空格）"
+            aria-label="播放"
+            aria-pressed="false"
+          >
+            <svg class="icon icon-fill icon-play" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M6 3.2 12.8 8 6 12.8Z" />
+            </svg>
+            <svg class="icon icon-fill icon-pause" viewBox="0 0 16 16" aria-hidden="true" hidden>
+              <path d="M4.5 3h2.2v10H4.5Zm5 0H11.7v10H9.5Z" />
+            </svg>
+          </button>
+          <div class="counter">
+            <span id="now">0:00.0</span><span class="counter-total"> / <span id="total">0:12.0</span></span>
           </div>
-        </section>
-        <section class="inspector" aria-label="当前段落">
-          <h2>当前段落</h2>
-          <div id="segment-list" class="chips" role="group" aria-label="段落"></div>
-          <p id="segment-meta" class="meta"></p>
-          <label class="field" for="prompt">这一段的 prompt</label>
-          <textarea
-            id="prompt"
-            rows="6"
-            placeholder="描述从这一个断点到下一个断点（或片尾）画面里发生什么。"
-          ></textarea>
-          <div class="row">
-            <button id="generate" type="button" class="button button-primary">生成这一段</button>
+          <span class="tl-sep" aria-hidden="true"></span>
+          <button id="add-breakpoint" type="button" class="icon-btn" data-tip="在播放头添加断点" aria-label="添加断点">
+            <svg class="icon icon-stroke" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 3.25v9.5M3.25 8h9.5" />
+            </svg>
+          </button>
+          <div class="spacer"></div>
+        </div>
+        <div class="tl-body">
+          <div class="gutter-ruler" aria-hidden="true"></div>
+          <div class="gutter-cues" aria-hidden="true"></div>
+          <div class="gutter-track" aria-hidden="true">画面</div>
+          <div id="track" class="tl-main" title="双击添加断点">
+            <div id="ruler" class="ruler" aria-hidden="true"></div>
+            <div class="lane">
+              <div class="film"></div>
+            </div>
+            <div id="cues" class="cues"></div>
+            <div id="playhead" class="playhead" aria-hidden="true"></div>
+            <div id="breakpoints" class="markers"></div>
+            <input
+              id="seek"
+              class="seek"
+              type="range"
+              min="0"
+              max="12000"
+              step="1"
+              value="0"
+              aria-label="播放进度"
+            />
           </div>
-          <p class="hint">只把这段 prompt 发给模型，返回的代码只写入这一段。</p>
-          <p id="status" class="status" role="status"></p>
-          <p class="field">本段代码</p>
-          <pre id="code-view" class="code is-empty">这一段还没有代码。</pre>
-        </section>
-      </main>
-      <section class="transport" aria-label="时间轴">
-        <div class="transport-row">
-          <button id="play" type="button" class="button button-primary">播放</button>
-          <p class="clock"><span id="now">0:00.0</span> / <span id="total">0:12.0</span></p>
-          <label class="duration">
-            总时长（秒）
-            <input id="duration" type="number" min="2" max="180" step="1" value="12" />
-          </label>
         </div>
-        <div id="track" class="track">
-          <div id="spans" class="spans"></div>
-          <input
-            id="seek"
-            class="seek"
-            type="range"
-            min="0"
-            max="12000"
-            step="1"
-            value="0"
-            aria-label="播放进度"
-          />
-          <div id="markers" class="markers"></div>
-        </div>
-        <div class="transport-row actions">
-          <button id="add-breakpoint" type="button" class="button">在播放头添加断点</button>
-          <button id="delete-breakpoint" type="button" class="button">删除断点</button>
-          <p class="hint">双击时间轴可添加断点，拖动断点可移动。空格键播放或暂停。</p>
-        </div>
-        <p id="footer-meta" class="hint">预览使用 anime.js 4。断点、prompt、每段代码和总时长保存在这个浏览器里。</p>
       </section>
     </div>
-    <noscript>需要启用 JavaScript 才能使用动画工作台。</noscript>
+    <noscript>需要启用 JavaScript。</noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

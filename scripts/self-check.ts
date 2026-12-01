@@ -3,17 +3,18 @@ import { finalizeModelCode, prepareSegmentCode } from "../src/code";
 import { findBannedLibrary } from "../src/guard";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
 import { MIN_GAP_MS } from "../src/constants";
+import { parseFilmResponse } from "../src/film";
 import {
   addBreakpoint,
   createDefaultProject,
-  indexAtTime,
   moveBreakpoint,
   parseProject,
   removeBreakpoint,
-  segmentSpans,
+  removeCue,
+  renameCue,
+  replaceCues,
+  setCode,
   setDuration,
-  setPrompt,
-  setSegmentCode,
 } from "../src/model";
 import { DEEPSEEK_MODEL, DEEPSEEK_URL, extractMessageContent, parseGenerateRequest, resolveApiKey } from "../server/deepseek";
 import { handleApi } from "../server/plugin";
@@ -61,15 +62,18 @@ assert(DEEPSEEK_URL === "https://api.deepseek.com/chat/completions", "url");
 assert(SYSTEM_PROMPT.includes("anime.js"), "prompt library");
 assert(/GSAP|gsap/.test(SYSTEM_PROMPT), "prompt ban");
 
-const userMessage = buildUserMessage({
-  prompt: "方块向右移动",
-  startMs: 0,
-  endMs: 4000,
-  durationMs: 4000,
-  nextPrompt: "标题落下",
-});
-assert(userMessage.includes("方块向右移动") && userMessage.includes("标题落下"), "user message");
+const userMessage = buildUserMessage({ mode: "create", prompt: "方块向右移动", durationMs: 12_000 });
+assert(userMessage.includes("方块向右移动") && userMessage.includes("参考分割"), "user message");
 assert(!userMessage.includes("segmentCode"), "user message has no code field");
+const reviseMessage = buildUserMessage({
+  mode: "revise",
+  prompt: "再快一点",
+  timeMs: 4_000,
+  durationMs: 12_000,
+  code: "return root;",
+  cues: [{ timeMs: 0, title: "开场" }],
+});
+assert(reviseMessage.includes("return root;") && reviseMessage.includes("再快一点") && reviseMessage.includes("4000"), "revise sees the film");
 
 const fenced = prepareSegmentCode("说明\n```js\nconst box = 1;\nreturn box;\n```\n");
 assert(fenced === "const box = 1;\nreturn box;", "extract fence");
@@ -123,59 +127,87 @@ try {
 }
 assert(reasoning, "reasoning without code");
 
-const request = parseGenerateRequest({
-  prompt: "  淡入  ",
-  startMs: 0,
-  endMs: 3000,
-  durationMs: 3000,
-  previousPrompt: "",
-  nextPrompt: "下一步",
+const request = parseGenerateRequest({ mode: "create", prompt: "  淡入  ", durationMs: 12_000 });
+assert(request.mode === "create" && request.prompt === "淡入" && request.durationMs === 12_000, "create request");
+const reviseRequest = parseGenerateRequest({
+  mode: "revise",
+  prompt: " 加快 ",
+  timeMs: 1_500,
+  durationMs: 12_000,
+  code: "return root;",
+  cues: [{ timeMs: 0, title: "开场" }, { title: "坏" }],
 });
-assert(request.prompt === "淡入" && request.durationMs === 3000 && request.nextPrompt === "下一步", "request");
+assert(
+  reviseRequest.mode === "revise" &&
+    reviseRequest.prompt === "加快" &&
+    reviseRequest.code === "return root;" &&
+    reviseRequest.cues.length === 1,
+  "revise request",
+);
+
+const filmed = parseFilmResponse('```js\nreturn root;\n```\n```json\n[{"timeMs":0,"title":"开场"},{"timeMs":4000,"title":""}]\n```');
+assert(filmed.code === "return root;" && filmed.cues?.length === 1 && filmed.cues[0].title === "开场", "film cues");
+const bareFilm = parseFilmResponse("```js\nconst items = [1, 2];\nreturn root;\n```");
+assert(bareFilm.cues === null && bareFilm.code.includes("return root;"), "film without cues");
+const emptyCues = parseFilmResponse("```js\nreturn root;\n```\n```json\n[]\n```");
+assert(emptyCues.cues?.length === 0, "empty cue list");
 
 let project = createDefaultProject();
-const firstId = project.segments[0].id;
+assert(project.code === "" && project.breakpoints.length === 0 && project.cues.length === 0, "empty film");
+const code = "return root;";
+project = setCode(project, code);
 const firstAdd = addBreakpoint(project, 4_000);
 assert(firstAdd.ok, "add first");
 if (!firstAdd.ok) throw new Error("unreachable");
 project = firstAdd.project;
-const secondId = firstAdd.id;
+const firstId = firstAdd.id;
 const secondAdd = addBreakpoint(project, 8_000);
 assert(secondAdd.ok, "add second");
 if (!secondAdd.ok) throw new Error("unreachable");
 project = secondAdd.project;
-project = setPrompt(project, firstId, "第一段");
-project = setSegmentCode(project, firstId, "code-a");
-project = setSegmentCode(project, secondId, "code-b");
-const untouched = project.segments[0];
-const redone = setSegmentCode(project, secondId, "code-b2");
-assert(redone.segments[0] === untouched, "other segment object preserved");
-assert(untouched.code === "code-a" && untouched.prompt === "第一段", "other segment contents");
-assert(redone.segments.find((segment) => segment.id === secondId)?.code === "code-b2", "redone code");
+const secondId = secondAdd.id;
+const atStart = addBreakpoint(project, 0);
+assert(atStart.ok, "breakpoint at start");
+if (!atStart.ok) throw new Error("unreachable");
+project = atStart.project;
+assert(project.code === code, "breakpoints do not split code");
 
-const spans = segmentSpans(redone);
-assert(spans[0].endMs === 4_000 && spans[1].endMs === 8_000 && spans[2].endMs === 12_000, "spans");
-assert(indexAtTime([0, 4000, 8000], 4000, 12000) === 1, "boundary");
-assert(indexAtTime([0, 4000, 8000], 12000, 12000) === 2, "end");
-assert(indexAtTime([0, 4000, 8000], 0, 12000) === 0, "start");
-
-const moved = moveBreakpoint(redone, secondId, 10_000);
-assert(moved.segments.find((segment) => segment.id === secondId)?.startMs === 8_000 - MIN_GAP_MS, "clamp move");
-assert(moved.segments[0].code === "code-a", "move keeps code");
-assert(moveBreakpoint(redone, firstId, 500) === redone, "fixed origin");
-
-const removed = removeBreakpoint(moved, secondId);
+const moved = moveBreakpoint(project, firstId, 7_900);
+assert(moved.breakpoints.find((item) => item.id === firstId)?.timeMs === 8_000 - MIN_GAP_MS, "clamp move");
+assert(moved.code === code, "move keeps one code");
+assert(moveBreakpoint(moved, secondId, 100_000).breakpoints.find((item) => item.id === secondId)?.timeMs === 12_000, "move to end");
+const removed = removeBreakpoint(moved, firstId);
 assert(removed.ok, "remove");
 if (!removed.ok) throw new Error("unreachable");
-assert(removed.project.segments[0].code === "code-a", "remove keeps neighbor code");
-assert(!removed.project.segments.some((segment) => segment.id === secondId), "removed id");
-assert(!removeBreakpoint(removed.project, removed.project.segments[0].id).ok, "keep origin");
+assert(removed.project.code === code, "remove keeps code");
+assert(!removed.project.breakpoints.some((item) => item.id === firstId), "removed id");
+const origin = removed.project.breakpoints.find((item) => item.timeMs === 0);
+assert(origin !== undefined, "start breakpoint can exist");
+const removedOrigin = removeBreakpoint(removed.project, origin.id);
+assert(removedOrigin.ok, "start breakpoint can be deleted");
 
-const tooShort = setDuration(redone, 3_000);
-assert(!tooShort.ok, "duration guard");
-const saved = parseProject(JSON.parse(JSON.stringify(redone)));
-assert(saved?.segments[0].code === "code-a" && saved.segments[1].code === "code-b2", "roundtrip");
-assert(parseProject({ version: 1, durationMs: 100, segments: [] }) === null, "reject invalid");
+project = replaceCues(removed.project, [
+  { timeMs: 0, title: "开场" },
+  { timeMs: 4_000, title: "滑入" },
+  { timeMs: 999_999, title: "越界" },
+]);
+assert(project.cues.length === 2 && project.code === code, "cues stay out of the code");
+const cueId = project.cues[1].id;
+project = renameCue(project, cueId, "向右");
+assert(project.cues.find((cue) => cue.id === cueId)?.title === "向右", "rename cue");
+const withoutCue = removeCue(project, cueId);
+assert(withoutCue.code === code && withoutCue.cues.length === 1, "delete cue keeps code");
+
+const shortened = setDuration(project, 3_000);
+assert(shortened.ok, "shorter duration");
+if (!shortened.ok) throw new Error("unreachable");
+assert(shortened.project.breakpoints.every((item) => item.timeMs <= 3_000), "drop late breakpoints");
+assert(shortened.project.cues.every((cue) => cue.timeMs <= 3_000), "drop late cues");
+assert(!setDuration(project, 1_000).ok, "duration guard");
+
+const saved = parseProject(JSON.parse(JSON.stringify(project)));
+assert(saved?.code === code && saved.version === 2, "roundtrip");
+assert(parseProject({ version: 1, durationMs: 12_000, segments: [] }) === null, "reject segment project");
 
 function mockResponse() {
   return {

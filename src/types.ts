@@ -1,38 +1,51 @@
-export type Segment = {
+export type Cue = {
   id: string;
-  startMs: number;
+  timeMs: number;
+  title: string;
+};
+
+export type CueDraft = {
+  timeMs: number;
+  title: string;
+};
+
+export type Breakpoint = {
+  id: string;
+  timeMs: number;
   prompt: string;
-  code: string;
 };
 
 export type Project = {
-  version: 1;
+  version: 2;
   durationMs: number;
-  segments: Segment[];
-};
-
-export type GenerateRequest = {
   prompt: string;
-  startMs: number;
-  endMs: number;
-  durationMs: number;
-  previousPrompt?: string;
-  nextPrompt?: string;
+  code: string;
+  cues: Cue[];
+  breakpoints: Breakpoint[];
 };
 
-export type PreviewSegment = {
-  id: string;
-  startMs: number;
-  endMs: number;
-  code: string;
-};
+export type GenerateRequest =
+  | {
+      mode: "create";
+      prompt: string;
+      durationMs: number;
+    }
+  | {
+      mode: "revise";
+      prompt: string;
+      timeMs: number;
+      durationMs: number;
+      code: string;
+      cues: CueDraft[];
+    };
 
 export type HostToPreview =
   | {
-      type: "segments";
+      type: "film";
       revision: number;
       timeMs: number;
-      segments: PreviewSegment[];
+      durationMs: number;
+      code: string;
     }
   | {
       type: "time";
@@ -41,4 +54,4 @@ export type HostToPreview =
 
 export type PreviewToHost =
   | { type: "ready" }
-  | { type: "segment-error"; revision: number; id: string; message: string };
+  | { type: "error"; revision: number; message: string };
