@@ -30,6 +30,7 @@ export type Project = {
   cues: Cue[];
   breakpoints: Breakpoint[];
   clips: Clip[];
+  skills: string[];
 };
 
 export type GenerateRequest =
@@ -37,6 +38,7 @@ export type GenerateRequest =
       mode: "create";
       prompt: string;
       durationMs: number;
+      skills?: string[];
     }
   | {
       mode: "revise";
@@ -45,6 +47,7 @@ export type GenerateRequest =
       durationMs: number;
       code: string;
       cues: CueDraft[];
+      skills?: string[];
     }
   | {
       mode: "revise-clip";
@@ -54,6 +57,7 @@ export type GenerateRequest =
       durationMs: number;
       code: string;
       cues: CueDraft[];
+      skills?: string[];
     };
 
 export type HostToPreview =

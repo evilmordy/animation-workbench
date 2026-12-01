@@ -4,8 +4,9 @@ import { AppError } from "../src/errors";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
 import { ProviderError } from "../src/providers";
 import { activeGate } from "../src/providers";
-import { generateFilm, parseGenerateRequest } from "./deepseek";
+import { generateFilm, parseGenerateRequest, repoSkillsDir } from "./deepseek";
 import { createProviderStore, type ProviderStore } from "./provider-store";
+import { listSkills } from "./skills";
 
 function sendJson(res: ServerResponse, status: number, body: unknown) {
   const encoded = JSON.stringify(body);
@@ -101,10 +102,30 @@ const PROVIDER_PATHS = new Set([
   "/api/providers/test",
 ]);
 
-export async function handleApi(req: IncomingMessage, res: ServerResponse, store: ProviderStore): Promise<boolean> {
+export async function handleApi(
+  req: IncomingMessage,
+  res: ServerResponse,
+  store: ProviderStore,
+  skillsDir = repoSkillsDir(),
+): Promise<boolean> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
-  if (path !== "/api/status" && path !== "/api/generate" && !PROVIDER_PATHS.has(path)) return false;
+  if (path !== "/api/status" && path !== "/api/generate" && path !== "/api/skills" && !PROVIDER_PATHS.has(path)) {
+    return false;
+  }
+
+  if (path === "/api/skills") {
+    if (req.method !== "GET") {
+      sendJson(res, 405, { message: "请求方法不对。", error: "method" });
+      return true;
+    }
+    try {
+      sendJson(res, 200, await listSkills(skillsDir));
+    } catch (error) {
+      sendFailure(res, error, store);
+    }
+    return true;
+  }
 
   if (path === "/api/status") {
     if (req.method !== "GET") {
@@ -145,7 +166,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, store
     const parsed = await readJson(req, res);
     if (parsed === undefined) return true;
     try {
-      const film = await generateFilm(target, parseGenerateRequest(parsed), [target.key]);
+      const film = await generateFilm(target, parseGenerateRequest(parsed), [target.key], skillsDir);
       if (!film.ok) {
         sendJson(res, 422, {
           ok: false,
@@ -212,9 +233,9 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, store
   return true;
 }
 
-function createMiddleware(store: ProviderStore): Connect.NextHandleFunction {
+function createMiddleware(store: ProviderStore, skillsDir: string): Connect.NextHandleFunction {
   return (req, res, next) => {
-    void handleApi(req, res, store)
+    void handleApi(req, res, store, skillsDir)
       .then((handled) => {
         if (!handled) next();
       })
@@ -224,15 +245,15 @@ function createMiddleware(store: ProviderStore): Connect.NextHandleFunction {
   };
 }
 
-export function deepseekPlugin(fileEnv: Record<string, string>): Plugin {
+export function deepseekPlugin(fileEnv: Record<string, string>, skillsDir = repoSkillsDir()): Plugin {
   const store = createProviderStore(fileEnv);
   return {
     name: "awb-deepseek",
     configureServer(server) {
-      server.middlewares.use(createMiddleware(store));
+      server.middlewares.use(createMiddleware(store, skillsDir));
     },
     configurePreviewServer(server) {
-      server.middlewares.use(createMiddleware(store));
+      server.middlewares.use(createMiddleware(store, skillsDir));
     },
   };
 }

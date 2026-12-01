@@ -10,6 +10,7 @@ mod patch;
 mod project_store;
 mod prompt;
 mod providers;
+mod skills;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -33,6 +34,8 @@ pub fn run() {
             commands::discard_opened,
             commands::save_project,
             commands::save_project_as,
+            commands::list_skills,
+            commands::skills_dir,
         ])
         .run(tauri::generate_context!())
         .expect("animation-workbench failed to start");
@@ -53,5 +56,15 @@ mod tests {
             assert!(!name.starts_with("dialog"), "{name}");
             assert!(!name.contains("core:"), "{name}");
         }
+        let names: Vec<&str> = permissions.iter().map(|permission| permission.as_str().expect("name")).collect();
+        assert!(names.contains(&"allow-list-providers"));
+        assert!(names.contains(&"allow-save-provider"));
+        assert!(names.contains(&"allow-activate-provider"));
+        assert!(names.contains(&"allow-delete-provider"));
+        assert!(names.contains(&"allow-clear-provider-key"));
+        assert!(names.contains(&"allow-list-models"));
+        assert!(names.contains(&"allow-test-provider"));
+        assert!(names.contains(&"allow-list-skills"));
+        assert!(names.contains(&"allow-skills-dir"));
     }
 }

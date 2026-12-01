@@ -1,3 +1,4 @@
+import path from "node:path";
 import { AppError } from "../src/errors";
 import { runHarness, type HarnessResult, type ModelTurn } from "../src/harness";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
@@ -11,7 +12,9 @@ import {
   MIN_DURATION_MS,
 } from "../src/constants";
 import { PRESET_BASE_INPUT, PRESET_MODEL, buildChatBody, normalizeBaseUrl, scrubText } from "../src/providers";
+import { readSkillSlugs } from "../src/skills";
 import type { CueDraft, GenerateRequest } from "../src/types";
+import { loadSkillTexts } from "./skills";
 
 // deepseek-chat 已于 2026-07-24 停用。官方文档当前默认模型是 deepseek-flash。
 export const DEEPSEEK_MODEL = PRESET_MODEL;
@@ -109,7 +112,9 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
   const body = value as Record<string, unknown>;
   const prompt = readPrompt(body.prompt);
   const durationMs = readDuration(body.durationMs);
-  if (body.mode === "create") return { mode: "create", prompt, durationMs };
+  const skills = readSkillSlugs(body.skills);
+  if (!skills.ok) throw new AppError(skills.message, 400, "bad_request");
+  if (body.mode === "create") return { mode: "create", prompt, durationMs, skills: skills.skills };
   if (body.mode !== "revise" && body.mode !== "revise-clip") throw new AppError("请求格式不对", 400, "bad_request");
   if (typeof body.code !== "string" || body.code.length > MAX_CODE_CHARS) {
     throw new AppError("代码太长", 400, "bad_request");
@@ -135,6 +140,7 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
       durationMs,
       code: body.code,
       cues,
+      skills: skills.skills,
     };
   }
   if (typeof body.timeMs !== "number" || !Number.isInteger(body.timeMs) || body.timeMs < 0 || body.timeMs > durationMs) {
@@ -147,6 +153,7 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
     durationMs,
     code: body.code,
     cues,
+    skills: skills.skills,
   };
 }
 
@@ -210,8 +217,20 @@ export async function completeChat(target: ChatTarget, messages: ModelTurn[], se
   return extractMessageContent(payload);
 }
 
-export async function generateFilm(target: ChatTarget, input: GenerateRequest, secrets: string[] = []): Promise<HarnessResult> {
+export function repoSkillsDir(): string {
+  return path.join(process.cwd(), "skills");
+}
+
+export async function generateFilm(
+  target: ChatTarget,
+  input: GenerateRequest,
+  secrets: string[] = [],
+  builtinDir = repoSkillsDir(),
+  userDir: string | null = null,
+): Promise<HarnessResult> {
   if (!target.model.trim()) throw new AppError("未配置模型", 400, "missing_api_key");
   if (!target.key.trim() && !target.local) throw new AppError(MISSING_API_KEY_MESSAGE, 400, "missing_api_key");
-  return runHarness(input, (messages) => completeChat(target, messages, secrets));
+  const loaded = await loadSkillTexts(builtinDir, userDir, input.skills ?? []);
+  if (!loaded.ok) throw new AppError(loaded.message, 400, "bad_request");
+  return runHarness(input, (messages) => completeChat(target, messages, secrets), loaded.skills);
 }

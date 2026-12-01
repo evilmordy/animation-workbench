@@ -17,6 +17,8 @@ fn main() {
             "discard_opened",
             "save_project",
             "save_project_as",
+            "list_skills",
+            "skills_dir",
         ]));
     tauri_build::try_build(attributes).expect("failed to run tauri-build");
 }

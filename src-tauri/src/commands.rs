@@ -10,6 +10,7 @@ use crate::harness::{self, HarnessOutcome};
 use crate::keystore::KeyringStore;
 use crate::project_store::{self, autosave_path};
 use crate::providers::{self, ModelsResult, ProbeInput, PublicCatalog, SaveInput, TestResult};
+use crate::skills::{self, SkillCatalog, SkillsDir};
 
 pub struct Session {
     current_file: Mutex<Option<PathBuf>>,
@@ -192,7 +193,11 @@ pub async fn generate(
         }
         (key, normalized.chat_url, provider.model.clone(), normalized.thinking)
     };
-    harness::run_harness(&input, move |messages| {
+    let builtin = skills::builtin_skills_dir(&app);
+    let user = skills::user_skills_dir(&app)?;
+    let loaded = skills::load_skill_texts(&builtin, Some(&user), input.skills())
+        .map_err(|message| CommandError::new(message, "bad_request"))?;
+    harness::run_harness(&input, &loaded, move |messages| {
         let messages = messages.to_vec();
         let key = key.clone();
         let chat_url = chat_url.clone();
@@ -200,6 +205,17 @@ pub async fn generate(
         async move { complete(&chat_url, &model, &key, thinking, &messages).await }
     })
     .await
+}
+
+#[tauri::command]
+pub fn list_skills(app: tauri::AppHandle) -> Result<SkillCatalog, CommandError> {
+    let user = skills::user_skills_dir(&app)?;
+    Ok(skills::list_skills(&skills::builtin_skills_dir(&app), Some(&user)))
+}
+
+#[tauri::command]
+pub fn skills_dir(app: tauri::AppHandle) -> Result<SkillsDir, CommandError> {
+    skills::ensure_user_skills_dir(&app)
 }
 
 fn app_dir(app: &tauri::AppHandle) -> Result<PathBuf, CommandError> {

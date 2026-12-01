@@ -9,7 +9,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, root, "");
   const tauriDev = Boolean(process.env.TAURI_ENV_PLATFORM);
   return {
-    plugins: [deepseekPlugin(env)],
+    plugins: [deepseekPlugin(env, path.resolve(root, "skills"))],
     clearScreen: false,
     build: {
       rollupOptions: {

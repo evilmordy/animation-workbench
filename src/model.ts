@@ -8,10 +8,12 @@ import {
   MAX_CUES,
   MAX_DURATION_MS,
   MAX_PROMPT_CHARS,
+  MAX_SKILLS,
   MIN_CLIP_MS,
   MIN_DURATION_MS,
   MIN_GAP_MS,
 } from "./constants";
+import { isSkillSlug } from "./skills";
 import { clamp } from "./time";
 import type { Breakpoint, Clip, Cue, CueDraft, Project } from "./types";
 
@@ -34,7 +36,21 @@ export function createDefaultProject(): Project {
     cues: [],
     breakpoints: [],
     clips: [],
+    skills: [],
   };
+}
+
+export function setSkills(project: Project, skills: readonly string[]): Project {
+  const next: string[] = [];
+  for (const slug of skills) {
+    if (next.length >= MAX_SKILLS) break;
+    if (!isSkillSlug(slug) || next.includes(slug)) continue;
+    next.push(slug);
+  }
+  if (next.length === project.skills.length && next.every((slug, index) => slug === project.skills[index])) {
+    return project;
+  }
+  return { ...project, skills: next };
 }
 
 export function setPrompt(project: Project, prompt: string): Project {
@@ -319,6 +335,8 @@ export function parseProject(value: unknown): Project | null {
   if (!Array.isArray(project.cues) || project.cues.length > MAX_CUES) return null;
   const rawClips = project.clips === undefined ? [] : project.clips;
   if (!Array.isArray(rawClips) || rawClips.length > MAX_CLIPS) return null;
+  const skills = readSkills(project.skills);
+  if (!skills) return null;
   if (!project.breakpoints.every((item) => isBreakpoint(item, project.durationMs as number))) return null;
   if (!project.cues.every((cue) => isCue(cue, project.durationMs as number))) return null;
   if (!rawClips.every((clip) => isClip(clip, project.durationMs as number))) return null;
@@ -352,5 +370,17 @@ export function parseProject(value: unknown): Project | null {
     cues,
     breakpoints,
     clips,
+    skills,
   };
+}
+
+function readSkills(value: unknown): string[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > MAX_SKILLS) return null;
+  const skills: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || !isSkillSlug(item) || skills.includes(item)) return null;
+    skills.push(item);
+  }
+  return skills;
 }

@@ -105,6 +105,12 @@ mod tests {
         remove_file_if_exists(&path).expect("remove");
         assert_eq!(read_optional(&path).expect("gone"), None);
         remove_file_if_exists(&path).expect("remove missing");
+        let legacy = r#"{"version":2,"durationMs":12000,"prompt":"","code":"","cues":[],"breakpoints":[]}"#;
+        write_json_atomic(&path, legacy).expect("legacy");
+        assert_eq!(read_optional(&path).expect("legacy read").as_deref(), Some(legacy));
+        let with_skills = r#"{"version":2,"durationMs":12000,"skills":["clean-diagram"]}"#;
+        write_json_atomic(&path, with_skills).expect("skills");
+        assert_eq!(read_optional(&path).expect("skills read").as_deref(), Some(with_skills));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -19,6 +19,8 @@
     "allow-accept-opened",
     "allow-discard-opened",
     "allow-save-project",
-    "allow-save-project-as"
+    "allow-save-project-as",
+    "allow-list-skills",
+    "allow-skills-dir"
   ]
 }

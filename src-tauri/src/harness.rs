@@ -8,6 +8,7 @@ use crate::error::CommandError;
 use crate::film::{self, CueDraft};
 use crate::patch::{self, Patch};
 use crate::prompt::{self, SYSTEM_PROMPT};
+use crate::skills::{self, SkillText};
 
 pub const MAX_STEPS: u32 = 4;
 
@@ -16,6 +17,7 @@ pub enum GenerateInput {
     Create {
         prompt: String,
         duration_ms: i64,
+        skills: Vec<String>,
     },
     Revise {
         prompt: String,
@@ -23,6 +25,7 @@ pub enum GenerateInput {
         duration_ms: i64,
         code: String,
         cues: Vec<CueDraft>,
+        skills: Vec<String>,
     },
     ReviseClip {
         prompt: String,
@@ -31,6 +34,7 @@ pub enum GenerateInput {
         duration_ms: i64,
         code: String,
         cues: Vec<CueDraft>,
+        skills: Vec<String>,
     },
 }
 
@@ -40,6 +44,12 @@ impl GenerateInput {
             Self::Create { .. } => "create",
             Self::Revise { .. } => "revise",
             Self::ReviseClip { .. } => "revise-clip",
+        }
+    }
+
+    pub fn skills(&self) -> &[String] {
+        match self {
+            Self::Create { skills, .. } | Self::Revise { skills, .. } | Self::ReviseClip { skills, .. } => skills,
         }
     }
 }
@@ -60,6 +70,8 @@ pub struct GenerateBody {
     pub code: String,
     #[serde(default)]
     pub cues: Vec<CueDraft>,
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -119,10 +131,13 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
         return Err(CommandError::new("代码太长", "bad_request"));
     }
     let cues = sanitize_cues(body.cues);
+    let skills = skills::parse_skill_selection(body.skills)
+        .map_err(|message| CommandError::new(message, "bad_request"))?;
     if body.mode == "create" {
         return Ok(GenerateInput::Create {
             prompt: prompt.to_string(),
             duration_ms: body.duration_ms,
+            skills,
         });
     }
     if body.mode == "revise-clip" {
@@ -139,6 +154,7 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
             duration_ms: body.duration_ms,
             code: body.code,
             cues,
+            skills,
         });
     }
     if body.mode != "revise" {
@@ -153,6 +169,7 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
         duration_ms: body.duration_ms,
         code: body.code,
         cues,
+        skills,
     })
 }
 
@@ -271,16 +288,19 @@ pub fn summarize_failure(problem: &str, steps: u32) -> String {
 
 pub async fn run_harness<F, Fut>(
     input: &GenerateInput,
+    skills: &[SkillText],
     mut complete: F,
 ) -> Result<HarnessOutcome, CommandError>
 where
     F: FnMut(&[ChatMessage]) -> Fut,
     Fut: Future<Output = Result<String, CommandError>>,
 {
+    let system = skills::compose_system_prompt(SYSTEM_PROMPT, skills)
+        .map_err(|message| CommandError::new(message, "bad_request"))?;
     let mut messages = vec![
         ChatMessage {
             role: "system".to_string(),
-            content: SYSTEM_PROMPT.to_string(),
+            content: system,
         },
         ChatMessage {
             role: "user".to_string(),
@@ -392,7 +412,7 @@ mod tests {
         input: &GenerateInput,
         script: &mut Script,
     ) -> Result<super::HarnessOutcome, CommandError> {
-        ready(run_harness(input, |messages| {
+        ready(run_harness(input, &[], |messages| {
             std::future::ready(script.reply(messages))
         }))
     }
@@ -401,6 +421,7 @@ mod tests {
         GenerateInput::Create {
             prompt: "方块向右移动".to_string(),
             duration_ms: 12_000,
+            skills: Vec::new(),
         }
     }
 
@@ -414,6 +435,7 @@ mod tests {
                 time_ms: 0,
                 title: "开场".to_string(),
             }],
+            skills: Vec::new(),
         }
     }
 
@@ -661,7 +683,7 @@ mod tests {
     fn a_transport_error_stops_the_loop() {
         let mut calls = 0;
         let input = revise_input(FILM);
-        let error = ready(run_harness(&input, |_messages| {
+        let error = ready(run_harness(&input, &[], |_messages| {
             calls += 1;
             std::future::ready(if calls == 1 {
                 Ok(patch("missing", "x"))
@@ -699,6 +721,7 @@ mod tests {
             end_ms: 0,
             code: String::new(),
             cues: Vec::new(),
+            skills: Vec::new(),
         })
         .expect_err("prompt");
         assert_eq!(error.to_string(), "需要 Prompt");
@@ -715,6 +738,7 @@ mod tests {
                 time_ms: 0,
                 title: "开场".to_string(),
             }],
+            skills: Vec::new(),
         }
     }
 
@@ -728,6 +752,7 @@ mod tests {
             end_ms,
             code: FILM.to_string(),
             cues: Vec::new(),
+            skills: Vec::new(),
         }
     }
 
@@ -812,5 +837,65 @@ mod tests {
             GenerateInput::ReviseClip { code, .. } => assert_eq!(code, FILM),
             _ => panic!("revise-clip"),
         }
+    }
+
+    #[test]
+    fn requests_without_skills_stay_compatible_and_only_selected_text_is_injected() {
+        let body: GenerateBody = serde_json::from_str(
+            r#"{"mode":"create","prompt":"淡入","durationMs":12000}"#,
+        )
+        .expect("json");
+        assert!(body.skills.is_empty());
+        let input = parse_body(body).expect("parse");
+        assert!(input.skills().is_empty());
+        let bad = parse_body(GenerateBody {
+            mode: "revise".to_string(),
+            prompt: "加快".to_string(),
+            duration_ms: 12_000,
+            time_ms: 400,
+            start_ms: 0,
+            end_ms: 0,
+            code: FILM.to_string(),
+            cues: Vec::new(),
+            skills: vec!["../secret".to_string()],
+        })
+        .expect_err("slug");
+        assert_eq!(bad.to_string(), "风格 Skill 名称不合法");
+        let mut script = Script::new(vec![fenced(FILM, "[]")]);
+        let selected = vec![crate::skills::SkillText {
+            name: "geometric-intuition".to_string(),
+            body: "数值刻度要能读".to_string(),
+        }];
+        let result = ready(run_harness(&create_input(), &selected, |messages| {
+            std::future::ready(script.reply(messages))
+        }))
+        .expect("run");
+        assert!(result.ok);
+        let system = &script.seen[0][0].content;
+        assert!(system.contains("数值刻度要能读"));
+        assert!(!system.contains("一块黑板只讲一条主线"));
+        assert!(!system.contains("留白大于装饰"));
+        assert!(!script.seen[0][1].content.contains("数值刻度要能读"));
+    }
+
+    #[test]
+    fn revise_clip_injects_only_the_selected_skill() {
+        let mut script = Script::new(vec![patch(LINE, FASTER)]);
+        let selected = vec![crate::skills::SkillText {
+            name: "geometric-intuition".to_string(),
+            body: "数值刻度要能读".to_string(),
+        }];
+        let result = ready(run_harness(&clip_input(FILM), &selected, |messages| {
+            std::future::ready(script.reply(messages))
+        }))
+        .expect("run");
+        assert!(result.ok && result.mode == "revise-clip");
+        let system = &script.seen[0][0].content;
+        assert!(system.contains("数值刻度要能读"));
+        assert!(!system.contains("一块黑板只讲一条主线"));
+        assert!(!system.contains("留白大于装饰"));
+        let user = &script.seen[0][1].content;
+        assert!(user.contains("整段逻辑重写"));
+        assert!(!user.contains("数值刻度要能读"));
     }
 }

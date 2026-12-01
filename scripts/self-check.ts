@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { finalizeModelCode, prepareSegmentCode } from "../src/code";
 import { findBannedLibrary } from "../src/guard";
@@ -22,7 +23,17 @@ import {
   setClipPrompt,
   setCode,
   setDuration,
+  setSkills,
 } from "../src/model";
+import {
+  MAX_SKILL_FILE_BYTES,
+  MAX_SKILL_INJECT_CHARS,
+  SKILL_NAME_INVALID,
+  composeSystemPrompt,
+  isSkillSlug,
+  parseSkillMarkdown,
+} from "../src/skills";
+import { listSkills, loadSkillTexts } from "../server/skills";
 import { DEEPSEEK_MODEL, DEEPSEEK_URL, extractMessageContent, parseGenerateRequest, resolveApiKey } from "../server/deepseek";
 import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
@@ -185,9 +196,24 @@ const clipRequest = parseGenerateRequest({
   cues: [],
 });
 assert(
-  clipRequest.mode === "revise-clip" && clipRequest.startMs === 2_000 && clipRequest.endMs === 6_000 && clipRequest.prompt === "重写",
+  clipRequest.mode === "revise-clip" &&
+    clipRequest.startMs === 2_000 &&
+    clipRequest.endMs === 6_000 &&
+    clipRequest.prompt === "重写" &&
+    clipRequest.skills?.length === 0,
   "clip request",
 );
+const skilledClip = parseGenerateRequest({
+  mode: "revise-clip",
+  prompt: "重写",
+  startMs: 2_000,
+  endMs: 6_000,
+  durationMs: 12_000,
+  code: "return root;",
+  cues: [],
+  skills: ["geometric-intuition"],
+});
+assert(skilledClip.mode === "revise-clip" && skilledClip.skills?.[0] === "geometric-intuition", "clip request skills");
 let badRange = false;
 try {
   parseGenerateRequest({
@@ -316,7 +342,7 @@ const legacy = parseProject({
   cues: [],
   breakpoints: [],
 });
-assert(legacy?.clips.length === 0 && legacy.code === code, "missing clips");
+assert(legacy?.clips.length === 0 && legacy.skills.length === 0 && legacy.code === code, "missing clips and skills");
 assert(
   parseProject({
     version: 2,
@@ -385,5 +411,186 @@ try {
   if (isolatedFallback === undefined) delete process.env.AWB_VISION_API_KEY;
   else process.env.AWB_VISION_API_KEY = isolatedFallback;
 }
+
+assert(isSkillSlug("blackboard-derivation") && isSkillSlug("a"), "slug ok");
+for (const slug of ["../secret", "..", "a/b", "a\\b", "a--b", "-bad", "bad-", "Bad", ""]) {
+  assert(!isSkillSlug(slug), `slug reject ${slug}`);
+}
+const skillFile = (slug: string, body: string, description = `${slug} 的说明`) =>
+  `---\nname: ${slug}\ndescription: ${description}\n---\n${body}\n`;
+function skillError(text: string, slug: string): string {
+  const parsed = parseSkillMarkdown(text, slug);
+  return parsed.ok ? "" : parsed.message;
+}
+
+const parsedSkill = parseSkillMarkdown(skillFile("clean-diagram", "留白大于装饰。"), "clean-diagram");
+assert(parsedSkill.ok && parsedSkill.body.includes("留白大于装饰"), "frontmatter");
+assert(skillError("没有头", "clean-diagram") === "frontmatter 不完整", "missing frontmatter");
+assert(skillError("---\nname: clean-diagram\n", "clean-diagram") === "frontmatter 不完整", "unclosed frontmatter");
+assert(skillError("---\nname: clean-diagram\n---\n正文\n", "clean-diagram") === "缺少 description", "missing description");
+assert(skillError("---\ndescription: 说明\n---\n正文\n", "clean-diagram") === "缺少 name", "missing name");
+assert(
+  skillError("---\nname: other\ndescription: 说明\n---\n正文\n", "clean-diagram") === "name 与目录不一致",
+  "name mismatch",
+);
+assert(
+  skillError("---\nname: clean-diagram\n  bad: 1\ndescription: 说明\n---\n正文\n", "clean-diagram") === "frontmatter 无法解析",
+  "indented frontmatter",
+);
+assert(skillError("---\nname: clean-diagram\ndescription: 说明\n---\n\n", "clean-diagram") === "SKILL.md 缺少正文", "empty body");
+const quotedSkill = parseSkillMarkdown('---\nname: "clean-diagram"\ndescription: \'结构图\'\n---\n正文\n', "clean-diagram");
+assert(quotedSkill.ok && quotedSkill.description === "结构图", "quoted frontmatter");
+
+const scratch = mkdtempSync(path.join(tmpdir(), "awb-skills-"));
+const builtinDir = path.join(scratch, "builtin");
+const userDir = path.join(scratch, "user");
+const outside = path.join(scratch, "outside");
+const putSkill = (root: string, slug: string, body: string) => {
+  const dir = path.join(root, slug);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "SKILL.md"), skillFile(slug, body));
+};
+mkdirSync(builtinDir);
+mkdirSync(userDir);
+mkdirSync(path.join(outside, "hidden"), { recursive: true });
+writeFileSync(path.join(outside, "hidden", "SKILL.md"), skillFile("hidden", "SECRET_OUTSIDE_BODY"));
+symlinkSync(path.join(outside, "hidden"), path.join(builtinDir, "hidden"));
+mkdirSync(path.join(builtinDir, "alias"));
+symlinkSync(path.join(outside, "hidden", "SKILL.md"), path.join(builtinDir, "alias", "SKILL.md"));
+putSkill(builtinDir, "clean-diagram", "BUILTIN_BODY_SENTINEL");
+putSkill(builtinDir, "geometric-intuition", "GEOMETRY_BODY_SENTINEL");
+putSkill(userDir, "clean-diagram", "USER_BODY_SENTINEL");
+putSkill(builtinDir, "big-body", "x".repeat(MAX_SKILL_INJECT_CHARS + 1));
+putSkill(builtinDir, "huge-file", `${"x".repeat(MAX_SKILL_FILE_BYTES)}尾`);
+
+const traversal = await loadSkillTexts(builtinDir, null, ["../hidden"]);
+assert(!traversal.ok && traversal.message === SKILL_NAME_INVALID, "traversal slug");
+assert(!JSON.stringify(traversal).includes("SECRET_OUTSIDE_BODY"), "traversal leak");
+const escapedDir = await loadSkillTexts(builtinDir, null, ["hidden"]);
+assert(!escapedDir.ok && escapedDir.message.includes("拒绝路径穿越"), `dir symlink ${JSON.stringify(escapedDir)}`);
+assert(!JSON.stringify(escapedDir).includes("SECRET_OUTSIDE_BODY"), "dir symlink leak");
+const escapedFile = await loadSkillTexts(builtinDir, null, ["alias"]);
+assert(!escapedFile.ok && escapedFile.message.includes("拒绝路径穿越"), `file symlink ${JSON.stringify(escapedFile)}`);
+const missingSkill = await loadSkillTexts(builtinDir, null, ["not-a-skill"]);
+assert(!missingSkill.ok && missingSkill.message === "找不到风格 Skill：not-a-skill", "missing skill");
+const tooBig = await loadSkillTexts(builtinDir, null, ["huge-file"]);
+assert(!tooBig.ok && tooBig.message.includes("SKILL.md 太大"), "file cap");
+const bodyCap = await loadSkillTexts(builtinDir, null, ["big-body"]);
+assert(!bodyCap.ok && bodyCap.message.includes("SKILL.md 太大"), "body cap");
+
+const catalog = await listSkills(builtinDir, userDir);
+const catalogJson = JSON.stringify(catalog);
+assert(!catalogJson.includes("USER_BODY_SENTINEL") && !catalogJson.includes("GEOMETRY_BODY_SENTINEL"), "list metadata");
+const clean = catalog.skills.find((skill) => skill.slug === "clean-diagram");
+const geometry = catalog.skills.find((skill) => skill.slug === "geometric-intuition");
+assert(clean?.source === "user" && geometry?.source === "builtin", "user override");
+assert(catalog.skills.every((skill) => !("body" in skill)), "no body field");
+const selected = await loadSkillTexts(builtinDir, userDir, ["clean-diagram"]);
+assert(selected.ok, "load selected");
+if (!selected.ok) throw new Error("unreachable");
+const injected = composeSystemPrompt(SYSTEM_PROMPT, selected.skills);
+assert(injected.ok, "compose");
+if (!injected.ok) throw new Error("unreachable");
+assert(injected.prompt.includes("USER_BODY_SENTINEL"), "selected body");
+assert(!injected.prompt.includes("BUILTIN_BODY_SENTINEL"), "overridden body");
+assert(!injected.prompt.includes("GEOMETRY_BODY_SENTINEL"), "unselected body");
+assert(injected.prompt.startsWith(SYSTEM_PROMPT), "base prompt stays");
+const emptyPrompt = composeSystemPrompt(SYSTEM_PROMPT, []);
+assert(emptyPrompt.ok && emptyPrompt.prompt === SYSTEM_PROMPT, "empty skills");
+const overBudget = composeSystemPrompt("", [
+  { name: "one", body: "a".repeat(MAX_SKILL_INJECT_CHARS) },
+  { name: "two", body: "b" },
+]);
+assert(!overBudget.ok && overBudget.message === "风格 Skill 太大", "inject cap");
+rmSync(scratch, { recursive: true, force: true });
+
+const repoSkills = await listSkills(path.join(process.cwd(), "skills"));
+assert(
+  repoSkills.skills.map((skill) => skill.slug).join(",") === "blackboard-derivation,clean-diagram,geometric-intuition",
+  `repo skills ${repoSkills.errors.map((issue) => issue.message).join(";")}`,
+);
+assert(repoSkills.errors.length === 0, "repo skill errors");
+const repoSelected = await loadSkillTexts(path.join(process.cwd(), "skills"), null, ["geometric-intuition"]);
+assert(repoSelected.ok, "repo load");
+if (!repoSelected.ok) throw new Error("unreachable");
+const repoPrompt = composeSystemPrompt(SYSTEM_PROMPT, repoSelected.skills);
+assert(repoPrompt.ok && repoPrompt.prompt.includes("数值刻度要能读"), "selected geometry");
+if (!repoPrompt.ok) throw new Error("unreachable");
+assert(!repoPrompt.prompt.includes("一块黑板只讲一条主线"), "unselected blackboard");
+assert(!repoPrompt.prompt.includes("留白大于装饰"), "unselected diagram");
+for (const skill of repoSkills.skills) {
+  const text = readFileSync(path.join(process.cwd(), "skills", skill.slug, "SKILL.md"), "utf8");
+  assert(!/gsap|greensock/i.test(text), "skill mentions a banned library");
+}
+
+const legacyProject = parseProject({
+  version: 2,
+  durationMs: 12_000,
+  prompt: "旧项目",
+  code: "",
+  cues: [],
+  breakpoints: [],
+});
+assert(
+  legacyProject?.skills.length === 0 && legacyProject.clips.length === 0 && legacyProject.prompt === "旧项目",
+  "legacy project",
+);
+assert(parseProject({ ...legacyProject, skills: ["../secret"] }) === null, "bad stored skill");
+assert(parseProject({ ...legacyProject, skills: ["clean-diagram", "clean-diagram"] }) === null, "duplicate stored skill");
+const withSkill = setSkills(legacyProject ?? createDefaultProject(), ["geometric-intuition", "not a slug", "geometric-intuition"]);
+assert(withSkill.skills.length === 1 && withSkill.skills[0] === "geometric-intuition", "set skills");
+const stored = parseProject(JSON.parse(JSON.stringify(withSkill)));
+assert(stored?.skills[0] === "geometric-intuition", "skills roundtrip");
+
+let badSlug = false;
+try {
+  parseGenerateRequest({ mode: "create", prompt: "淡入", durationMs: 12_000, skills: ["../secret"] });
+} catch (error) {
+  badSlug = error instanceof Error && error.message === SKILL_NAME_INVALID;
+}
+assert(badSlug, "request slug");
+const skilledRequest = parseGenerateRequest({
+  mode: "revise",
+  prompt: "加快",
+  timeMs: 400,
+  durationMs: 12_000,
+  code: "return root;",
+  cues: [],
+  skills: ["geometric-intuition"],
+});
+assert(skilledRequest.skills?.length === 1 && skilledRequest.skills[0] === "geometric-intuition", "request skills");
+const plainRequest = parseGenerateRequest({ mode: "create", prompt: "淡入", durationMs: 12_000 });
+assert(plainRequest.skills?.length === 0, "request without skills");
+
+const skillsResponse = mockResponse();
+const handledSkills = await handleApi(
+  { method: "GET", url: "/api/skills" } as IncomingMessage,
+  skillsResponse as unknown as ServerResponse,
+  store,
+  path.join(process.cwd(), "skills"),
+);
+assert(handledSkills && skillsResponse.statusCode === 200, "skills status");
+const skillsBody = JSON.parse(skillsResponse.body) as { skills: { slug: string; description: string }[] };
+assert(skillsBody.skills.length === 3 && !skillsResponse.body.includes("数值刻度要能读"), "skills endpoint");
+
+const rustSkills = readFileSync(path.join(process.cwd(), "src-tauri/src/skills.rs"), "utf8");
+assert(rustSkills.includes("const MAX_SKILLS: usize = 8"), "rust skill cap");
+assert(rustSkills.includes("const MAX_SKILL_FILE_BYTES: usize = 32_768"), "rust file cap");
+assert(rustSkills.includes("const MAX_SKILL_INJECT_CHARS: usize = 24_000"), "rust inject cap");
+assert(rustSkills.includes(SKILL_NAME_INVALID), "rust slug message");
+const capability = JSON.parse(readFileSync(path.join(process.cwd(), "src-tauri/capabilities/default.json"), "utf8")) as {
+  permissions: string[];
+};
+assert(
+  capability.permissions.includes("allow-list-providers") &&
+    capability.permissions.includes("allow-save-provider") &&
+    capability.permissions.includes("allow-list-skills") &&
+    capability.permissions.includes("allow-skills-dir"),
+  "provider and skill permissions",
+);
+assert(
+  capability.permissions.every((name) => !name.includes("fs") && !name.includes("shell")),
+  "no broad permissions",
+);
 
 console.log("self-check ok");
