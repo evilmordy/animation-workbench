@@ -94,12 +94,22 @@ button { cursor: pointer; }
 
 .api-chip:hover { border-color: #5c5648; }
 
+.api-chip.is-ready {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--muted);
+}
+
+.api-chip.is-ready:hover { border-color: var(--line-strong); }
+
 .led {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: #c6a36a;
 }
+
+.api-chip.is-ready .led { background: var(--ok); }
 
 .api-pop {
   position: absolute;
@@ -115,6 +125,46 @@ button { cursor: pointer; }
   line-height: 1.35;
   white-space: nowrap;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.api-pop.has-form {
+  white-space: normal;
+  padding: 8px;
+}
+
+.api-pop-text { margin: 0; }
+
+.api-pop.has-form .api-pop-text { margin-bottom: 8px; }
+
+.api-key-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.api-key-form input {
+  width: 148px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--field);
+}
+
+.api-key-form input:focus {
+  outline: none;
+  border-color: #6e8298;
+}
+
+.api-key-form .btn {
+  flex: 0 0 auto;
+  padding: 0 8px;
+}
+
+.file-slot {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .workspace {

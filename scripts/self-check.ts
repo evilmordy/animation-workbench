@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import path from "node:path";
 import { finalizeModelCode, prepareSegmentCode } from "../src/code";
 import { findBannedLibrary } from "../src/guard";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
@@ -59,6 +61,9 @@ try {
 
 assert(DEEPSEEK_MODEL === "deepseek-flash", "model");
 assert(DEEPSEEK_URL === "https://api.deepseek.com/chat/completions", "url");
+const rustDeepseek = readFileSync(path.join(process.cwd(), "src-tauri/src/deepseek.rs"), "utf8");
+assert(rustDeepseek.includes('pub const MODEL: &str = "deepseek-flash";'), "rust model");
+assert(rustDeepseek.includes('pub const URL: &str = "https://api.deepseek.com/chat/completions";'), "rust url");
 assert(SYSTEM_PROMPT.includes("anime.js"), "prompt library");
 assert(/GSAP|gsap/.test(SYSTEM_PROMPT), "prompt ban");
 

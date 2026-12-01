@@ -7,8 +7,10 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, root, "");
+  const tauriDev = Boolean(process.env.TAURI_ENV_PLATFORM);
   return {
     plugins: [deepseekPlugin(env)],
+    clearScreen: false,
     build: {
       rollupOptions: {
         input: {
@@ -19,6 +21,11 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 5173,
+      strictPort: tauriDev,
+      host: tauriDev ? "127.0.0.1" : undefined,
+      watch: {
+        ignored: ["**/src-tauri/**"],
+      },
     },
   };
 });

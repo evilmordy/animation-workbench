@@ -1,5 +1,6 @@
 import { STORAGE_KEY } from "./constants";
 import { createDefaultProject, parseProject } from "./model";
+import { invokeCommand, readFailure } from "./tauri";
 import type { Project } from "./types";
 
 export function loadProject(): Project {
@@ -18,4 +19,83 @@ export function saveProject(project: Project): void {
 
 export function clearStoredProject(): void {
   localStorage.removeItem(STORAGE_KEY);
+}
+
+function commandError(error: unknown, fallback: string): Error {
+  const failure = readFailure(error);
+  return new Error(failure?.message || fallback);
+}
+
+export async function loadDesktopProject(): Promise<{ project: Project; corrupt: boolean }> {
+  let raw: string | null;
+  try {
+    raw = await invokeCommand<string | null>("load_autosave");
+  } catch (error) {
+    throw commandError(error, "无法读取");
+  }
+  if (!raw) return { project: createDefaultProject(), corrupt: false };
+  try {
+    const project = parseProject(JSON.parse(raw));
+    if (!project) return { project: createDefaultProject(), corrupt: true };
+    return { project, corrupt: false };
+  } catch {
+    return { project: createDefaultProject(), corrupt: true };
+  }
+}
+
+let desktopWrites: Promise<void> = Promise.resolve();
+
+export function saveDesktopProject(project: Project): Promise<void> {
+  const content = JSON.stringify(project);
+  const task = desktopWrites.then(() => invokeCommand<void>("autosave_project", { content }));
+  desktopWrites = task.then(
+    () => undefined,
+    () => undefined,
+  );
+  return task;
+}
+
+export function clearDesktopProject(): Promise<void> {
+  const task = desktopWrites.then(() => invokeCommand<void>("clear_autosave"));
+  desktopWrites = task.then(
+    () => undefined,
+    () => undefined,
+  );
+  return task;
+}
+
+export async function openDesktopFile(): Promise<Project | null> {
+  let content: string | null;
+  try {
+    content = await invokeCommand<string | null>("open_project");
+  } catch (error) {
+    throw commandError(error, "无法打开");
+  }
+  if (content === null) return null;
+  let project: Project | null = null;
+  try {
+    project = parseProject(JSON.parse(content));
+  } catch {
+    project = null;
+  }
+  if (!project) {
+    await invokeCommand("discard_opened").catch(() => undefined);
+    throw new Error("无法打开");
+  }
+  try {
+    await invokeCommand("accept_opened");
+  } catch (error) {
+    throw commandError(error, "无法打开");
+  }
+  return project;
+}
+
+export async function saveDesktopFile(project: Project, saveAs: boolean): Promise<boolean> {
+  try {
+    return await invokeCommand<boolean>(saveAs ? "save_project_as" : "save_project", {
+      content: JSON.stringify(project),
+    });
+  } catch (error) {
+    throw commandError(error, "无法保存");
+  }
 }
