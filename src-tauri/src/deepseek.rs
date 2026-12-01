@@ -6,27 +6,41 @@ use crate::error::CommandError;
 pub const MODEL: &str = "deepseek-flash";
 pub const URL: &str = "https://api.deepseek.com/chat/completions";
 
-const MAX_SYSTEM_BYTES: usize = 16_384;
-const MAX_USER_BYTES: usize = 200_000;
+const MAX_MESSAGE_CHARS: usize = 400_000;
 const MAX_TOKENS: u32 = 8192;
 
-pub fn validate_prompt(system: &str, user: &str) -> Result<(), CommandError> {
-    if system.trim().is_empty() || user.trim().is_empty() {
+#[derive(Clone, Debug)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+pub fn validate_messages(messages: &[ChatMessage]) -> Result<(), CommandError> {
+    if messages.is_empty()
+        || messages
+            .iter()
+            .any(|message| message.content.trim().is_empty())
+        || messages
+            .iter()
+            .any(|message| !matches!(message.role.as_str(), "system" | "user" | "assistant"))
+    {
         return Err(CommandError::new("请求格式不对", "bad_request"));
     }
-    if system.len() > MAX_SYSTEM_BYTES || user.len() > MAX_USER_BYTES {
+    let total: usize = messages.iter().map(|message| message.content.len()).sum();
+    if total > MAX_MESSAGE_CHARS {
         return Err(CommandError::new("请求太大了", "bad_request"));
     }
     Ok(())
 }
 
-pub fn chat_body(system: &str, user: &str) -> serde_json::Value {
+pub fn chat_body(messages: &[ChatMessage]) -> serde_json::Value {
+    let messages: Vec<serde_json::Value> = messages
+        .iter()
+        .map(|message| serde_json::json!({ "role": message.role, "content": message.content }))
+        .collect();
     serde_json::json!({
         "model": MODEL,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user }
-        ],
+        "messages": messages,
         "thinking": { "type": "disabled" },
         "stream": false,
         "max_tokens": MAX_TOKENS
@@ -134,12 +148,12 @@ fn client() -> &'static reqwest::Client {
     })
 }
 
-pub async fn complete(key: &str, system: &str, user: &str) -> Result<String, CommandError> {
-    validate_prompt(system, user)?;
+pub async fn complete(key: &str, messages: &[ChatMessage]) -> Result<String, CommandError> {
+    validate_messages(messages)?;
     let response = match client()
         .post(URL)
         .bearer_auth(key)
-        .json(&chat_body(system, user))
+        .json(&chat_body(messages))
         .send()
         .await
     {
@@ -171,7 +185,16 @@ mod tests {
     fn endpoint_and_body_stay_fixed() {
         assert_eq!(MODEL, "deepseek-flash");
         assert_eq!(URL, "https://api.deepseek.com/chat/completions");
-        let body = chat_body("system", "user");
+        let body = chat_body(&[
+            super::ChatMessage {
+                role: "system".to_string(),
+                content: "system".to_string(),
+            },
+            super::ChatMessage {
+                role: "user".to_string(),
+                content: "user".to_string(),
+            },
+        ]);
         assert_eq!(body["model"], "deepseek-flash");
         assert_eq!(body["stream"], false);
         assert_eq!(body["thinking"]["type"], "disabled");

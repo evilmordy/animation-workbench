@@ -1,0 +1,266 @@
+import { finalizeModelCode } from "../src/code";
+import { AppError } from "../src/errors";
+import { findLegacyAnime } from "../src/guard";
+import {
+  MAX_HARNESS_STEPS,
+  runHarness,
+  type ModelComplete,
+  type ModelTurn,
+} from "../src/harness";
+import { finishedStatus } from "../src/messages";
+import { applyPatches, parsePatches } from "../src/patch";
+import { checkStructure } from "../src/syntax";
+import type { GenerateRequest } from "../src/types";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+const FILM = [
+  'const box = document.createElement("div");',
+  'box.style.cssText = "position:absolute;left:80px;top:180px;width:120px;height:120px;background:#d7dbe2;";',
+  "root.appendChild(box);",
+  'const label = document.createElement("div");',
+  'label.textContent = "开场";',
+  'label.style.cssText = "position:absolute;left:80px;top:80px;color:#f3f4f6;font-size:28px;";',
+  "root.appendChild(label);",
+  "const tl = createTimeline({ autoplay: false });",
+  'tl.add(box, { x: 460, duration: 900, ease: "outCubic" }, 400);',
+  "tl.add(label, { opacity: [0, 1], duration: 400 }, 200);",
+  "return tl;",
+].join("\n");
+
+const LINE = 'tl.add(box, { x: 460, duration: 900, ease: "outCubic" }, 400);';
+const FASTER = 'tl.add(box, { x: 460, duration: 500, ease: "outCubic" }, 400);';
+const CSS = 'box.style.cssText = "position:absolute;left:80px;top:180px;width:120px;height:120px;background:#d7dbe2;";';
+
+function createInput(): GenerateRequest {
+  return { mode: "create", prompt: "方块向右移动", durationMs: 12_000 };
+}
+
+function reviseInput(code = FILM): GenerateRequest {
+  return {
+    mode: "revise",
+    prompt: "再快一点",
+    timeMs: 400,
+    durationMs: 12_000,
+    code,
+    cues: [{ timeMs: 0, title: "开场" }],
+  };
+}
+
+function fenced(code: string, cues = '[{"timeMs":0,"title":"开场"}]'): string {
+  return `\`\`\`js\n${code}\n\`\`\`\n\`\`\`json\n${cues}\n\`\`\``;
+}
+
+function patch(search: string, replace: string, cues?: string): string {
+  const block = `<<<<<<< SEARCH\n${search}\n=======\n${replace}\n>>>>>>> REPLACE`;
+  if (!cues) return block;
+  return `${block}\n\`\`\`json\n${cues}\n\`\`\``;
+}
+
+function scripted(responses: string[]) {
+  const seen: ModelTurn[][] = [];
+  let cursor = 0;
+  const complete: ModelComplete = async (messages) => {
+    seen.push(messages.map((message) => ({ role: message.role, content: message.content })));
+    const next = responses[cursor];
+    cursor += 1;
+    if (next === undefined) throw new Error(`意外的第 ${cursor} 次模型调用`);
+    return next;
+  };
+  return { complete, seen, calls: () => cursor };
+}
+
+async function check(name: string, run: () => Promise<void> | void) {
+  await run();
+  console.log(`ok ${name}`);
+}
+
+await check("structure accepts the film", () => {
+  assert(checkStructure(FILM) === null, "film structure");
+  assert(finalizeModelCode(FILM) === FILM, "film finalize");
+  assert(findLegacyAnime("// anime.timeline() 不要这样写\n" + FILM) === false, "commented anime");
+  assert(finalizeModelCode("// anime() 只是注释\n" + FILM).includes("return tl;"), "commented anime finalizes");
+});
+
+await check("structure rejects truncated and empty shells", () => {
+  assert(checkStructure(`${FILM}\nconst label = "`) === "代码不完整：字符串或模板没有结束。", "string");
+  assert(checkStructure("const label = `第${1}步`;\nreturn root;") === null, "template");
+  assert(checkStructure("function setup() {}\nreturn root;") === "有空函数体。请写完整语句，不要留空壳。", "empty fn");
+  assert(checkStructure("const run = () => {};\nreturn root;") === "有空函数体。请写完整语句，不要留空壳。", "empty arrow");
+  assert(checkStructure("/* { ` \" */\nreturn root;") === null, "comment noise");
+  const open = checkStructure(FILM.replace("}, 400);", "}, 400;"));
+  assert(open === "代码不完整：括号没有成对。", `open paren: ${open}`);
+});
+
+await check("patches apply in order and reject bad search", () => {
+  const sequential = applyPatches("one two", [
+    { search: "one", replace: "ONE" },
+    { search: "ONE", replace: "TWO" },
+  ]);
+  assert(sequential.ok && sequential.code === "TWO two", "sequential");
+  const missed = applyPatches(FILM, [{ search: "tl.add(box, { x: 1 }, 0);", replace: FASTER }]);
+  assert(!missed.ok && missed.problem.includes("第 1 块 SEARCH 没有命中原代码"), "miss");
+  const duplicated = FILM.replace("root.appendChild(box);", "root.appendChild(box);\nroot.appendChild(box);");
+  const many = applyPatches(duplicated, [{ search: "root.appendChild(box);", replace: "root.appendChild(label);" }]);
+  assert(!many.ok && many.problem.includes("命中了 2 处"), "multi");
+  const parsed = parsePatches(patch(LINE, FASTER));
+  assert(parsed.ok && parsed.patches.length === 1 && parsed.patches[0]?.replace === FASTER, "parse one");
+});
+
+await check("create passes on the first step", async () => {
+  const model = scripted([fenced(FILM)]);
+  const result = await runHarness(createInput(), model.complete);
+  assert(result.ok, "create ok");
+  if (!result.ok) return;
+  assert(result.steps === 1 && result.mode === "create", "create meta");
+  assert(result.code === FILM, "create code");
+  assert(result.cues?.length === 1 && result.cues[0]?.title === "开场", "create cues");
+  assert(model.calls() === 1, "create calls");
+  assert(model.seen[0]?.[0]?.content.includes("<<<<<<< SEARCH"), "system asks for patches");
+});
+
+await check("revise patch passes on the first step", async () => {
+  const before = reviseInput();
+  const model = scripted([
+    patch(LINE, FASTER, '[{"timeMs":0,"title":"开场"},{"timeMs":400,"title":"滑过"}]') +
+      "\n" +
+      patch('label.textContent = "开场";', 'label.textContent = "滑过";'),
+  ]);
+  const result = await runHarness(before, model.complete);
+  assert(result.ok, "revise ok");
+  if (!result.ok) return;
+  assert(result.steps === 1 && result.mode === "revise", "revise meta");
+  assert(result.code.includes("duration: 500"), "duration changed");
+  assert(result.code.includes('label.textContent = "滑过";'), "label changed");
+  assert(result.code.includes("createTimeline"), "rest remains");
+  assert(!result.code.includes("duration: 900"), "old duration gone");
+  assert(result.cues?.some((cue) => cue.title === "滑过"), "cues updated");
+  assert(before.mode === "revise" && before.code === FILM, "input code untouched");
+});
+
+await check("search miss is fed back and then repaired", async () => {
+  const model = scripted([patch("tl.add(box, { x: 1 }, 0);", FASTER), patch(LINE, FASTER)]);
+  const result = await runHarness(reviseInput(), model.complete);
+  assert(result.ok && result.steps === 2, "miss repaired");
+  if (!result.ok) return;
+  assert(result.code.includes("duration: 500"), "miss result");
+  const feedback = model.seen[1]?.find((message) => message.role === "user" && message.content.includes("校验没有通过"));
+  assert(feedback?.content.includes("没有命中原代码"), "miss observation");
+  assert(model.seen[1]?.some((message) => message.role === "assistant" && message.content.includes("x: 1")), "assistant kept");
+});
+
+await check("repeated search is fed back and then repaired", async () => {
+  const duplicated = FILM.replace("root.appendChild(box);", "root.appendChild(box);\nroot.appendChild(box);");
+  const model = scripted([
+    patch("root.appendChild(box);", "root.appendChild(label);"),
+    patch("root.appendChild(box);\nroot.appendChild(box);", "root.appendChild(box);"),
+  ]);
+  const result = await runHarness(reviseInput(duplicated), model.complete);
+  assert(result.ok && result.steps === 2, "multi repaired");
+  if (!result.ok) return;
+  assert(result.code.split("root.appendChild(box);").length === 2, "one append left");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("命中了 2 处"), "multi observation");
+});
+
+await check("truncated patch is fed back and then repaired", async () => {
+  const broken = patch(LINE, 'tl.add(box, { x: 460, duration: 500, ease: "outCubic" }, 400;');
+  const model = scripted([broken, patch(LINE, FASTER)]);
+  const result = await runHarness(reviseInput(), model.complete);
+  assert(result.ok && result.steps === 2, "syntax repaired");
+  if (!result.ok) return;
+  assert(result.code.includes("duration: 500"), "syntax result");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("括号没有成对"), "syntax observation");
+});
+
+await check("gsap is rejected, then a clean program is kept", async () => {
+  const banned = fenced(`const box = document.createElement("div");\nroot.appendChild(box);\ngsap.to(box, { x: 120, duration: 400 });\nreturn root;`);
+  const model = scripted([banned, fenced(FILM)]);
+  const result = await runHarness(createInput(), model.complete);
+  assert(result.ok && result.steps === 2, "gsap repaired");
+  if (!result.ok) return;
+  assert(!result.code.includes("gsap") && result.code.includes("createTimeline"), "gsap gone");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("禁止的库"), "gsap observation");
+});
+
+await check("legacy anime api is rejected and the original stays the base", async () => {
+  const legacy = patch("const tl = createTimeline({ autoplay: false });", "const tl = anime.timeline({ autoplay: false });");
+  const model = scripted([legacy, patch(LINE, 'tl.add(box, { x: 460, duration: 700, ease: "outCubic" }, 400);')]);
+  const result = await runHarness(reviseInput(), model.complete);
+  assert(result.ok && result.steps === 2, "anime repaired");
+  if (!result.ok) return;
+  assert(result.code.includes("duration: 700"), "second patch saw the original");
+  assert(result.code.includes("createTimeline") && !result.code.includes("anime"), "anime gone");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("旧版 anime"), "anime observation");
+});
+
+await check("an oversized patch must be narrowed", async () => {
+  const model = scripted([patch(FILM, FILM.replace("duration: 900", "duration: 500")), patch(LINE, FASTER)]);
+  const result = await runHarness(reviseInput(), model.complete);
+  assert(result.ok && result.steps === 2, "scope repaired");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("几乎是整片"), "scope observation");
+});
+
+await check("a deleting patch and a hollow rewrite are rejected", async () => {
+  const deleted = scripted([patch(CSS, ""), patch(LINE, FASTER)]);
+  const deletedResult = await runHarness(reviseInput(), deleted.complete);
+  assert(deletedResult.ok && deletedResult.steps === 2, "delete repaired");
+  assert((deleted.seen[1]?.map((message) => message.content).join("\n") ?? "").includes("删掉了"), "delete observation");
+
+  const hollow = scripted([fenced("return root;"), patch(LINE, FASTER)]);
+  const hollowResult = await runHarness(reviseInput(), hollow.complete);
+  assert(hollowResult.ok && hollowResult.steps === 2, "shell repaired");
+  assert((hollow.seen[1]?.map((message) => message.content).join("\n") ?? "").includes("截成空壳"), "shell observation");
+});
+
+await check("the loop stops at four steps and does not invent code", async () => {
+  const broken = patch(LINE, 'tl.add(box, { x: 460, duration: 500, ease: "outCubic" }, 400;');
+  const input = reviseInput();
+  const model = scripted([broken, broken, broken, broken]);
+  const result = await runHarness(input, model.complete);
+  assert(!result.ok, "stopped");
+  if (result.ok) return;
+  assert(result.steps === MAX_HARNESS_STEPS, "step cap");
+  assert(result.message === "已重试 3 次，语法仍有错，已保留原代码", result.message);
+  assert(!("code" in result), "no replacement code");
+  assert(input.mode === "revise" && input.code === FILM, "caller code preserved");
+  assert(model.calls() === 4, "four calls");
+});
+
+await check("a transport error stops the loop", async () => {
+  let calls = 0;
+  const complete: ModelComplete = async () => {
+    calls += 1;
+    if (calls === 1) return patch("missing", "x");
+    throw new AppError("请求超时", 504, "timeout");
+  };
+  let message = "";
+  try {
+    await runHarness(reviseInput(), complete);
+  } catch (error) {
+    message = error instanceof Error ? error.message : "";
+  }
+  assert(message === "请求超时" && calls === 2, "timeout stops");
+});
+
+await check("a same-sized full rewrite is still accepted", async () => {
+  const rewritten = FILM.replace("duration: 900", "duration: 500");
+  const model = scripted([fenced(rewritten, "[]")]);
+  const result = await runHarness(reviseInput(), model.complete);
+  assert(result.ok && result.steps === 1, "full rewrite");
+  if (!result.ok) return;
+  assert(result.code.includes("duration: 500") && result.code.includes("return tl;"), "rewritten film");
+});
+
+await check("status copy stays short", () => {
+  assert(finishedStatus("create", 1) === "已生成", "create once");
+  assert(finishedStatus("revise", 2) === "已修改 · 2 步", "revise twice");
+});
+
+console.log("harness-check ok");

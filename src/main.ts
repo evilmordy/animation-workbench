@@ -1,7 +1,7 @@
 import { ApiError, clearApiKey, fetchStatus, requestFilm, saveApiKey } from "./api";
 import { finalizeModelCode } from "./code";
 import { MAX_CUE_TITLE, MAX_PROMPT_CHARS, STAGE_WIDTH } from "./constants";
-import { MISSING_API_KEY_MESSAGE } from "./messages";
+import { finishedStatus, MISSING_API_KEY_MESSAGE } from "./messages";
 import {
   addBreakpoint,
   createDefaultProject,
@@ -691,7 +691,7 @@ async function onGenerate() {
     });
     if (token !== requestToken) return;
     applyFilmResult(result.code, result.cues);
-    setStatus("已生成", "ok");
+    setStatus(finishedStatus(result.mode, result.steps), "ok");
   } catch (error) {
     if (token !== requestToken) return;
     if (error instanceof ApiError && error.errorCode === "missing_api_key") {
@@ -744,7 +744,7 @@ async function onRevise() {
     });
     if (token !== requestToken) return;
     applyFilmResult(result.code, result.cues);
-    setStatus("已修改", "ok");
+    setStatus(finishedStatus(result.mode, result.steps), "ok");
   } catch (error) {
     if (token !== requestToken) return;
     if (error instanceof ApiError && error.errorCode === "missing_api_key") {

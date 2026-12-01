@@ -82,7 +82,23 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, key: 
 
   try {
     const film = await generateFilm(key, parseGenerateRequest(parsed));
-    sendJson(res, 200, { code: film.code, cues: film.cues });
+    if (!film.ok) {
+      sendJson(res, 422, {
+        ok: false,
+        message: film.message,
+        error: "harness",
+        steps: film.steps,
+        mode: film.mode,
+      });
+      return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      code: film.code,
+      cues: film.cues,
+      steps: film.steps,
+      mode: film.mode,
+    });
   } catch (error) {
     if (error instanceof AppError) {
       sendJson(res, error.status, { message: error.message, error: error.errorCode });

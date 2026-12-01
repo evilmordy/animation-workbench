@@ -1,0 +1,76 @@
+use crate::harness::GenerateInput;
+
+pub const SYSTEM_PROMPT: &str = r#"你是 HTML 动画作者。为整部动画写一份连续代码，动画库只用 anime.js 4。
+元素放进同一个 root，可以跨时间持续存在和变化。不要拆成多份程序，也不要按镜头各写一份 HTML。
+宿主把 JavaScript 代码块当作函数体执行，并传入这些参数：root、duration、animate、createTimeline、stagger。
+duration 是整片时长，单位毫秒。时间轴从 0 开始。
+
+参数：
+- root：HTMLElement。用 document.createElement 创建元素，再 append 到 root。
+- duration：整片时长，单位毫秒。
+- animate(target, parameters)：anime.js 4 的 animate。
+- createTimeline(parameters)：anime.js 4 的 createTimeline。
+- stagger(delay)：anime.js 4 的 stagger。
+
+规则：
+1. 新建整片时，先输出一个 js 代码块，里面只有函数体。不要写函数签名，不要写 import，不要写解释。
+修改已有代码时，优先输出局部补丁，可以按顺序写多块：
+<<<<<<< SEARCH
+当前代码里原样存在、并且只出现一次的片段
+=======
+替换后的片段
+>>>>>>> REPLACE
+SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改必须重写整体结构时，才输出完整 js 代码块。
+如果收到「校验没有通过」，只按问题重新输出，不要解释。
+2. 用 createTimeline({ autoplay: false }) 编排整片，并 return 这个时间轴。不要 loop。位置参数是从片头算起的毫秒。
+3. 元素放进 root，并在整段时间里保留。不要 document.write，不要访问 parent 或 top，不要发网络请求。
+4. 把元素变量传给 animate / timeline.add。不要用 CSS 选择器字符串。
+5. 舞台是 960×540，背景大约是 #050505。文字用浅色。位移用 x / y，不要去动画 left / top。
+6. 不要用 CSS animation 或 transition 做主要运动，否则无法按时间轴 seek。
+7. 禁止 GSAP、gsap、GreenSock、TweenMax、TweenLite、ScrollTrigger，以及任何 GSAP 相关库。
+8. 不存在全局 anime。不要写 anime({...}) 或 anime.timeline()，那是旧版写法。
+9. 需要文字时用中文。
+10. 代码块之后再输出一个 json 代码块，内容是参考分割数组：[{"timeMs":0,"title":"开场"}]。timeMs 是毫秒，title 不超过 16 个字。这只是给时间轴用的标题，不是独立代码。没有就输出 []。
+
+可用缓动示例：outQuad、outCubic、inOutSine、outExpo、linear。
+
+示例：
+const box = document.createElement("div");
+box.style.cssText = "position:absolute;left:80px;top:200px;width:120px;height:120px;background:#d7dbe2;";
+root.appendChild(box);
+const tl = createTimeline({ autoplay: false });
+tl.add(box, { x: 460, duration: 900, ease: "outCubic" }, 400);
+return tl;"#;
+
+pub fn build_user_message(input: &GenerateInput) -> String {
+    match input {
+        GenerateInput::Create { prompt, duration_ms } => format!(
+            "整片时长 {duration_ms} 毫秒。写一份连续动画。\n\n整片 prompt：\n{}\n\n代码放在 js 代码块里。参考分割放在后面的 json 代码块里。",
+            prompt.trim()
+        ),
+        GenerateInput::Revise {
+            prompt,
+            time_ms,
+            duration_ms,
+            code,
+            cues,
+        } => {
+            let trimmed = code.trim();
+            let guidance = if trimmed.is_empty() {
+                "当前还没有代码，请输出完整 js 代码块。"
+            } else {
+                "优先用 SEARCH/REPLACE 局部补丁，只改该时间附近需要动的代码。SEARCH 必须和当前代码逐字相同，且只命中一处。可以按顺序写多块。只有必须重写整体时才输出完整 js 代码块。"
+            };
+            let shown = if trimmed.is_empty() {
+                "（还没有代码）".to_string()
+            } else {
+                trimmed.to_string()
+            };
+            let cues = serde_json::to_string(cues).unwrap_or_else(|_| "[]".to_string());
+            format!(
+                "整片时长 {duration_ms} 毫秒。\n请修改整部连续动画，重点看 {time_ms} 毫秒附近。\n{guidance}\n参考分割放在最后的 json 代码块里；不改就输出 []。不要解释。\n\n修改：\n{}\n\n当前代码：\n{shown}\n\n当前参考分割：\n{cues}",
+                prompt.trim()
+            )
+        }
+    }
+}

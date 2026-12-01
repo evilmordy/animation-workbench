@@ -14,7 +14,15 @@ duration 是整片时长，单位毫秒。时间轴从 0 开始。
 - stagger(delay)：anime.js 4 的 stagger。
 
 规则：
-1. 先输出一个 js 代码块，里面只有函数体。不要写函数签名，不要写 import，不要写解释。
+1. 新建整片时，先输出一个 js 代码块，里面只有函数体。不要写函数签名，不要写 import，不要写解释。
+修改已有代码时，优先输出局部补丁，可以按顺序写多块：
+<<<<<<< SEARCH
+当前代码里原样存在、并且只出现一次的片段
+=======
+替换后的片段
+>>>>>>> REPLACE
+SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改必须重写整体结构时，才输出完整 js 代码块。
+如果收到「校验没有通过」，只按问题重新输出，不要解释。
 2. 用 createTimeline({ autoplay: false }) 编排整片，并 return 这个时间轴。不要 loop。位置参数是从片头算起的毫秒。
 3. 元素放进 root，并在整段时间里保留。不要 document.write，不要访问 parent 或 top，不要发网络请求。
 4. 把元素变量传给 animate / timeline.add。不要用 CSS 选择器字符串。
@@ -47,16 +55,20 @@ export function buildUserMessage(input: GenerateRequest): string {
     ].join("\n");
   }
   const cues = input.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title }));
+  const code = input.code.trim();
   return [
     `整片时长 ${input.durationMs} 毫秒。`,
     `请修改整部连续动画，重点看 ${input.timeMs} 毫秒附近。`,
-    "返回完整的新代码，不要只返回差异。参考分割可以一起更新。",
+    code
+      ? "优先用 SEARCH/REPLACE 局部补丁，只改该时间附近需要动的代码。SEARCH 必须和当前代码逐字相同，且只命中一处。可以按顺序写多块。只有必须重写整体时才输出完整 js 代码块。"
+      : "当前还没有代码，请输出完整 js 代码块。",
+    "参考分割放在最后的 json 代码块里；不改就输出 []。不要解释。",
     "",
     "修改：",
     input.prompt.trim(),
     "",
     "当前代码：",
-    input.code.trim() || "（还没有代码）",
+    code || "（还没有代码）",
     "",
     "当前参考分割：",
     JSON.stringify(cues),

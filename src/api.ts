@@ -1,6 +1,3 @@
-import { parseFilmResponse } from "./film";
-import { AppError } from "./errors";
-import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
 import type { CueDraft, GenerateRequest } from "./types";
 import { invokeCommand, isDesktop, readFailure } from "./tauri";
 
@@ -22,6 +19,8 @@ export type KeyStatus = {
 export type FilmResult = {
   code: string;
   cues: CueDraft[] | null;
+  steps: number;
+  mode: "create" | "revise";
 };
 
 function failureMessage(payload: unknown, fallback: string): ApiError {
@@ -82,21 +81,32 @@ export async function clearApiKey(): Promise<KeyStatus> {
   }
 }
 
-async function requestFilmDesktop(input: GenerateRequest): Promise<FilmResult> {
-  let content: string;
-  try {
-    content = await invokeCommand<string>("generate", {
-      system: SYSTEM_PROMPT,
-      user: buildUserMessage(input),
-    });
-  } catch (error) {
-    throw failureMessage(error, "无法连接生成服务");
+function readFilmResult(payload: unknown): FilmResult {
+  if (!payload || typeof payload !== "object") throw new ApiError("没有返回代码", "bad_response");
+  const body = payload as {
+    ok?: unknown;
+    code?: unknown;
+    cues?: unknown;
+    steps?: unknown;
+    mode?: unknown;
+    message?: unknown;
+  };
+  if (body.ok === false) {
+    const message = typeof body.message === "string" && body.message.trim() ? body.message : "生成失败";
+    throw new ApiError(message, "harness");
   }
+  if (typeof body.code !== "string") throw new ApiError("没有返回代码", "bad_response");
+  const steps = typeof body.steps === "number" && Number.isFinite(body.steps) && body.steps > 0 ? Math.round(body.steps) : 1;
+  const mode = body.mode === "revise" ? "revise" : "create";
+  return { code: body.code, cues: readResultCues(body.cues), steps, mode };
+}
+
+async function requestFilmDesktop(input: GenerateRequest): Promise<FilmResult> {
   try {
-    return parseFilmResponse(content);
+    return readFilmResult(await invokeCommand<unknown>("generate", { request: input }));
   } catch (error) {
-    if (error instanceof AppError) throw new ApiError(error.message, error.errorCode);
-    throw error;
+    if (error instanceof ApiError) throw error;
+    throw failureMessage(error, "无法连接生成服务");
   }
 }
 
@@ -114,9 +124,5 @@ export async function requestFilm(input: GenerateRequest): Promise<FilmResult> {
   }
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) throw failureMessage(payload, "生成失败");
-  if (!payload || typeof payload !== "object" || typeof (payload as { code?: unknown }).code !== "string") {
-    throw new ApiError("没有返回代码", "bad_response");
-  }
-  const body = payload as { code: string; cues?: unknown };
-  return { code: body.code, cues: readResultCues(body.cues) };
+  return readFilmResult(payload);
 }

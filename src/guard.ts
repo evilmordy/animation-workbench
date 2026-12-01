@@ -58,3 +58,7 @@ export function findBannedLibrary(code: string): string | null {
   const identifier = IDENTIFIER.exec(stripCommentsAndStrings(code));
   return identifier ? identifier[0] : null;
 }
+
+export function findLegacyAnime(code: string): boolean {
+  return /\banime\b/.test(stripCommentsAndStrings(code));
+}

@@ -1,6 +1,7 @@
 import { MAX_CODE_CHARS } from "./constants";
 import { AppError } from "./errors";
-import { findBannedLibrary } from "./guard";
+import { findBannedLibrary, findLegacyAnime } from "./guard";
+import { checkStructure } from "./syntax";
 
 function fenceLanguage(fence: string): string {
   return /^```([a-z0-9-]*)/i.exec(fence)?.[1]?.toLowerCase() ?? "";
@@ -50,6 +51,15 @@ export function finalizeModelCode(raw: string): string {
       "banned_library",
     );
   }
+  if (findLegacyAnime(code)) {
+    throw new AppError(
+      "使用了旧版 anime API。不要写 anime() 或 anime.timeline()，改用 animate、createTimeline、stagger。",
+      422,
+      "bad_code",
+    );
+  }
+  const structure = checkStructure(code);
+  if (structure) throw new AppError(structure, 422, "bad_code");
   if (!/\broot\b/.test(code)) {
     throw new AppError("没有可用的代码", 422, "empty_code");
   }
