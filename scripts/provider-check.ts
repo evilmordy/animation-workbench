@@ -14,6 +14,7 @@ import {
   deleteFromEngine,
   interpretModels,
   interpretTest,
+  buildChatBody,
   normalizeBaseUrl,
   presetBaseUrl,
   resolveSecret,
@@ -66,6 +67,16 @@ for (const [input, base, local] of cases) {
 assert(normalizeBaseUrl("https://api.deepseek.com").thinking, "deepseek thinking");
 assert(!normalizeBaseUrl("https://openrouter.ai/api/v1").thinking, "other thinking");
 assert(presetBaseUrl() === expectedBase, "preset base");
+
+const generateBody = buildChatBody("deepseek-flash", [{ role: "user", content: "hi" }], true);
+assert((generateBody.thinking as { type?: string } | undefined)?.type === "enabled", "generate thinking on");
+assert(generateBody.reasoning_effort === "max", "generate max effort");
+assert(!("max_tokens" in generateBody), "generate has no output cap");
+const probeBody = buildChatBody("deepseek-flash", [{ role: "user", content: "ping" }], true, 1);
+assert((probeBody.thinking as { type?: string } | undefined)?.type === "disabled", "probe thinking off");
+assert(probeBody.max_tokens === 1, "probe max_tokens 1");
+const plainBody = buildChatBody("other-model", [{ role: "user", content: "hi" }], false);
+assert(!("thinking" in plainBody) && !("reasoning_effort" in plainBody) && !("max_tokens" in plainBody), "plain provider body");
 
 for (const input of ["ftp://example.com/v1", "file:///tmp/x", "javascript:alert(1)", "http://", "not a url", ""]) {
   let rejected = false;

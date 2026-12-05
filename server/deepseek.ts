@@ -157,7 +157,7 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
   };
 }
 
-const MAX_MESSAGE_CHARS = 400_000;
+const MAX_MESSAGE_CHARS = 4_000_000;
 
 export async function completeChat(target: ChatTarget, messages: ModelTurn[], secrets: string[] = []): Promise<string> {
   if (messages.length === 0 || messages.some((message) => !message.content.trim())) {
@@ -177,10 +177,9 @@ export async function completeChat(target: ChatTarget, messages: ModelTurn[], se
           target.model,
           messages.map((message) => ({ role: message.role, content: message.content })),
           target.thinking,
-          8192,
         ),
       ),
-      signal: AbortSignal.timeout(90_000),
+      signal: AbortSignal.timeout(1_200_000),
       redirect: "manual",
     });
   } catch (error) {

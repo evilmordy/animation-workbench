@@ -378,15 +378,24 @@ export function buildChatBody(
   model: string,
   messages: { role: string; content: string }[],
   thinking: boolean,
-  maxTokens: number,
+  maxTokens?: number,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model,
     messages,
     stream: false,
-    max_tokens: maxTokens,
   };
-  if (thinking) body.thinking = { type: "disabled" };
+  if (maxTokens !== undefined) body.max_tokens = maxTokens;
+  if (thinking) {
+    // 探测请求会带上很小的 max_tokens，这时关掉思考，避免一次 ping 跑很久。
+    // 正式生成不传 max_tokens：思考开到 max，输出上限走接口默认（当前为 128K）。
+    if (maxTokens !== undefined) {
+      body.thinking = { type: "disabled" };
+    } else {
+      body.thinking = { type: "enabled" };
+      body.reasoning_effort = "max";
+    }
+  }
   return body;
 }
 

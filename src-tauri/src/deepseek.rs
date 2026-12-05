@@ -4,8 +4,8 @@ use std::time::Duration;
 use crate::error::CommandError;
 use crate::providers::{self, NetStatus, NormalizedBase};
 
-const MAX_MESSAGE_CHARS: usize = 400_000;
-const MAX_TOKENS: u32 = 8192;
+const MAX_MESSAGE_CHARS: usize = 4_000_000;
+const CHAT_TIMEOUT_SECS: u64 = 1_200;
 
 #[derive(Clone, Debug)]
 pub struct ChatMessage {
@@ -39,11 +39,11 @@ pub fn chat_body(model: &str, thinking: bool, messages: &[ChatMessage]) -> serde
     let mut body = serde_json::json!({
         "model": model,
         "messages": messages,
-        "stream": false,
-        "max_tokens": MAX_TOKENS
+        "stream": false
     });
     if thinking {
-        body["thinking"] = serde_json::json!({ "type": "disabled" });
+        body["thinking"] = serde_json::json!({ "type": "enabled" });
+        body["reasoning_effort"] = serde_json::json!("max");
     }
     body
 }
@@ -156,7 +156,7 @@ fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .timeout(Duration::from_secs(90))
+            .timeout(Duration::from_secs(CHAT_TIMEOUT_SECS))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("http client")
@@ -268,8 +268,9 @@ mod tests {
         );
         assert_eq!(body["model"], "deepseek-flash");
         assert_eq!(body["stream"], false);
-        assert_eq!(body["thinking"]["type"], "disabled");
-        assert_eq!(body["max_tokens"], 8192);
+        assert_eq!(body["thinking"]["type"], "enabled");
+        assert_eq!(body["reasoning_effort"], "max");
+        assert!(body.get("max_tokens").is_none());
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["messages"][1]["content"], "user");
         assert!(body.get("authorization").is_none());
