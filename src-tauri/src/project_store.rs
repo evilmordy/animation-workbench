@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-pub const MAX_PROJECT_BYTES: usize = 1_048_576;
+pub const MAX_PROJECT_BYTES: usize = 4_194_304;
 const AUTOSAVE_NAME: &str = "project.json";
 
 pub fn autosave_path(app_data_dir: &Path) -> PathBuf {

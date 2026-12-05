@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::check::{check_structure, find_banned_library, find_legacy_anime, has_root};
 
-pub const MAX_CODE_CHARS: usize = 50_000;
+pub const MAX_CODE_CHARS: usize = 1_000_000;
 const MAX_CUES: usize = 16;
 const MAX_CUE_TITLE: usize = 24;
 
