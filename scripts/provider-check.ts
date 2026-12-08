@@ -8,6 +8,7 @@ import {
   ProviderError,
   accountFor,
   accountsFor,
+  activateProvider,
   activeGate,
   clearFromEngine,
   defaultEngine,
@@ -17,6 +18,7 @@ import {
   buildChatBody,
   normalizeBaseUrl,
   presetBaseUrl,
+  probeTarget,
   resolveSecret,
   saveProvider,
   scrubText,
@@ -152,7 +154,33 @@ const presetDeleted = deleteFromEngine(presetWithBoth, PRESET_ID, (account) => {
   return "ok";
 });
 assert(removedAccounts.join() === accountsFor(PRESET_ID).join(), "preset delete clears legacy too");
-assert(presetDeleted.secrets[LEGACY_ACCOUNT] === undefined && presetDeleted.catalog.providers.length === 0, "preset gone");
+assert(presetDeleted.secrets[LEGACY_ACCOUNT] === undefined, "preset gone");
+assert(!presetDeleted.catalog.providers.some((provider) => provider.id === PRESET_ID), "preset removed");
+assert(presetDeleted.catalog.activeId === "openai", "delete active falls to next preset");
+
+const factory = defaultEngine().catalog;
+assert(factory.activeId === PRESET_ID, "factory active is deepseek");
+assert(factory.providers.map((provider) => provider.id).join() === "deepseek,openai,openrouter,siliconflow", "factory presets");
+assert(
+  factory.providers.map((provider) => provider.baseUrl).join() ===
+    "https://api.deepseek.com/v1,https://api.openai.com/v1,https://openrouter.ai/api/v1,https://api.siliconflow.cn/v1",
+  "factory bases",
+);
+const factoryEnv = toPublic(defaultEngine(), ENV_KEY);
+for (const provider of factoryEnv.providers) {
+  assert(provider.hasKey === (provider.id === PRESET_ID), `env only backs up deepseek: ${provider.id}`);
+}
+for (const id of ["openai", "openrouter", "siliconflow"]) {
+  const switched = activateProvider(defaultEngine(), id);
+  const target = probeTarget(switched, ENV_KEY, {
+    id,
+    baseUrl: switched.catalog.providers.find((provider) => provider.id === id)?.baseUrl,
+  });
+  const expected = factory.providers.find((provider) => provider.id === id)?.baseUrl;
+  assert(target.normalized.chatUrl === `${expected}/chat/completions`, `activate ${id} routes to its own url`);
+  assert(!target.normalized.thinking, `activate ${id} sends no deepseek thinking`);
+  assert(target.key === "", `activate ${id} gets no env key`);
+}
 
 let failed = false;
 try {

@@ -164,19 +164,23 @@ export function presetBaseUrl(): string {
   return normalizeBaseUrl(PRESET_BASE_INPUT).baseUrl;
 }
 
+// 出厂预设：都是 OpenAI 兼容接口，不带密钥。默认激活仍是 DeepSeek。
+// 环境变量只兜底 DeepSeek（见 resolveSecret）。
+export const FACTORY_PRESETS: readonly ProviderDraft[] = [
+  { id: PRESET_ID, name: PRESET_NAME, baseUrl: PRESET_BASE_INPUT, model: PRESET_MODEL },
+  { id: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o" },
+  { id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/auto" },
+  { id: "siliconflow", name: "硅基流动", baseUrl: "https://api.siliconflow.cn/v1", model: "deepseek-ai/DeepSeek-V3" },
+];
+
 export function defaultEngine(): Engine {
-  const base = normalizeBaseUrl(PRESET_BASE_INPUT);
   return {
     catalog: {
       activeId: PRESET_ID,
-      providers: [
-        {
-          id: PRESET_ID,
-          name: PRESET_NAME,
-          baseUrl: base.baseUrl,
-          model: PRESET_MODEL,
-        },
-      ],
+      providers: FACTORY_PRESETS.map((preset) => ({
+        ...preset,
+        baseUrl: normalizeBaseUrl(preset.baseUrl).baseUrl,
+      })),
     },
     secrets: {},
   };

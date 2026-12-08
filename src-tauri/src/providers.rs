@@ -272,16 +272,27 @@ pub fn preset_base_url() -> String {
         .base_url
 }
 
+/// 出厂预设：都是 OpenAI 兼容接口，不带密钥。默认激活仍是 DeepSeek。
+/// 环境变量只兜底 DeepSeek（见 resolve_secret）。与前端 FACTORY_PRESETS 对齐。
+const FACTORY_PRESETS: [(&str, &str, &str, &str); 4] = [
+    (PRESET_ID, PRESET_NAME, PRESET_BASE, PRESET_MODEL),
+    ("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o"),
+    ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openrouter/auto"),
+    ("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3"),
+];
+
 pub fn default_catalog() -> Catalog {
-    let base = normalize_base_url(PRESET_BASE).expect("preset base");
     Catalog {
         active_id: PRESET_ID.to_string(),
-        providers: vec![Provider {
-            id: PRESET_ID.to_string(),
-            name: PRESET_NAME.to_string(),
-            base_url: base.base_url,
-            model: PRESET_MODEL.to_string(),
-        }],
+        providers: FACTORY_PRESETS
+            .iter()
+            .map(|(id, name, base, model)| Provider {
+                id: id.to_string(),
+                name: name.to_string(),
+                base_url: normalize_base_url(base).expect("preset base").base_url,
+                model: model.to_string(),
+            })
+            .collect(),
     }
 }
 
@@ -936,7 +947,9 @@ mod tests {
         let deleted = delete_provider(&default_catalog(), &preset, PRESET_ID).expect("preset");
         assert!(preset.get(&account_for(PRESET_ID)).expect("own").is_none());
         assert!(preset.get(LEGACY_ACCOUNT).expect("legacy").is_none());
-        assert!(deleted.providers.is_empty());
+        assert!(!deleted.providers.iter().any(|provider| provider.id == PRESET_ID));
+        assert_eq!(deleted.providers.len(), default_catalog().providers.len() - 1);
+        assert_eq!(deleted.active_id, "openai");
 
         let failing = MemoryStore::new();
         failing.insert(&account_for(PRESET_ID), SECRET);
@@ -952,7 +965,26 @@ mod tests {
         clear_provider_key(&default_catalog(), &clearing, PRESET_ID).expect("clear");
         assert!(clearing.get(&account_for(PRESET_ID)).expect("cleared").is_none());
         assert!(clearing.get(LEGACY_ACCOUNT).expect("legacy cleared").is_none());
-        assert_eq!(default_catalog().providers.len(), 1);
+        let factory = default_catalog();
+        assert_eq!(factory.active_id, PRESET_ID);
+        let ids: Vec<&str> = factory.providers.iter().map(|provider| provider.id.as_str()).collect();
+        assert_eq!(ids, ["deepseek", "openai", "openrouter", "siliconflow"]);
+        let bases: Vec<&str> = factory.providers.iter().map(|provider| provider.base_url.as_str()).collect();
+        assert_eq!(
+            bases,
+            [
+                "https://api.deepseek.com/v1",
+                "https://api.openai.com/v1",
+                "https://openrouter.ai/api/v1",
+                "https://api.siliconflow.cn/v1",
+            ]
+        );
+        let view = to_public(&factory, &MemoryStore::new(), "").expect("factory view");
+        assert!(view.providers.iter().all(|provider| !provider.has_key));
+        let env_view = to_public(&factory, &MemoryStore::new(), ENV_KEY).expect("factory env view");
+        for provider in &env_view.providers {
+            assert_eq!(provider.has_key, provider.id == PRESET_ID, "env only backs up deepseek");
+        }
     }
 
     #[test]
