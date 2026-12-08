@@ -26,6 +26,8 @@ export const SHORTCUT_HELP_ROWS: readonly ShortcutHelpRow[] = [
   { keys: ["Esc"], label: "关闭帮助 / 设置、取消生成、回到整片" },
   { keys: ["Alt + 拖时间轴"], label: "播放头吸附到最近的断点或参考分割" },
   { keys: ["Ctrl/Cmd + 滚轮"], label: "时间轴横向缩放 1×～8×（以指针下时间为锚）" },
+  { keys: ["双击标尺"], label: "复位时间轴缩放为 1×（横向滚动归零）" },
+  { keys: ["Ctrl/Cmd+D"], label: "复制选中的片段 / 断点，右移 1 秒（越界往回夹），prompt 一并复制" },
   { keys: ["?"], label: "打开 / 关闭本帮助" },
 ];
 

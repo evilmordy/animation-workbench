@@ -30,6 +30,10 @@ import {
   setCode,
   setDuration,
   setSkills,
+  duplicateBreakpoint,
+  setBreakpointPrompt,
+  duplicateClip,
+  DUPLICATE_OFFSET_MS,
 } from "../src/model";
 import {
   MAX_SKILL_FILE_BYTES,
@@ -50,7 +54,7 @@ import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { APP_TITLE, documentTitleFor } from "../src/desktop-workspace";
 import { NO_FILM_CODE_MESSAGE, SHORTCUT_HELP_ROWS, copyCodeStatus, hasFilmCode, helpKeyAction, isDeleteSelectionKey, isHelpToggleKey, writeClipboardText } from "../src/shortcuts";
-import { TIMELINE_ZOOM_MAX, TIMELINE_ZOOM_MIN, TIMELINE_ZOOM_STEPS, clampTimelineZoom, scrollLeftForZoomAnchor, timeFromTrackX, zoomAfterWheel } from "../src/timeline-ui";
+import { TIMELINE_ZOOM_MAX, TIMELINE_ZOOM_MIN, TIMELINE_ZOOM_STEPS, clampTimelineZoom, isRulerDoubleClick, scrollLeftForZoomAnchor, timeFromTrackX, timelineZoomLabel, zoomAfterWheel } from "../src/timeline-ui";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -1228,6 +1232,95 @@ assert(exported.includes("root.textContent"), "export code");
 
   const labels = SHORTCUT_HELP_ROWS.map((row) => `${row.keys.join(" ")} ${row.label}`).join("\n");
   assert(labels.includes("Ctrl/Cmd + 滚轮 时间轴横向缩放"), "shortcut help mentions timeline ctrl/cmd wheel zoom");
+}
+
+{
+  // 复制断点：源断点 + 1 秒，prompt 一并复制，原断点不动。
+  assert(DUPLICATE_OFFSET_MS === 1_000, "duplicate offset is 1s");
+  let base = createDefaultProject();
+  const a = addBreakpoint(base, 3_000);
+  assert(a.ok, "dup setup breakpoint");
+  if (!a.ok) throw new Error("unreachable");
+  base = setBreakpointPrompt(a.project, a.id, "红球弹起");
+  const dup = duplicateBreakpoint(base, a.id);
+  assert(dup.ok, "duplicate breakpoint ok");
+  if (!dup.ok) throw new Error("unreachable");
+  const copy = dup.project.breakpoints.find((item) => item.id === dup.id);
+  assert(copy?.timeMs === 4_000, `duplicate breakpoint at +1s (got ${copy?.timeMs})`);
+  assert(copy?.prompt === "红球弹起", "duplicate breakpoint copies prompt");
+  assert(dup.id !== a.id && dup.project.breakpoints.length === 2, "duplicate breakpoint adds a new id");
+  assert(dup.project.breakpoints.find((item) => item.id === a.id)?.timeMs === 3_000, "source breakpoint unchanged");
+  assert(parseProject(JSON.parse(JSON.stringify(dup.project))) !== null, "duplicated breakpoints parse back");
+
+  // 源在片尾：+1s 越界，往回夹；片尾离源太近，取源左侧最近空位（源 - 250ms）。
+  let tail = createDefaultProject();
+  const t = addBreakpoint(tail, 12_000);
+  assert(t.ok, "tail setup");
+  if (!t.ok) throw new Error("unreachable");
+  const tailDup = duplicateBreakpoint(t.project, t.id);
+  assert(tailDup.ok, "duplicate tail breakpoint ok");
+  if (!tailDup.ok) throw new Error("unreachable");
+  assert(
+    tailDup.project.breakpoints.find((item) => item.id === tailDup.id)?.timeMs === 12_000 - MIN_GAP_MS,
+    "tail duplicate clamps back to nearest free slot",
+  );
+
+  // 右侧 +1s 被别的断点占住、且右侧更挤：取最近空位。
+  let crowd = createDefaultProject();
+  for (const time of [3_000, 4_000, 4_250]) {
+    const added = addBreakpoint(crowd, time);
+    assert(added.ok, `crowd setup ${time}`);
+    if (!added.ok) throw new Error("unreachable");
+    crowd = added.project;
+  }
+  const crowdSource = crowd.breakpoints.find((item) => item.timeMs === 3_000)!;
+  const crowdDup = duplicateBreakpoint(crowd, crowdSource.id);
+  assert(crowdDup.ok, "crowd duplicate ok");
+  if (!crowdDup.ok) throw new Error("unreachable");
+  const crowdCopy = crowdDup.project.breakpoints.find((item) => item.id === crowdDup.id)!;
+  // 候选空位：2750（左）、3750（3s 与 4s 之间）、4500（4.25s 右侧）。离 4000 最近的是 3750。
+  assert(crowdCopy.timeMs === 3_750, `crowd duplicate nearest free slot (got ${crowdCopy.timeMs})`);
+  assert(parseProject(JSON.parse(JSON.stringify(crowdDup.project))) !== null, "crowd duplicate keeps min gap");
+
+  assert(!duplicateBreakpoint(createDefaultProject(), "missing").ok, "duplicate missing breakpoint fails");
+
+  // 复制片段：整体右移 1 秒，时长不变，prompt 复制。
+  let clips = createDefaultProject();
+  const c = addClip(clips, 2_000, 4_000);
+  assert(c.ok, "dup setup clip");
+  if (!c.ok) throw new Error("unreachable");
+  clips = setClipPrompt(c.project, c.id, "镜头推进");
+  const clipDup = duplicateClip(clips, c.id);
+  assert(clipDup.ok, "duplicate clip ok");
+  if (!clipDup.ok) throw new Error("unreachable");
+  const clipCopy = clipDup.project.clips.find((clip) => clip.id === clipDup.id);
+  assert(clipCopy?.startMs === 3_000 && clipCopy.endMs === 5_000, "duplicate clip shifts +1s keeping length");
+  assert(clipCopy?.prompt === "镜头推进", "duplicate clip copies prompt");
+  assert(clipDup.id !== c.id && clipDup.project.clips.length === 2, "duplicate clip adds a new id");
+
+  // 片段贴片尾：越界整体往回夹到片尾对齐。
+  const endClip = addClip(createDefaultProject(), 10_500, 12_000);
+  assert(endClip.ok, "end clip setup");
+  if (!endClip.ok) throw new Error("unreachable");
+  const endDup = duplicateClip(endClip.project, endClip.id);
+  assert(endDup.ok, "duplicate end clip ok");
+  if (!endDup.ok) throw new Error("unreachable");
+  const endCopy = endDup.project.clips.find((clip) => clip.id === endDup.id);
+  assert(endCopy?.startMs === 10_500 && endCopy.endMs === 12_000, "end clip duplicate clamps back to film end");
+  assert(!duplicateClip(createDefaultProject(), "missing").ok, "duplicate missing clip fails");
+
+  // 双击标尺判定与倍率文字。
+  assert(isRulerDoubleClick({ offsetY: 0, onMarker: false }), "ruler top is ruler");
+  assert(isRulerDoubleClick({ offsetY: 21, onMarker: false }), "ruler bottom edge is ruler");
+  assert(!isRulerDoubleClick({ offsetY: 22, onMarker: false }), "cue row is not ruler");
+  assert(!isRulerDoubleClick({ offsetY: 10, onMarker: true }), "marker on ruler is not ruler reset");
+  assert(!isRulerDoubleClick({ offsetY: -1, onMarker: false }), "above track is not ruler");
+  assert(timelineZoomLabel(1) === "1×" && timelineZoomLabel(2) === "2×", "zoom label integers");
+  assert(timelineZoomLabel(1.25) === "1.25×" && timelineZoomLabel(2.5) === "2.5×", "zoom label fractions");
+
+  const labels = SHORTCUT_HELP_ROWS.map((row) => `${row.keys.join(" ")} ${row.label}`).join("\n");
+  assert(labels.includes("双击标尺 复位时间轴缩放"), "shortcut help mentions ruler double-click zoom reset");
+  assert(labels.includes("Ctrl/Cmd+D 复制选中的片段 / 断点"), "shortcut help mentions duplicate selection");
 }
 
 console.log("self-check ok");
