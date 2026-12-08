@@ -37,7 +37,7 @@ import { selectReadyJobs } from "./prompt-queue";
 import { createRunState } from "./run-state";
 import { createTimelineUi, type TimelineUi } from "./timeline-ui";
 import { byId, blocksShortcut, surfaceMessage } from "./dom";
-import { advancePlayhead, playheadForStart } from "./playback";
+import { advancePlayhead, playheadForStart, stepDirection, stepPlayhead } from "./playback";
 import { isDesktop } from "./tauri";
 import { formatTime } from "./time";
 import type { Clip, HostToPreview, PreviewToHost, Project } from "./types";
@@ -68,6 +68,8 @@ const jobPanel = byId<HTMLDivElement>("job-panel");
 const jobList = byId<HTMLDivElement>("job-list");
 const jobSelectReady = byId<HTMLButtonElement>("job-select-ready");
 const playButton = byId<HTMLButtonElement>("play");
+const stepBackButton = byId<HTMLButtonElement>("step-back");
+const stepForwardButton = byId<HTMLButtonElement>("step-forward");
 const playIcon = playButton.querySelector<Element>(".icon-play");
 const pauseIcon = playButton.querySelector<Element>(".icon-pause");
 const nowEl = byId<HTMLSpanElement>("now");
@@ -560,6 +562,24 @@ function stopPlaying() {
   syncPlayhead();
 }
 
+/** 步进前先暂停：播放中的 rAF 不会把刚挪的播放头冲掉。 */
+function stepBy(direction: -1 | 1, large: boolean) {
+  if (playing) stopPlaying();
+  playheadMs = stepPlayhead(playheadMs, direction, large, project.durationMs);
+  syncPlayhead();
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target instanceof HTMLTextAreaElement) return true;
+  if (target instanceof HTMLSelectElement) return true;
+  return target instanceof HTMLInputElement && !["range", "checkbox", "radio", "button"].includes(target.type);
+}
+
+function settingsLayerOpen(): boolean {
+  return !document.getElementById("settings-layer")?.hasAttribute("hidden");
+}
+
 function skillButton(skill: SkillInfo): HTMLButtonElement {
   const selected = project.skills.includes(skill.slug);
   const button = document.createElement("button");
@@ -773,6 +793,9 @@ playButton.addEventListener("click", () => {
   else startPlaying();
 });
 
+stepBackButton.addEventListener("click", (event) => stepBy(-1, event.shiftKey));
+stepForwardButton.addEventListener("click", (event) => stepBy(1, event.shiftKey));
+
 seekInput.addEventListener("input", () => {
   playheadMs = Number(seekInput.value);
   syncPlayhead();
@@ -982,18 +1005,19 @@ window.addEventListener("keydown", (event) => {
     else startPlaying();
     return;
   }
+  const direction = stepDirection(event.key, event.code);
+  if (direction !== 0 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
+    // 按钮拿到焦点时仍可步进；文本框和设置窗里不抢。
+    if (isTypingTarget(event.target) || settingsLayerOpen()) return;
+    event.preventDefault();
+    stepBy(direction, event.shiftKey);
+    return;
+  }
   if (blocksShortcut(event.target)) return;
   if (event.key === "Delete") {
     if (clipId) deleteClip(clipId);
     else if (breakpointId) deleteBreakpoint(breakpointId);
     else if (cueId) deleteCue(cueId);
-    return;
-  }
-  if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-    event.preventDefault();
-    const step = event.shiftKey ? 1000 : 100;
-    playheadMs += (event.key === "ArrowRight" ? 1 : -1) * step;
-    syncPlayhead();
     return;
   }
   if (event.key === "Home") {

@@ -109,6 +109,12 @@
 
       <section class="timeline" aria-label="时间轴">
         <div class="tl-bar">
+          <button id="step-back" type="button" class="icon-btn" data-tip="后退 0.1 秒（← / ,，Shift 1 秒）" aria-label="后退 0.1 秒">
+            <svg class="icon icon-fill" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M11.5 3.2 5.6 8l5.9 4.8Z" />
+              <path d="M3.5 3h1.4v10H3.5Z" />
+            </svg>
+          </button>
           <button
             id="play"
             type="button"
@@ -122,6 +128,12 @@
             </svg>
             <svg class="icon icon-fill icon-pause" viewBox="0 0 16 16" aria-hidden="true" hidden>
               <path d="M4.5 3h2.2v10H4.5Zm5 0H11.7v10H9.5Z" />
+            </svg>
+          </button>
+          <button id="step-forward" type="button" class="icon-btn" data-tip="前进 0.1 秒（→ / .，Shift 1 秒）" aria-label="前进 0.1 秒">
+            <svg class="icon icon-fill" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4.5 3.2 10.4 8l-5.9 4.8Z" />
+              <path d="M11.1 3h1.4v10h-1.4Z" />
             </svg>
           </button>
           <div class="counter">

@@ -38,3 +38,26 @@ export function playheadForStart(
   if (playheadMs >= durationMs) return 0;
   return playheadMs;
 }
+
+export const STEP_MS = 100;
+export const STEP_LARGE_MS = 1000;
+
+/** ← / , 后退，→ / . 前进；用 code 判断 , . 键，Shift 下变成 < > 也认。 */
+export function stepDirection(key: string, code: string): -1 | 0 | 1 {
+  if (key === "ArrowLeft" || code === "Comma") return -1;
+  if (key === "ArrowRight" || code === "Period") return 1;
+  return 0;
+}
+
+export function stepPlayhead(
+  playheadMs: number,
+  direction: -1 | 1,
+  large: boolean,
+  durationMs: number,
+): number {
+  const step = large ? STEP_LARGE_MS : STEP_MS;
+  const base = Number.isFinite(playheadMs) ? playheadMs : 0;
+  const next = base + direction * step;
+  const limit = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0;
+  return Math.min(limit, Math.max(0, next));
+}

@@ -44,6 +44,7 @@ import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
 import { createCodeHistory } from "../src/history";
 import { createSaveState } from "../src/save-state";
+import { stepDirection, stepPlayhead } from "../src/playback";
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
@@ -739,8 +740,6 @@ assert(
   assert(missing && missing.includes("createTimeline"), "timeline API still rejects missing createTimeline");
 }
 
-console.log("self-check ok");
-
 const exported = buildFilmHtml({
   version: 2,
   durationMs: 2000,
@@ -757,3 +756,22 @@ assert(exported.includes("globalThis.anime") || exported.includes("anime.umd") |
 assert(exported.includes("createTimeline"), "export createTimeline");
 assert(exported.includes("root.textContent"), "export code");
 
+{
+  assert(stepDirection("ArrowLeft", "ArrowLeft") === -1, "arrow left steps back");
+  assert(stepDirection("ArrowRight", "ArrowRight") === 1, "arrow right steps forward");
+  assert(stepDirection(",", "Comma") === -1, "comma steps back");
+  assert(stepDirection("<", "Comma") === -1, "shift+comma steps back");
+  assert(stepDirection(".", "Period") === 1, "period steps forward");
+  assert(stepDirection(">", "Period") === 1, "shift+period steps forward");
+  assert(stepDirection("，", "") === 0, "fullwidth comma is not a step key");
+  assert(stepDirection(" ", "Space") === 0, "space is not a step key");
+  assert(stepPlayhead(1000, 1, false, 12000) === 1100, "step forward 100ms");
+  assert(stepPlayhead(1000, -1, false, 12000) === 900, "step back 100ms");
+  assert(stepPlayhead(1000, 1, true, 12000) === 2000, "shift step forward 1s");
+  assert(stepPlayhead(1000, -1, true, 12000) === 0, "shift step back clamps to 0");
+  assert(stepPlayhead(50, -1, false, 12000) === 0, "step back clamps to 0");
+  assert(stepPlayhead(11950, 1, false, 12000) === 12000, "step forward clamps to duration");
+  assert(stepPlayhead(1234.5, 1, false, 12000) === 1334.5, "fractional playhead keeps offset");
+}
+
+console.log("self-check ok");
