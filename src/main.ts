@@ -37,7 +37,7 @@ import { selectReadyJobs } from "./prompt-queue";
 import { createRunState } from "./run-state";
 import { createTimelineUi, type TimelineUi } from "./timeline-ui";
 import { byId, blocksShortcut, surfaceMessage } from "./dom";
-import { SHORTCUT_HELP_ROWS, helpKeyAction } from "./shortcuts";
+import { NO_FILM_CODE_MESSAGE, SHORTCUT_HELP_ROWS, copyCodeStatus, hasFilmCode, helpKeyAction, isDeleteSelectionKey, writeClipboardText } from "./shortcuts";
 import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
 import { isDesktop } from "./tauri";
 import { formatTime } from "./time";
@@ -66,6 +66,7 @@ const runQueueButton = byId<HTMLButtonElement>("run-queue");
 const cancelRunButton = byId<HTMLButtonElement>("cancel-run");
 const undoButton = byId<HTMLButtonElement>("undo-code");
 const redoButton = byId<HTMLButtonElement>("redo-code");
+const copyCodeButton = byId<HTMLButtonElement>("copy-code");
 const jobPanel = byId<HTMLDivElement>("job-panel");
 const jobList = byId<HTMLDivElement>("job-list");
 const jobSelectReady = byId<HTMLButtonElement>("job-select-ready");
@@ -687,6 +688,17 @@ function paintUndoButton() {
   redoButton.disabled = pending || !codeHistory.canRedo();
 }
 
+/** 复制成片代码到剪贴板：clipboard API 失败时降级 textarea 选中 copy。 */
+async function copyFilmCode() {
+  if (!hasFilmCode(project.code)) {
+    setStatus(NO_FILM_CODE_MESSAGE, "error");
+    return;
+  }
+  const copied = await writeClipboardText(project.code);
+  const status = copyCodeStatus(copied);
+  setStatus(status.message, status.tone);
+}
+
 function currentCodeSnapshot(): CodeSnapshot {
   return { code: project.code, cues: project.cues };
 }
@@ -1182,10 +1194,17 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (blocksShortcut(event.target)) return;
-  if (event.key === "Delete") {
-    if (clipId) deleteClip(clipId);
-    else if (breakpointId) deleteBreakpoint(breakpointId);
-    else if (cueId) deleteCue(cueId);
+  if (isDeleteSelectionKey(event.key)) {
+    if (clipId) {
+      event.preventDefault();
+      deleteClip(clipId);
+    } else if (breakpointId) {
+      event.preventDefault();
+      deleteBreakpoint(breakpointId);
+    } else if (cueId) {
+      event.preventDefault();
+      deleteCue(cueId);
+    }
     return;
   }
   if (event.key === "Home" || event.key === "End") {
@@ -1309,6 +1328,9 @@ undoButton.addEventListener("click", () => {
 });
 redoButton.addEventListener("click", () => {
   redoLastCode();
+});
+copyCodeButton.addEventListener("click", () => {
+  void copyFilmCode();
 });
 jobSelectReady.addEventListener("click", () => {
   selectReadyJobs(selectedJobs, project);

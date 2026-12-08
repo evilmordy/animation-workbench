@@ -48,7 +48,7 @@ import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, 
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { APP_TITLE, documentTitleFor } from "../src/desktop-workspace";
-import { SHORTCUT_HELP_ROWS, helpKeyAction, isHelpToggleKey } from "../src/shortcuts";
+import { NO_FILM_CODE_MESSAGE, SHORTCUT_HELP_ROWS, copyCodeStatus, hasFilmCode, helpKeyAction, isDeleteSelectionKey, isHelpToggleKey, writeClipboardText } from "../src/shortcuts";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -960,6 +960,67 @@ assert(exported.includes("root.textContent"), "export code");
   const css = readFileSync(path.join(process.cwd(), "src/style.css"), "utf8");
   const rule = css.match(/\.frame iframe \{[^}]*\}/)?.[0] ?? "";
   assert(/pointer-events:\s*none/.test(rule), "preview iframe lets pointer events through to .frame");
+}
+
+{
+  // 复制成片代码 + Backspace 删除。
+  assert(isDeleteSelectionKey("Delete") && isDeleteSelectionKey("Backspace"), "Delete and Backspace both delete the selection");
+  assert(!isDeleteSelectionKey("Back") && !isDeleteSelectionKey(" "), "other keys are not delete keys");
+  assert(!hasFilmCode("") && !hasFilmCode("  \n\t "), "blank film code counts as no code");
+  assert(hasFilmCode("root.x"), "non-empty film code counts");
+  assert(NO_FILM_CODE_MESSAGE === "还没有成片代码", "empty copy message");
+  assert(copyCodeStatus(true).tone === "ok" && copyCodeStatus(true).message === "已复制成片代码", "copy success status");
+  assert(copyCodeStatus(false).tone === "error", "copy failure is an error status");
+
+  const labels = SHORTCUT_HELP_ROWS.map((row) => `${row.keys.join(" ")} ${row.label}`).join("\n");
+  assert(labels.includes("Delete / Backspace"), "shortcut help lists Backspace");
+  assert(labels.includes("复制代码按钮"), "shortcut help lists the copy-code button");
+
+  const html = readFileSync(path.join(process.cwd(), "index.html"), "utf8");
+  const redoAt = html.indexOf('id="redo-code"');
+  const copyAt = html.indexOf('id="copy-code"');
+  assert(redoAt > 0 && copyAt > redoAt, "copy-code button sits after redo in the action row");
+
+  // clipboard API 成功：直接用，不走降级。
+  const written: string[] = [];
+  assert(await writeClipboardText("abc", { writeText: async (t) => void written.push(t) }, undefined), "clipboard API write succeeds");
+  assert(written.join("") === "abc", "clipboard API receives the text");
+
+  // clipboard API 被拒：降级到临时 textarea + execCommand("copy")，并移除 textarea、还原焦点。
+  function fakeDoc(execOk: boolean) {
+    const removed: string[] = [];
+    const commands: string[] = [];
+    let focusedBack = 0;
+    const area = {
+      value: "",
+      style: {} as Record<string, string>,
+      setAttribute() {},
+      select() {},
+      setSelectionRange() {},
+      remove() {
+        removed.push("area");
+      },
+    };
+    const doc = {
+      activeElement: { focus: () => void (focusedBack += 1) },
+      body: { appendChild() {} },
+      createElement: () => area,
+      execCommand: (cmd: string) => {
+        commands.push(`${cmd}:${area.value}`);
+        return execOk;
+      },
+    } as unknown as Document;
+    return { doc, removed, commands, focusedBack: () => focusedBack };
+  }
+  const rejected = { writeText: async () => Promise.reject(new Error("denied")) };
+  const f1 = fakeDoc(true);
+  assert(await writeClipboardText("code-1", rejected, f1.doc), "falls back to textarea when clipboard API rejects");
+  assert(f1.commands.join(",") === "copy:code-1", "fallback copies the textarea content");
+  assert(f1.removed.length === 1 && f1.focusedBack() === 1, "fallback removes textarea and restores focus");
+  const f2 = fakeDoc(false);
+  assert((await writeClipboardText("code-2", undefined, f2.doc)) === false, "no clipboard API and execCommand false reports failure");
+  const f3 = fakeDoc(true);
+  assert(await writeClipboardText("code-3", undefined, f3.doc), "no clipboard API falls back to textarea");
 }
 
 console.log("self-check ok");

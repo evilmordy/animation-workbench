@@ -16,7 +16,8 @@ export const SHORTCUT_HELP_ROWS: readonly ShortcutHelpRow[] = [
   { keys: ["[ / ]"], label: "跳到上一个 / 下一个时间标记（断点 + 参考分割）" },
   { keys: ["\\"], label: "预览倍速循环 0.5× / 1× / 2×" },
   { keys: ["Home / End"], label: "跳到片头 / 片尾（播放中先暂停）" },
-  { keys: ["Delete"], label: "删除选中的断点 / 片段 / 参考" },
+  { keys: ["Delete / Backspace"], label: "删除选中的断点 / 片段 / 参考" },
+  { keys: ["复制代码按钮"], label: "复制成片代码到剪贴板" },
   { keys: ["Ctrl/Cmd+Z"], label: "撤销" },
   { keys: ["Ctrl/Cmd+Shift+Z", "Ctrl/Cmd+Y"], label: "重做" },
   { keys: ["Ctrl/Cmd+S", "Ctrl/Cmd+O"], label: "保存 / 打开工作区（桌面）" },
@@ -59,4 +60,65 @@ export function helpKeyAction(input: HelpKeyInput): HelpKeyAction {
   if (input.helpOpen) return "close";
   if (input.typing) return "none";
   return "open";
+}
+
+/** Delete 或 Backspace：有选中的片段 / 断点 / 参考时删除。调用方先用 blocksShortcut 排除输入框等。 */
+export function isDeleteSelectionKey(key: string): boolean {
+  return key === "Delete" || key === "Backspace";
+}
+
+export type CopyCodeStatus = { tone: "ok" | "error"; message: string };
+
+/** 复制成片代码前的空判断：空白代码视为还没有成片。 */
+export function hasFilmCode(code: string): boolean {
+  return code.trim().length > 0;
+}
+
+export function copyCodeStatus(copied: boolean): CopyCodeStatus {
+  return copied
+    ? { tone: "ok", message: "已复制成片代码" }
+    : { tone: "error", message: "无法复制到剪贴板" };
+}
+
+export const NO_FILM_CODE_MESSAGE = "还没有成片代码";
+
+type ClipboardLike = { writeText(text: string): Promise<void> } | undefined;
+
+/**
+ * 写入剪贴板：优先 navigator.clipboard.writeText；不可用或被拒时降级为
+ * 临时 textarea 选中后 document.execCommand("copy")。返回是否成功。
+ */
+export async function writeClipboardText(
+  text: string,
+  clipboard: ClipboardLike = typeof navigator !== "undefined" ? navigator.clipboard : undefined,
+  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+): Promise<boolean> {
+  if (clipboard && typeof clipboard.writeText === "function") {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // 降级到 textarea。
+    }
+  }
+  if (!doc || typeof doc.execCommand !== "function") return false;
+  const area = doc.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "0";
+  area.style.left = "-9999px";
+  area.style.opacity = "0";
+  doc.body.appendChild(area);
+  const active = doc.activeElement as HTMLElement | null;
+  try {
+    area.select();
+    area.setSelectionRange(0, text.length);
+    return doc.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+    if (active && typeof active.focus === "function") active.focus();
+  }
 }
