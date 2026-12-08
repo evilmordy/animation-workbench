@@ -40,6 +40,7 @@ import { DEEPSEEK_MODEL, DEEPSEEK_URL, extractMessageContent, parseGenerateReque
 import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
+import { formatByteSize } from "../src/storage";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -591,7 +592,8 @@ assert(
     capability.permissions.includes("allow-save-provider") &&
     capability.permissions.includes("allow-list-skills") &&
     capability.permissions.includes("allow-skills-dir") &&
-    capability.permissions.includes("allow-list-workspace-files"),
+    capability.permissions.includes("allow-list-workspace-files") &&
+    capability.permissions.includes("allow-open-workspace-file"),
   "provider and skill permissions",
 );
 assert(
@@ -633,7 +635,10 @@ assert(
   assert(picked.length === 2 && picked[0]?.id === firstId && picked[1]?.id === secondId, "selected queue preserves order");
   const emptyPick = selectedQueueJobs(jobs, new Set([jobKey({ kind: "point", id: "missing", timeMs: 0, prompt: "x" })]));
   assert(emptyPick.length === 0, "missing selection ignored");
+  assert(formatByteSize(800) === "800 B", "byte size bytes");
+  assert(formatByteSize(2048) === "2.0 KB" || formatByteSize(2048) === "2 KB", "byte size kb");
 }
+
 
 
 {
