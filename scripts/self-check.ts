@@ -44,7 +44,7 @@ import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
 import { createCodeHistory } from "../src/history";
 import { createSaveState } from "../src/save-state";
-import { stepDirection, stepPlayhead } from "../src/playback";
+import { adjacentMarker, markerJumpDirection, stepDirection, stepPlayhead, timeMarkers } from "../src/playback";
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
@@ -772,6 +772,33 @@ assert(exported.includes("root.textContent"), "export code");
   assert(stepPlayhead(50, -1, false, 12000) === 0, "step back clamps to 0");
   assert(stepPlayhead(11950, 1, false, 12000) === 12000, "step forward clamps to duration");
   assert(stepPlayhead(1234.5, 1, false, 12000) === 1334.5, "fractional playhead keeps offset");
+}
+
+{
+  const markers = timeMarkers(
+    [
+      { id: "b2", timeMs: 6000 },
+      { id: "b1", timeMs: 2000 },
+    ],
+    [
+      { id: "c1", timeMs: 4000 },
+      { id: "c-same", timeMs: 6000 },
+      { id: "c2", timeMs: 9000 },
+    ],
+  );
+  assert(markers.map((m) => m.timeMs).join(",") === "2000,4000,6000,9000", "markers merged and sorted by time");
+  assert(markers[2].kind === "breakpoint" && markers[2].id === "b2", "coincident cue yields to breakpoint");
+  assert(adjacentMarker(markers, 0, 1)?.id === "b1", "next from start is first marker");
+  assert(adjacentMarker(markers, 2000, 1)?.id === "c1", "next skips marker under playhead");
+  assert(adjacentMarker(markers, 5000, -1)?.id === "c1", "previous marker before playhead");
+  assert(adjacentMarker(markers, 6000, -1)?.id === "c1", "previous skips marker under playhead");
+  assert(adjacentMarker(markers, 6000, 1)?.kind === "cue", "next after breakpoint is cue");
+  assert(adjacentMarker(markers, 9000, 1) === null, "no next marker past last");
+  assert(adjacentMarker(markers, 2000, -1) === null, "no previous marker before first");
+  assert(adjacentMarker([], 1000, 1) === null && adjacentMarker([], 1000, -1) === null, "no markers is noop");
+  assert(markerJumpDirection("[") === -1 && markerJumpDirection("]") === 1, "brackets jump markers");
+  assert(markerJumpDirection("{") === 0 && markerJumpDirection("}") === 0, "shift brackets are not marker keys");
+  assert(markerJumpDirection("n") === 0 && markerJumpDirection("ArrowLeft") === 0, "other keys are not marker keys");
 }
 
 console.log("self-check ok");

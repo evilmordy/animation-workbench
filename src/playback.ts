@@ -61,3 +61,45 @@ export function stepPlayhead(
   const limit = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0;
   return Math.min(limit, Math.max(0, next));
 }
+
+export type TimeMarker = { kind: "breakpoint" | "cue"; id: string; timeMs: number };
+
+/** 断点与参考分割合成一列按时间排序；同一时刻两者都有时只留断点。 */
+export function timeMarkers(
+  breakpoints: readonly { id: string; timeMs: number }[],
+  cues: readonly { id: string; timeMs: number }[],
+): TimeMarker[] {
+  const byTime = new Map<number, TimeMarker>();
+  for (const cue of cues) {
+    if (Number.isFinite(cue.timeMs) && !byTime.has(cue.timeMs)) {
+      byTime.set(cue.timeMs, { kind: "cue", id: cue.id, timeMs: cue.timeMs });
+    }
+  }
+  for (const point of breakpoints) {
+    if (Number.isFinite(point.timeMs)) {
+      byTime.set(point.timeMs, { kind: "breakpoint", id: point.id, timeMs: point.timeMs });
+    }
+  }
+  return [...byTime.values()].sort((left, right) => left.timeMs - right.timeMs);
+}
+
+/** 播放头之后 / 之前最近的标记；没有则 null（不循环）。 */
+export function adjacentMarker(
+  markers: readonly TimeMarker[],
+  playheadMs: number,
+  direction: -1 | 1,
+): TimeMarker | null {
+  const at = Number.isFinite(playheadMs) ? playheadMs : 0;
+  if (direction === 1) return markers.find((marker) => marker.timeMs > at) ?? null;
+  for (let i = markers.length - 1; i >= 0; i -= 1) {
+    if (markers[i].timeMs < at) return markers[i];
+  }
+  return null;
+}
+
+/** [ 上一个标记，] 下一个标记。按打出的字符判断，德式等布局上同一物理键是 ü / + 时不抢。 */
+export function markerJumpDirection(key: string): -1 | 0 | 1 {
+  if (key === "[") return -1;
+  if (key === "]") return 1;
+  return 0;
+}

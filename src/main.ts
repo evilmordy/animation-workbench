@@ -37,7 +37,7 @@ import { selectReadyJobs } from "./prompt-queue";
 import { createRunState } from "./run-state";
 import { createTimelineUi, type TimelineUi } from "./timeline-ui";
 import { byId, blocksShortcut, surfaceMessage } from "./dom";
-import { advancePlayhead, playheadForStart, stepDirection, stepPlayhead } from "./playback";
+import { adjacentMarker, advancePlayhead, markerJumpDirection, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
 import { isDesktop } from "./tauri";
 import { formatTime } from "./time";
 import type { Clip, HostToPreview, PreviewToHost, Project } from "./types";
@@ -569,6 +569,17 @@ function stepBy(direction: -1 | 1, large: boolean) {
   syncPlayhead();
 }
 
+/** [ / ] 跳到上一个 / 下一个时间标记（断点 + 参考分割）；无标记或已到头则不动。 */
+function jumpMarker(direction: -1 | 1) {
+  const target = adjacentMarker(timeMarkers(project.breakpoints, project.cues), playheadMs, direction);
+  if (!target) return;
+  if (target.kind === "breakpoint") {
+    selectBreakpoint(target.id);
+    return;
+  }
+  selectCue(target.id);
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable || target instanceof HTMLTextAreaElement) return true;
@@ -1011,6 +1022,13 @@ window.addEventListener("keydown", (event) => {
     if (isTypingTarget(event.target) || settingsLayerOpen()) return;
     event.preventDefault();
     stepBy(direction, event.shiftKey);
+    return;
+  }
+  const markerDirection = markerJumpDirection(event.key);
+  if (markerDirection !== 0 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing) {
+    if (isTypingTarget(event.target) || settingsLayerOpen()) return;
+    event.preventDefault();
+    jumpMarker(markerDirection);
     return;
   }
   if (blocksShortcut(event.target)) return;
