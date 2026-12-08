@@ -494,7 +494,9 @@ button { cursor: pointer; }
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
+/* 预览只用来看：点击穿透到 .frame，焦点不会掉进 iframe，工作台快捷键照常可用。 */
 .frame iframe {
+  pointer-events: none;
   width: 960px;
   height: 540px;
   border: 0;

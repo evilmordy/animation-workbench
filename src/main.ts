@@ -1211,6 +1211,12 @@ window.addEventListener("message", (event: MessageEvent) => {
 });
 
 iframe.addEventListener("load", () => sendFilm(true));
+
+// 预览 iframe 不吞快捷键：iframe 设了 pointer-events: none + tabindex="-1"，点击会落到 .frame。
+// 万一焦点仍在 iframe 上（例如里面的代码自己 focus），在 .frame 的 pointerdown 里把它 blur 掉，焦点回到工作台。
+frame.addEventListener("pointerdown", () => {
+  if (document.activeElement === iframe) iframe.blur();
+});
 new ResizeObserver(() => {
   fitFrame();
   timeline.paintRuler();

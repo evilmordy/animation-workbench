@@ -951,4 +951,15 @@ assert(exported.includes("root.textContent"), "export code");
   assert(html.includes('id="help-layer"') && html.includes('id="help-toggle"') && html.includes('id="help-list"'), "help overlay and topbar ? button exist");
 }
 
+{
+  // 预览 iframe 不吞快捷键：不进 Tab 序列，且点击穿透到 .frame（焦点不会掉进 iframe）。
+  const html = readFileSync(path.join(process.cwd(), "index.html"), "utf8");
+  const tag = html.match(/<iframe id="preview"[^>]*>/)?.[0] ?? "";
+  assert(tag.includes('tabindex="-1"'), "preview iframe has tabindex=-1");
+  assert(tag.includes('sandbox="allow-scripts"') && !tag.includes("allow-same-origin"), "preview iframe sandbox unchanged");
+  const css = readFileSync(path.join(process.cwd(), "src/style.css"), "utf8");
+  const rule = css.match(/\.frame iframe \{[^}]*\}/)?.[0] ?? "";
+  assert(/pointer-events:\s*none/.test(rule), "preview iframe lets pointer events through to .frame");
+}
+
 console.log("self-check ok");
