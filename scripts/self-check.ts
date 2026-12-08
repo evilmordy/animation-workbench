@@ -50,6 +50,7 @@ import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { APP_TITLE, documentTitleFor } from "../src/desktop-workspace";
 import { NO_FILM_CODE_MESSAGE, SHORTCUT_HELP_ROWS, copyCodeStatus, hasFilmCode, helpKeyAction, isDeleteSelectionKey, isHelpToggleKey, writeClipboardText } from "../src/shortcuts";
+import { TIMELINE_ZOOM_MAX, TIMELINE_ZOOM_MIN, TIMELINE_ZOOM_STEPS, clampTimelineZoom, scrollLeftForZoomAnchor, timeFromTrackX, zoomAfterWheel } from "../src/timeline-ui";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -1129,6 +1130,104 @@ assert(exported.includes("root.textContent"), "export code");
   assert((html.match(/class="time-jump-input[ "]/g) ?? []).length === 2, "two inline time inputs exist");
   const labels = SHORTCUT_HELP_ROWS.map((row) => `${row.keys.join(" ")} ${row.label}`).join("\n");
   assert(labels.includes("点击时间 可输入精确位置"), "shortcut help mentions clicking the time to type an exact position");
+}
+
+
+{
+  // 时间轴滚轮缩放：倍率夹取、档位、锚点 scrollLeft、zoom≠1 时 clientX→时间。
+  assert(TIMELINE_ZOOM_MIN === 1 && TIMELINE_ZOOM_MAX === 8, "timeline zoom range is 1×～8×");
+  assert(TIMELINE_ZOOM_STEPS[0] === 1 && TIMELINE_ZOOM_STEPS[TIMELINE_ZOOM_STEPS.length - 1] === 8, "zoom steps start at 1 and end at 8");
+  assert(clampTimelineZoom(0) === 1 && clampTimelineZoom(-3) === 1, "zoom below min clamps to 1");
+  assert(clampTimelineZoom(99) === 8 && clampTimelineZoom(8.1) === 8, "zoom above max clamps to 8");
+  assert(clampTimelineZoom(2.5) === 2.5, "in-range zoom unchanged");
+  assert(clampTimelineZoom(Number.NaN) === 1 && clampTimelineZoom(Number.POSITIVE_INFINITY) === 1, "non-finite zoom clamps to min");
+  assert(zoomAfterWheel(1, -100) === 1.25, "wheel up from 1× goes to 1.25×");
+  assert(zoomAfterWheel(1.25, -1) === 1.5, "wheel up steps to next zoom");
+  assert(zoomAfterWheel(8, -1) === 8, "wheel up at max stays 8×");
+  assert(zoomAfterWheel(1.25, 1) === 1, "wheel down steps to previous zoom");
+  assert(zoomAfterWheel(1, 1) === 1, "wheel down at min stays 1×");
+  assert(zoomAfterWheel(2.2, -1) === 2.5, "between steps: wheel up picks next higher step");
+  assert(zoomAfterWheel(2.2, 1) === 2, "between steps: wheel down picks next lower step");
+  assert(zoomAfterWheel(2, 0) === 2, "zero deltaY leaves zoom unchanged");
+
+  // 指针在可视区中点：1×→2× 时 scrollLeft 应变为半个视口，中点时间不变。
+  assert(
+    scrollLeftForZoomAnchor({ viewportWidth: 1000, oldZoom: 1, newZoom: 2, scrollLeft: 0, pointerOffsetX: 500 }) === 500,
+    "zoom 1→2 at center anchors with scrollLeft 500",
+  );
+  assert(
+    scrollLeftForZoomAnchor({ viewportWidth: 1000, oldZoom: 2, newZoom: 1, scrollLeft: 500, pointerOffsetX: 500 }) === 0,
+    "zoom 2→1 at center returns scrollLeft 0",
+  );
+  // 指针贴左缘放大：锚在内容起点附近，scroll 仍为 0。
+  assert(
+    scrollLeftForZoomAnchor({ viewportWidth: 800, oldZoom: 1, newZoom: 4, scrollLeft: 0, pointerOffsetX: 0 }) === 0,
+    "zoom in at left edge keeps scrollLeft 0",
+  );
+  // 指针贴右缘、已滚到头：缩小时夹到 maxScroll。
+  assert(
+    scrollLeftForZoomAnchor({ viewportWidth: 1000, oldZoom: 4, newZoom: 2, scrollLeft: 3000, pointerOffsetX: 1000 }) === 1000,
+    "zoom out clamps scrollLeft to new max",
+  );
+  assert(
+    scrollLeftForZoomAnchor({ viewportWidth: 0, oldZoom: 1, newZoom: 2, scrollLeft: 0, pointerOffsetX: 0 }) === 0,
+    "zero viewport yields scrollLeft 0",
+  );
+
+  // zoom=2、scrollLeft=500、视口宽 1000 → contentLeft = trackLeft - 500。
+  // 点视口中点（相对 track 左 +500）应对应内容 1000/2000 = 一半时长。
+  assert(
+    timeFromTrackX({ clientX: 1500, contentLeft: 500, contentWidth: 2000, durationMs: 12000 }) === 6000,
+    "zoom 2 scrolled: mid viewport maps to mid duration",
+  );
+  assert(
+    timeFromTrackX({ clientX: 500, contentLeft: 500, contentWidth: 2000, durationMs: 12000 }) === 0,
+    "content left edge maps to 0",
+  );
+  assert(
+    timeFromTrackX({ clientX: 2500, contentLeft: 500, contentWidth: 2000, durationMs: 12000 }) === 12000,
+    "content right edge maps to duration",
+  );
+  assert(
+    timeFromTrackX({ clientX: 1000, contentLeft: 0, contentWidth: 1000, durationMs: 10000 }) === 10000,
+    "zoom 1 right edge maps to duration",
+  );
+  assert(timeFromTrackX({ clientX: 100, contentLeft: 0, contentWidth: 0, durationMs: 12000 }) === 0, "zero content width → 0");
+  assert(timeFromTrackX({ clientX: 100, contentLeft: 0, contentWidth: 1000, durationMs: 0 }) === 0, "zero duration → 0");
+
+  // 锚点换算：放大前后同一 pointerOffset 应对同一时间（用 timeFromTrackX 模拟）。
+  {
+    const viewport = 1000;
+    const duration = 10000;
+    const pointerOffsetX = 400;
+    const oldZoom = 1;
+    const newZoom = 2;
+    const oldScroll = 0;
+    const oldContentLeft = 0; // trackLeft=0
+    const oldTime = timeFromTrackX({
+      clientX: pointerOffsetX,
+      contentLeft: oldContentLeft - oldScroll,
+      contentWidth: viewport * oldZoom,
+      durationMs: duration,
+    });
+    const newScroll = scrollLeftForZoomAnchor({
+      viewportWidth: viewport,
+      oldZoom,
+      newZoom,
+      scrollLeft: oldScroll,
+      pointerOffsetX,
+    });
+    const newTime = timeFromTrackX({
+      clientX: pointerOffsetX,
+      contentLeft: 0 - newScroll,
+      contentWidth: viewport * newZoom,
+      durationMs: duration,
+    });
+    assert(oldTime === 4000 && newTime === 4000, `anchor keeps time under pointer (old=${oldTime}, new=${newTime})`);
+  }
+
+  const labels = SHORTCUT_HELP_ROWS.map((row) => `${row.keys.join(" ")} ${row.label}`).join("\n");
+  assert(labels.includes("Ctrl/Cmd + 滚轮 时间轴横向缩放"), "shortcut help mentions timeline ctrl/cmd wheel zoom");
 }
 
 console.log("self-check ok");
