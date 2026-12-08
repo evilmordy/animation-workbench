@@ -73,36 +73,124 @@ pub fn extract_code(raw: &str) -> String {
     }
 }
 
-fn unwrap_function(code: &str) -> String {
-    let trimmed = code.trim();
-    let mut rest = trimmed;
+fn unwrap_named_function(code: &str) -> Option<String> {
+    let mut rest = code;
     if let Some(stripped) = rest.strip_prefix("export default ") {
         rest = stripped.trim_start();
     }
     if let Some(stripped) = rest.strip_prefix("async ") {
         rest = stripped.trim_start();
     }
-    let Some(after) = rest.strip_prefix("function") else {
-        return trimmed.to_string();
-    };
-    let after = after.trim_start();
-    let Some(open) = after.find('(') else {
-        return trimmed.to_string();
-    };
-    let Some(close) = after[open..].find(')') else {
-        return trimmed.to_string();
-    };
+    let after = rest.strip_prefix("function")?.trim_start();
+    let open = after.find('(')?;
+    let close = after[open..].find(')')?;
     let after_params = after[open + close + 1..].trim_start();
-    let Some(body) = after_params.strip_prefix('{') else {
-        return trimmed.to_string();
-    };
-    let Some(end) = body.rfind('}') else {
-        return trimmed.to_string();
-    };
+    let body = after_params.strip_prefix('{')?;
+    let end = body.rfind('}')?;
     if !body[end + 1..].trim().is_empty() {
-        return trimmed.to_string();
+        return None;
     }
-    body[..end].trim().to_string()
+    Some(body[..end].trim().to_string())
+}
+
+fn unwrap_arrow_function(code: &str) -> Option<String> {
+    let bytes = code.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    let start = |word: &str| -> bool {
+        code.get(index..).is_some_and(|slice| {
+            slice.starts_with(word)
+                && slice
+                    .as_bytes()
+                    .get(word.len())
+                    .is_some_and(|byte| byte.is_ascii_whitespace())
+        })
+    };
+    if start("const") {
+        index += 5;
+    } else if start("let") {
+        index += 3;
+    } else if start("var") {
+        index += 3;
+    } else {
+        return None;
+    }
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if index >= bytes.len() || !(bytes[index].is_ascii_alphabetic() || bytes[index] == b'_' || bytes[index] == b'$') {
+        return None;
+    }
+    index += 1;
+    while index < bytes.len()
+        && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_' || bytes[index] == b'$')
+    {
+        index += 1;
+    }
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if index >= bytes.len() || bytes[index] != b'=' {
+        return None;
+    }
+    index += 1;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if code.get(index..).is_some_and(|slice| slice.starts_with("async")) {
+        let after = index + 5;
+        if code
+            .as_bytes()
+            .get(after)
+            .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'(')
+        {
+            index = after;
+            while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+                index += 1;
+            }
+        }
+    }
+    if index >= bytes.len() || bytes[index] != b'(' {
+        return None;
+    }
+    let close = code[index..].find(')')?;
+    index = index + close + 1;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if !code.get(index..).is_some_and(|slice| slice.starts_with("=>")) {
+        return None;
+    }
+    index += 2;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if index >= bytes.len() || bytes[index] != b'{' {
+        return None;
+    }
+    let body = &code[index + 1..];
+    let end = body.rfind('}')?;
+    let mut trailing = body[end + 1..].trim();
+    if trailing.starts_with(';') {
+        trailing = trailing[1..].trim();
+    }
+    if !trailing.is_empty() {
+        return None;
+    }
+    Some(body[..end].trim().to_string())
+}
+
+fn unwrap_function(code: &str) -> String {
+    let trimmed = code.trim();
+    if let Some(body) = unwrap_named_function(trimmed) {
+        return body;
+    }
+    if let Some(body) = unwrap_arrow_function(trimmed) {
+        return body;
+    }
+    trimmed.to_string()
 }
 
 pub fn prepare_code(raw: &str) -> String {
@@ -209,4 +297,19 @@ pub fn extract_cues(raw: &str) -> Option<Vec<CueDraft>> {
         return None;
     }
     parse_cues(&trimmed[start..=end])
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{finalize_code, prepare_code};
+
+    #[test]
+    fn unwraps_arrow_like_frontend() {
+        let wrapped = "const run = (root) => {\n  root.textContent = \"ok\";\n  return root;\n};";
+        let prepared = prepare_code(wrapped);
+        assert!(prepared.contains("root.textContent"));
+        assert!(!prepared.contains("const run"));
+        assert!(finalize_code(wrapped).is_ok());
+    }
 }
