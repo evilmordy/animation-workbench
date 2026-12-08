@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { finalizeModelCode, prepareSegmentCode } from "../src/code";
 import { buildFilmHtml } from "../src/export";
+import { runFilmFixtures } from "../src/film-fixtures";
 import { timelineCoverageProblem } from "../src/timeline";
 import { findBannedLibrary } from "../src/guard";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
@@ -645,44 +646,17 @@ assert(
 
 
 {
-  const early = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\nreturn tl;", [
-    { timeMs: 0, title: "开场" },
-    { timeMs: 25000, title: "前段" },
-  ]);
-  assert(early && early.includes("参考分割"), "timeline cues reject");
-  const empty = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\ntl.add(box, { x: 2, duration: 800 }, 100000);\nreturn tl;", []);
-  assert(empty && empty.includes("参考分割为空"), "timeline empty cues reject");
-  const short = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\nreturn tl;", [
-    { timeMs: 0, title: "开场" },
-    { timeMs: 30000, title: "展开" },
-    { timeMs: 60000, title: "深入" },
-    { timeMs: 100000, title: "收尾" },
-  ]);
-  assert(short && short.includes("时间轴"), "timeline code reject");
+  const { ok, results } = runFilmFixtures();
+  assert(ok, results.filter((item) => !item.ok).map((item) => `${item.id}: ${item.detail}`).join("; ") || "film fixtures failed");
+  assert(results.some((item) => item.id === "bad-missing-createTimeline" && item.ok), "fixture missing createTimeline");
+  assert(results.some((item) => item.id === "bad-single-duration-blanket" && item.ok), "fixture blanket");
+  assert(results.some((item) => item.id === "bad-cues-clustered-in-first-30s" && item.ok), "fixture early cues");
+  assert(results.some((item) => item.id === "bad-cues-sparse" && item.ok), "fixture sparse");
+  assert(results.some((item) => item.id === "bad-cues-empty" && item.ok), "fixture empty");
+  assert(results.some((item) => item.id === "good-spread-multistep" && item.ok), "fixture good");
+  // 保留一条直接调用，防止夹具模块与 timeline API 脱节
   const missing = timelineCoverageProblem(12000, "root.appendChild(document.createElement(\"div\"));\nreturn root;", []);
-  assert(missing && missing.includes("createTimeline"), "timeline requires createTimeline");
-  const blanket = timelineCoverageProblem(
-    120000,
-    "const tl = createTimeline({ autoplay: false });\ntl.add(box, { opacity: 1, duration: 100000 }, 0);\nreturn tl;",
-    [],
-  );
-  assert(blanket && blanket.includes("单段 duration") && blanket.includes("100000"), "timeline rejects blanket duration");
-  const sparse = timelineCoverageProblem(
-    120000,
-    "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\ntl.add(box, { x: 2, duration: 800 }, 100000);\nreturn tl;",
-    [
-      { timeMs: 0, title: "开场" },
-      { timeMs: 100000, title: "收尾" },
-    ],
-  );
-  assert(sparse && sparse.includes("参考分割只有") && sparse.includes("至少需要 4"), "timeline rejects sparse cues");
-  const ok = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\ntl.add(box, { x: 2, duration: 800 }, 100000);\nreturn tl;", [
-    { timeMs: 0, title: "开场" },
-    { timeMs: 30000, title: "展开" },
-    { timeMs: 60000, title: "深入" },
-    { timeMs: 100000, title: "收尾" },
-  ]);
-  assert(!ok, "timeline accepts spread");
+  assert(missing && missing.includes("createTimeline"), "timeline API still rejects missing createTimeline");
 }
 
 console.log("self-check ok");

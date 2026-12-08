@@ -10,6 +10,7 @@ import {
   type ModelTurn,
 } from "../src/harness";
 import { finishedStatus } from "../src/messages";
+import { runFilmFixtures } from "../src/film-fixtures";
 import { scanTimelineExtentMs, timelineCoverageProblem } from "../src/timeline";
 import { applyPatches, parsePatches } from "../src/patch";
 import { checkStructure } from "../src/syntax";
@@ -523,6 +524,24 @@ await check("unscannable relative marker is not false-rejected", () => {
 });
 
 
+
+
+await check("film fixtures stay red/green", () => {
+  const { ok, results } = runFilmFixtures();
+  assert(ok, results.filter((item) => !item.ok).map((item) => `${item.id}: ${item.detail}`).join("; ") || "fixtures failed");
+  assert(results.length >= 6, "fixture count");
+  const ids = new Set(results.map((item) => item.id));
+  for (const id of [
+    "bad-missing-createTimeline",
+    "bad-single-duration-blanket",
+    "bad-cues-clustered-in-first-30s",
+    "bad-cues-sparse",
+    "bad-cues-empty",
+    "good-spread-multistep",
+  ]) {
+    assert(ids.has(id), `missing fixture ${id}`);
+  }
+});
 
 await check("summarizeFailure keeps concrete numbers", () => {
   const message = summarizeFailure(
