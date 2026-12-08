@@ -24,9 +24,12 @@ import {
   setSkills,
 } from "./model";
 import type { SkillInfo } from "./skills";
+import { buildFilmHtml } from "./export";
 import {
   clearDesktopProject,
   clearStoredProject,
+  exportDesktopFilm,
+  getWorkspacePath,
   loadDesktopProject,
   loadProject,
   openDesktopFile,
@@ -113,12 +116,14 @@ const fileSlot = byId<HTMLDivElement>("file-slot");
 const openButton = byId<HTMLButtonElement>("open-project");
 const saveButton = byId<HTMLButtonElement>("save-project");
 const saveAsButton = byId<HTMLButtonElement>("save-project-as");
+const exportButton = byId<HTMLButtonElement>("export-film");
 const skillList = byId<HTMLDivElement>("skill-list");
 const skillsRefresh = byId<HTMLButtonElement>("skills-refresh");
 const skillsPath = byId<HTMLParagraphElement>("skills-path");
 
 const desktop = isDesktop();
 let desktopReady = !desktop;
+let workspacePath: string | null = null;
 let project: Project = desktop ? createDefaultProject() : loadProject();
 let panel: "film" | "point" | "clip" = "film";
 let breakpointId: string | null = null;
@@ -1331,6 +1336,7 @@ resetButton.addEventListener("click", () => {
         setStatus("无法保存", "error");
         return;
       }
+      workspacePath = null;
       adoptProject(createDefaultProject());
       return;
     }
@@ -1338,6 +1344,14 @@ resetButton.addEventListener("click", () => {
     adoptProject(loadProject());
   })();
 });
+
+async function refreshWorkspacePath() {
+  if (!desktop) {
+    workspacePath = null;
+    return;
+  }
+  workspacePath = await getWorkspacePath();
+}
 
 async function onOpenProject() {
   if (!desktop || openButton.disabled) return;
@@ -1347,7 +1361,8 @@ async function onOpenProject() {
     if (!opened) return;
     adoptProject(opened);
     await flushDesktopSave();
-    setStatus("已打开", "ok");
+    await refreshWorkspacePath();
+    setStatus(workspacePath ? `已打开工作区` : "已打开", "ok");
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法打开", "error");
   }
@@ -1359,9 +1374,27 @@ async function onSaveProject(saveAs: boolean) {
   await flushDesktopSave();
   try {
     const saved = await saveDesktopFile(project, saveAs);
-    if (saved) setStatus("已保存", "ok");
+    if (saved) {
+      await refreshWorkspacePath();
+      setStatus("已保存", "ok");
+    }
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法保存", "error");
+  }
+}
+
+async function onExportFilm() {
+  if (!desktop || exportButton.disabled) return;
+  if (!project.code.trim()) {
+    setStatus("还没有成片代码", "error");
+    return;
+  }
+  await flushDesktopSave();
+  try {
+    const path = await exportDesktopFilm(buildFilmHtml(project));
+    if (path) setStatus("已导出成片", "ok");
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "无法导出", "error");
   }
 }
 
@@ -1373,6 +1406,9 @@ saveButton.addEventListener("click", () => {
 });
 saveAsButton.addEventListener("click", () => {
   void onSaveProject(true);
+});
+exportButton.addEventListener("click", () => {
+  void onExportFilm();
 });
 
 window.addEventListener("keydown", (event) => {
@@ -1438,6 +1474,7 @@ function enableFileButtons() {
   openButton.disabled = false;
   saveButton.disabled = false;
   saveAsButton.disabled = false;
+  exportButton.disabled = false;
 }
 
 function refreshKeyStatus(): Promise<void> {
@@ -1462,6 +1499,7 @@ if (desktop) {
       desktopReady = true;
       enableFileButtons();
     }
+    await refreshWorkspacePath();
     syncProject();
     await refreshKeyStatus();
     await refreshSkills();

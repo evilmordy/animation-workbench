@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { finalizeModelCode, prepareSegmentCode } from "../src/code";
+import { buildFilmHtml } from "../src/export";
 import { findBannedLibrary } from "../src/guard";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
 import { MIN_CLIP_MS, MIN_GAP_MS } from "../src/constants";
@@ -121,6 +122,8 @@ const fenced = prepareSegmentCode("说明\n```js\nconst box = 1;\nreturn box;\n`
 assert(fenced === "const box = 1;\nreturn box;", "extract fence");
 const unwrapped = prepareSegmentCode("function segment(root) {\n  return root;\n}");
 assert(unwrapped === "return root;", "unwrap");
+const arrowUnwrapped = prepareSegmentCode("const run = (root) => {\n  return root;\n};");
+assert(arrowUnwrapped === "return root;", "unwrap arrow");
 
 const valid = `
 const box = document.createElement("div");
@@ -594,3 +597,18 @@ assert(
 );
 
 console.log("self-check ok");
+
+const exported = buildFilmHtml({
+  version: 2,
+  durationMs: 2000,
+  prompt: "",
+  code: "root.textContent = 'ok';\nreturn root;",
+  cues: [],
+  breakpoints: [],
+  clips: [],
+  skills: [],
+});
+assert(exported.includes("<!doctype html>"), "export html shell");
+assert(exported.includes("cdn.jsdelivr.net/npm/animejs"), "export anime");
+assert(exported.includes("root.textContent"), "export code");
+
