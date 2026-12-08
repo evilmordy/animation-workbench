@@ -20,6 +20,7 @@ fn main() {
             "save_project_as",
             "export_film_html",
             "read_workspace_file",
+            "list_workspace_files",
             "list_skills",
             "skills_dir",
         ]));

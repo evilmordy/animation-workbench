@@ -54,6 +54,15 @@ pub struct WorkspaceFile {
     pub mime: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceEntry {
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+    pub file_kind: Option<String>,
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
@@ -594,4 +603,73 @@ pub fn read_workspace_file(
         base64: None,
         mime: mime.map(str::to_string),
     })
+}
+
+#[tauri::command]
+pub fn list_workspace_files(
+    session: tauri::State<'_, Session>,
+    relative_dir: Option<String>,
+) -> Result<Vec<WorkspaceEntry>, CommandError> {
+    const MAX_ENTRIES: usize = 200;
+    let root = lock(&session.workspace_dir)
+        .clone()
+        .ok_or_else(|| CommandError::new("未打开工作区", "no_workspace"))?;
+    let rel = relative_dir.unwrap_or_default().trim().replace('\\', "/");
+    let dir = if rel.is_empty() {
+        root.clone()
+    } else {
+        resolve_under_workspace(&root, &rel)?
+    };
+    let meta = std::fs::metadata(&dir).map_err(|_| CommandError::new("无法读取", "io"))?;
+    if !meta.is_dir() {
+        return Err(CommandError::new("无法读取", "bad_path"));
+    }
+    let mut entries = Vec::new();
+    let reader = std::fs::read_dir(&dir).map_err(|_| CommandError::new("无法读取", "io"))?;
+    for item in reader {
+        if entries.len() >= MAX_ENTRIES {
+            break;
+        }
+        let Ok(item) = item else {
+            continue;
+        };
+        let name = item.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = item.file_type() else {
+            continue;
+        };
+        let child_rel = if rel.is_empty() {
+            name.to_string()
+        } else {
+            format!("{rel}/{name}")
+        };
+        if file_type.is_dir() {
+            entries.push(WorkspaceEntry {
+                path: child_rel,
+                name: name.to_string(),
+                kind: "dir".to_string(),
+                file_kind: None,
+            });
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        let (file_kind, _) = asset_kind(&item.path());
+        entries.push(WorkspaceEntry {
+            path: child_rel,
+            name: name.to_string(),
+            kind: "file".to_string(),
+            file_kind: Some(file_kind.to_string()),
+        });
+    }
+    entries.sort_by(|a, b| match (a.kind.as_str(), b.kind.as_str()) {
+        ("dir", "file") => std::cmp::Ordering::Less,
+        ("file", "dir") => std::cmp::Ordering::Greater,
+        _ => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+    });
+    Ok(entries)
 }
