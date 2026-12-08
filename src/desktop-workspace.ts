@@ -15,6 +15,14 @@ import {
   type WorkspaceEntry,
 } from "./storage";
 
+export const APP_TITLE = "动画工作台";
+
+/** 标签页 / 窗口标题：有工作区名时「{name} · 动画工作台」，否则「动画工作台」。 */
+export function documentTitleFor(workspaceName: string | null | undefined): string {
+  const name = workspaceName?.trim() ?? "";
+  return name ? `${name} · ${APP_TITLE}` : APP_TITLE;
+}
+
 export type WorkspaceTone = "info" | "ok" | "error" | "";
 
 export type DesktopWorkspace = {
@@ -207,7 +215,14 @@ Shift+点击插入路径到 Prompt`;
     }
   }
 
+  /** 与顶栏工作区 chip 同名；没有工作区时为 null。 */
+  function displayName(): string | null {
+    if (!host.desktop || !workspacePath) return null;
+    return workspaceName || workspacePath.split(/[/\\]/).filter(Boolean).pop() || "工作区";
+  }
+
   function paintChip() {
+    document.title = documentTitleFor(displayName());
     if (!host.desktop) {
       workspaceChip.hidden = true;
       return;
@@ -218,7 +233,7 @@ Shift+点击插入路径到 Prompt`;
       workspaceChip.title = "";
       return;
     }
-    const label = workspaceName || workspacePath.split(/[/\\]/).filter(Boolean).pop() || "工作区";
+    const label = displayName() ?? "工作区";
     workspaceChip.hidden = false;
     workspaceChip.textContent = label;
     workspaceChip.title = `${workspacePath}
@@ -372,6 +387,8 @@ Shift+点击插入路径到 Prompt`;
     workspaceOpenFilm.addEventListener("click", () => {
       void openExportedFilm();
     });
+    // 页面初始先设一次标题（没有工作区时为「动画工作台」）。
+    document.title = documentTitleFor(displayName());
     workspaceChip.addEventListener("click", () => {
       const path = workspacePath;
       if (!path) return;

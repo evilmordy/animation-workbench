@@ -25,6 +25,8 @@ export type TimelineUiHost = {
   persist: () => void;
   setStatus: (message: string, tone: TimelineTone) => void;
   syncPlayhead: () => void;
+  /** 在刻度/参考行点或拖动定位播放头前先暂停，避免播放中的 rAF 把刚挪的播放头冲掉。 */
+  stopPlaying?: () => void;
   paintInspector: () => void;
   showFilm: () => void;
   selectBreakpoint: (id: string) => void;
@@ -373,6 +375,7 @@ export function createTimelineUi(host: TimelineUiHost): TimelineUi {
       host.track.removeEventListener("pointercancel", up);
       if (moved) apply(ev.clientX, ev.altKey);
     };
+    host.stopPlaying?.();
     apply(event.clientX, event.altKey);
     host.track.addEventListener("pointermove", move);
     host.track.addEventListener("pointerup", up);

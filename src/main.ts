@@ -14,7 +14,7 @@ import {
   setSkills,
 } from "./model";
 import { createCodeHistory, type CodeSnapshot } from "./history";
-import { createSaveState } from "./save-state";
+import { createSaveState, shouldWarnBeforeLeave } from "./save-state";
 import type { SkillInfo } from "./skills";
 import { buildFilmHtml } from "./export";
 import {
@@ -525,6 +525,7 @@ timeline = createTimelineUi({
   persist,
   setStatus,
   syncPlayhead,
+  stopPlaying,
   paintInspector,
   showFilm,
   selectBreakpoint,
@@ -1015,6 +1016,13 @@ exportButton.addEventListener("click", () => {
   void onExportFilm();
 });
 workspace.bind();
+
+// 有未确认落盘的改动时，关闭 / 刷新页面前提示（浏览器标准离开提示；桌面端挂着也无妨）。
+window.addEventListener("beforeunload", (event) => {
+  if (!shouldWarnBeforeLeave(saveState.label())) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
 
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {

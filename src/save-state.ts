@@ -38,3 +38,8 @@ export function createSaveState(): SaveState {
     },
   };
 }
+
+/** 关闭 / 刷新页面前是否弹离开提示：只有顶栏显示「未保存」时拦；打开 / 清空 / adopt 后为空不拦。 */
+export function shouldWarnBeforeLeave(label: SaveLabel): boolean {
+  return label === "未保存";
+}
