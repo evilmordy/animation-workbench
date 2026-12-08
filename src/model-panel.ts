@@ -9,6 +9,7 @@ import {
   type ProviderInfo,
   type ProviderList,
 } from "./api";
+import { byId } from "./dom";
 import { activeGate, normalizeBaseUrl } from "./providers";
 
 export type ModelGate = {
@@ -23,11 +24,6 @@ export type ModelPanel = {
   toggle(): void;
 };
 
-function byId<T extends HTMLElement>(id: string): T {
-  const node = document.querySelector<T>(`#${id}`);
-  if (!node) throw new Error(`页面缺少 #${id}`);
-  return node;
-}
 
 function looksLocal(baseUrl: string): boolean {
   try {
