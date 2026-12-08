@@ -589,7 +589,8 @@ assert(
   capability.permissions.includes("allow-list-providers") &&
     capability.permissions.includes("allow-save-provider") &&
     capability.permissions.includes("allow-list-skills") &&
-    capability.permissions.includes("allow-skills-dir"),
+    capability.permissions.includes("allow-skills-dir") &&
+    capability.permissions.includes("allow-list-workspace-files"),
   "provider and skill permissions",
 );
 assert(
