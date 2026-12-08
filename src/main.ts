@@ -14,6 +14,7 @@ import {
   setSkills,
 } from "./model";
 import { createCodeHistory } from "./history";
+import { createSaveState } from "./save-state";
 import type { SkillInfo } from "./skills";
 import { buildFilmHtml } from "./export";
 import {
@@ -87,6 +88,7 @@ const deleteButton = byId<HTMLButtonElement>("delete-breakpoint");
 const durationInput = byId<HTMLInputElement>("duration");
 const resetButton = byId<HTMLButtonElement>("reset");
 const statusEl = byId<HTMLParagraphElement>("status");
+const saveStateEl = byId<HTMLSpanElement>("save-state");
 const apiChip = byId<HTMLButtonElement>("api-chip");
 const apiLabel = byId<HTMLSpanElement>("api-chip-label");
 const fileSlot = byId<HTMLDivElement>("file-slot");
@@ -111,7 +113,8 @@ let looping = false;
 let clearing = false;
 const selectedJobs = new Set<string>();
 const runState = createRunState();
-const codeHistory = createCodeHistory(1);
+const codeHistory = createCodeHistory(10);
+const saveState = createSaveState();
 
 function startPendingWatch(label: string) {
   runState.startWatch(label, setStatus);
@@ -191,30 +194,50 @@ function openApiPop() {
 let desktopTimer = 0;
 let desktopChain: Promise<void> = Promise.resolve();
 
+function paintSaveState() {
+  const label = saveState.label();
+  saveStateEl.hidden = label === "";
+  saveStateEl.textContent = label;
+  saveStateEl.dataset.state = label === "未保存" ? "dirty" : "saved";
+}
+
 function queueDesktopSave(snapshot: Project): Promise<void> {
+  const version = saveState.version();
   desktopChain = desktopChain
     .then(() => saveDesktopProject(snapshot))
+    .then(() => {
+      saveState.confirm(version);
+      paintSaveState();
+    })
     .catch(() => {
       setStatus("无法保存", "error");
+      paintSaveState();
     });
   return desktopChain;
 }
 
 function persist() {
   if (clearing) return;
+  saveState.touch();
   if (desktop) {
-    if (!desktopReady) return;
+    if (!desktopReady) {
+      paintSaveState();
+      return;
+    }
     window.clearTimeout(desktopTimer);
     desktopTimer = window.setTimeout(() => {
       void queueDesktopSave(project);
     }, 200);
+    paintSaveState();
     return;
   }
   try {
     saveProject(project);
+    saveState.confirm(saveState.version());
   } catch {
     setStatus("无法保存", "error");
   }
+  paintSaveState();
 }
 
 async function flushDesktopSave() {
@@ -235,6 +258,8 @@ function adoptProject(next: Project) {
   invalidateRequests();
   selectedJobs.clear();
   codeHistory.clear();
+  saveState.reset();
+  paintSaveState();
   inspector.resetPromptCache();
   syncProject();
 }
@@ -868,8 +893,11 @@ async function onSaveProject(saveAs: boolean) {
   if (!desktop || button.disabled) return;
   await flushDesktopSave();
   try {
+    const version = saveState.version();
     const saved = await saveDesktopFile(project, saveAs);
     if (saved) {
+      saveState.confirm(version);
+      paintSaveState();
       await workspace.refreshPath();
       setStatus(workspace.path() ? `已保存：${workspace.path()}` : "已保存", "ok");
     }
@@ -1052,6 +1080,9 @@ if (desktop) {
     }
     await workspace.refreshPath();
     syncProject();
+    // 启动读取覆盖了内存项目；之前若有改动标记，一并清掉。
+    saveState.reset();
+    paintSaveState();
     // 恢复后立刻落盘，空目录也会写出 project.json，并与应用数据备份对齐。
     await flushDesktopSave();
     if (bootMessage) setStatus(bootMessage, bootTone === "ok" ? "ok" : "error");

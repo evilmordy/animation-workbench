@@ -43,6 +43,7 @@ import { DEEPSEEK_MODEL, DEEPSEEK_URL, extractMessageContent, parseGenerateReque
 import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
 import { createCodeHistory } from "../src/history";
+import { createSaveState } from "../src/save-state";
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
@@ -690,6 +691,38 @@ assert(
   history.push({ code: "c", cues: [] });
   history.clear();
   assert(!history.canUndo() && history.undo() === null, "history clear");
+}
+
+{
+  // 默认 10 步：推 12 次只留最近 10 个，超出丢最旧。
+  const history = createCodeHistory();
+  for (let i = 1; i <= 12; i += 1) history.push({ code: `v${i}`, cues: [] });
+  const undone: string[] = [];
+  for (let snapshot = history.undo(); snapshot; snapshot = history.undo()) undone.push(snapshot.code);
+  assert(undone.length === 10, "history default depth 10");
+  assert(undone[0] === "v12" && undone[9] === "v3", "history drops oldest beyond 10");
+  const capped = createCodeHistory(50);
+  for (let i = 1; i <= 12; i += 1) capped.push({ code: `v${i}`, cues: [] });
+  let count = 0;
+  while (capped.undo()) count += 1;
+  assert(count === 10, "history limit capped at 10");
+}
+
+{
+  const state = createSaveState();
+  assert(state.label() === "", "save state starts hidden");
+  const first = state.touch();
+  assert(state.label() === "未保存", "save state dirty after edit");
+  state.confirm(first);
+  assert(state.label() === "已保存", "save state saved after write");
+  state.touch();
+  state.confirm(first);
+  assert(state.label() === "未保存", "stale write does not mark saved");
+  state.confirm(state.version());
+  assert(state.label() === "已保存", "latest write marks saved");
+  state.touch();
+  state.reset();
+  assert(state.label() === "", "save state reset hides");
 }
 
 {

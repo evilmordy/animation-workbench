@@ -13,6 +13,7 @@
       <header class="topbar">
         <div class="brand">动画工作台</div>
         <span id="workspace-chip" class="workspace-chip" hidden title=""></span>
+        <span id="save-state" class="save-state" role="status" hidden></span>
         <div class="api-slot" id="api-slot">
           <button id="api-chip" type="button" class="api-chip" hidden aria-expanded="false" aria-controls="settings-panel" aria-label="设置">
             <span class="led" aria-hidden="true"></span>
@@ -99,7 +100,7 @@
             <button id="revise" type="button" class="btn btn-primary" hidden>修改</button>
             <button id="run-queue" type="button" class="btn btn-ghost" hidden title="按时间顺序排队修改勾选项">一并发</button>
             <button id="cancel-run" type="button" class="btn btn-ghost" hidden title="取消当前生成或队列">取消</button>
-            <button id="undo-code" type="button" class="btn btn-ghost" disabled title="撤销上一次生成或修改（Ctrl+Z）">撤销</button>
+            <button id="undo-code" type="button" class="btn btn-ghost" disabled title="撤销上一次生成或修改，最多 10 步（Ctrl+Z）">撤销</button>
             <button id="delete-breakpoint" type="button" class="btn btn-ghost" hidden>删除</button>
             <p id="status" class="status" role="status"></p>
           </div>

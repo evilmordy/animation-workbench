@@ -16,8 +16,8 @@ function cloneCues(cues: readonly Cue[]): Cue[] {
   return cues.map((cue) => ({ id: cue.id, timeMs: cue.timeMs, title: cue.title }));
 }
 
-/** 生成 / 修改 / 片段修改写入前压栈；默认一步撤销。 */
-export function createCodeHistory(limit = 1): CodeHistory {
+/** 生成 / 修改 / 片段修改写入前压栈；最多 10 步撤销，超出丢最旧。 */
+export function createCodeHistory(limit = 10): CodeHistory {
   const depth = Math.max(1, Math.min(10, Math.floor(limit)));
   const stack: CodeSnapshot[] = [];
 
