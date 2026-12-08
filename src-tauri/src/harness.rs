@@ -9,6 +9,7 @@ use crate::film::{self, CueDraft};
 use crate::patch::{self, Patch};
 use crate::prompt::{self, SYSTEM_PROMPT};
 use crate::skills::{self, SkillText};
+use crate::timeline;
 
 pub const MAX_STEPS: u32 = 4;
 
@@ -173,7 +174,7 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     })
 }
 
-fn interpret_full(raw: &str, original: Option<&str>) -> Interpreted {
+fn interpret_full(raw: &str, original: Option<&str>, duration_ms: i64) -> Interpreted {
     match film::finalize_code(raw) {
         Ok(code) => {
             if let Some(source) = original {
@@ -181,16 +182,20 @@ fn interpret_full(raw: &str, original: Option<&str>) -> Interpreted {
                     return Interpreted::Rejected { problem };
                 }
             }
-            Interpreted::Ready {
-                code,
-                cues: film::extract_cues(raw),
+            let cues = film::extract_cues(raw);
+            if let Some(problem) =
+                timeline::coverage_problem(duration_ms, &code, cues.as_deref())
+            {
+                return Interpreted::Rejected { problem };
             }
+            Interpreted::Ready { code, cues }
         }
         Err(problem) => Interpreted::Rejected { problem },
     }
 }
 
-fn interpret_patch(original: &str, raw: &str) -> Interpreted {
+
+fn interpret_patch(original: &str, raw: &str, duration_ms: i64) -> Interpreted {
     let patches: Vec<Patch> = match patch::parse_patches(raw) {
         Ok(patches) => patches,
         Err(problem) => return Interpreted::Rejected { problem },
@@ -207,17 +212,26 @@ fn interpret_patch(original: &str, raw: &str) -> Interpreted {
             if let Some(problem) = patch::shell_problem(original, &code) {
                 return Interpreted::Rejected { problem };
             }
-            Interpreted::Ready {
-                code,
-                cues: film::extract_cues(raw),
+            let cues = film::extract_cues(raw);
+            if let Some(problem) =
+                timeline::coverage_problem(duration_ms, &code, cues.as_deref())
+            {
+                return Interpreted::Rejected { problem };
             }
+            Interpreted::Ready { code, cues }
         }
         Err(problem) => Interpreted::Rejected { problem },
     }
 }
 
+
 fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
     let text = raw.trim_start_matches('\u{feff}');
+    let duration_ms = match input {
+        GenerateInput::Create { duration_ms, .. }
+        | GenerateInput::Revise { duration_ms, .. }
+        | GenerateInput::ReviseClip { duration_ms, .. } => *duration_ms,
+    };
     match input {
         GenerateInput::Create { .. } => {
             if patch::has_patch_marker(text) {
@@ -225,7 +239,7 @@ fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
                     problem: "请输出完整的 js 代码块，不要使用 SEARCH/REPLACE。".to_string(),
                 };
             }
-            interpret_full(text, None)
+            interpret_full(text, None, duration_ms)
         }
         GenerateInput::Revise { code, .. } | GenerateInput::ReviseClip { code, .. } => {
             if code.trim().is_empty() {
@@ -234,15 +248,16 @@ fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
                         problem: "当前还没有代码，请输出完整的 js 代码块。".to_string(),
                     };
                 }
-                return interpret_full(text, Some(code));
+                return interpret_full(text, Some(code), duration_ms);
             }
             if patch::has_patch_marker(text) {
-                return interpret_patch(code, text);
+                return interpret_patch(code, text, duration_ms);
             }
-            interpret_full(text, Some(code))
+            interpret_full(text, Some(code), duration_ms)
         }
     }
 }
+
 
 fn observation(problem: &str) -> String {
     format!("校验没有通过，代码没有写入。请对照最初给出的当前代码重新输出，不要解释。\n\n问题：{problem}")
@@ -266,6 +281,13 @@ fn failure_kind(problem: &str) -> &'static str {
     }
     if problem.contains("禁止的库") || problem.contains("旧版 anime") {
         return "仍含禁止的写法";
+    }
+    if problem.contains("参考分割")
+        || problem.contains("时间轴")
+        || problem.contains("后半段留空")
+        || problem.contains("铺开到至少")
+    {
+        return "时间轴仍未铺满";
     }
     if problem.contains("无法解析")
         || problem.contains("不完整")
@@ -359,7 +381,7 @@ mod tests {
     use std::future::Future;
     use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
-    const FILM: &str = "const box = document.createElement(\"div\");\nbox.style.cssText = \"position:absolute;left:80px;top:180px;width:120px;height:120px;background:#d7dbe2;\";\nroot.appendChild(box);\nconst label = document.createElement(\"div\");\nlabel.textContent = \"开场\";\nlabel.style.cssText = \"position:absolute;left:80px;top:80px;color:#f3f4f6;font-size:28px;\";\nroot.appendChild(label);\nconst tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 460, duration: 900, ease: \"outCubic\" }, 400);\ntl.add(label, { opacity: [0, 1], duration: 400 }, 200);\nreturn tl;";
+    const FILM: &str = "const box = document.createElement(\"div\");\nbox.style.cssText = \"position:absolute;left:80px;top:180px;width:120px;height:120px;background:#d7dbe2;\";\nroot.appendChild(box);\nconst label = document.createElement(\"div\");\nlabel.textContent = \"开场\";\nlabel.style.cssText = \"position:absolute;left:80px;top:80px;color:#f3f4f6;font-size:28px;\";\nroot.appendChild(label);\nconst tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 460, duration: 900, ease: \"outCubic\" }, 400);\ntl.add(label, { opacity: [0, 1], duration: 400 }, 200);\ntl.add(label, { opacity: 0, duration: 400 }, 10000);\nreturn tl;";
     const LINE: &str = "tl.add(box, { x: 460, duration: 900, ease: \"outCubic\" }, 400);";
     const FASTER: &str = "tl.add(box, { x: 460, duration: 500, ease: \"outCubic\" }, 400);";
     const CSS: &str = "box.style.cssText = \"position:absolute;left:80px;top:180px;width:120px;height:120px;background:#d7dbe2;\";";
@@ -513,7 +535,7 @@ mod tests {
 
     #[test]
     fn create_passes_on_the_first_step() {
-        let mut script = Script::new(vec![fenced(FILM, r#"[{"timeMs":0,"title":"开场"}]"#)]);
+        let mut script = Script::new(vec![fenced(FILM, r#"[{"timeMs":0,"title":"开场"},{"timeMs":10000,"title":"收尾"}]"#)]);
         let result = drive(&create_input(), &mut script).expect("run");
         assert!(result.ok);
         assert_eq!(result.steps, 1);
@@ -528,7 +550,7 @@ mod tests {
     fn revise_patch_passes_on_the_first_step() {
         let input = revise_input(FILM);
         let response = format!(
-            "{}\n```json\n[{{\"timeMs\":0,\"title\":\"开场\"}},{{\"timeMs\":400,\"title\":\"滑过\"}}]\n```\n{}",
+            "{}\n```json\n[{{\"timeMs\":0,\"title\":\"开场\"}},{{\"timeMs\":400,\"title\":\"滑过\"}},{{\"timeMs\":10000,\"title\":\"收尾\"}}]\n```\n{}",
             patch(LINE, FASTER),
             patch("label.textContent = \"开场\";", "label.textContent = \"滑过\";")
         );
