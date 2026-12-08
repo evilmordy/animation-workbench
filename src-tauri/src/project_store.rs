@@ -249,15 +249,69 @@ pub fn remove_recent_workspace(app_data_dir: &Path, dir: &Path) -> io::Result<()
     write_recent_workspaces(app_data_dir, &recent)
 }
 
+
+/// 把工作区相对路径解析到 root 之下。拒绝 `..`、绝对路径、盘符与越界。
+pub fn resolve_under_root(root: &Path, relative: &str) -> Result<PathBuf, &'static str> {
+    let trimmed = relative.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('~') {
+        return Err("路径不合法");
+    }
+    if Path::new(&trimmed).is_absolute() {
+        return Err("路径不合法");
+    }
+    let mut clean = PathBuf::new();
+    for part in trimmed.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains(':') {
+            return Err("路径不合法");
+        }
+        clean.push(part);
+    }
+    if clean.as_os_str().is_empty() {
+        return Err("路径不合法");
+    }
+    let joined = root.join(&clean);
+    let root_canon = root.canonicalize().map_err(|_| "无法读取")?;
+    if let Ok(canon) = joined.canonicalize() {
+        if !canon.starts_with(&root_canon) {
+            return Err("路径不合法");
+        }
+        return Ok(canon);
+    }
+    if let Some(parent) = joined.parent() {
+        if parent.exists() {
+            let parent_canon = parent.canonicalize().map_err(|_| "无法读取")?;
+            if !parent_canon.starts_with(&root_canon) {
+                return Err("路径不合法");
+            }
+        }
+    }
+    Ok(joined)
+}
+
+/// 允许用系统打开器打开的工作区文件后缀（前端目前只开成片 HTML）。
+pub fn is_openable_workspace_file(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "html" | "htm"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         autosave_path, clear_last_workspace, last_workspace_path, parse_project_json,
         push_recent_workspace, read_last_workspace, read_optional, read_recent_workspaces,
-        remove_file_if_exists, remove_recent_workspace, validate_project_json, write_json_atomic,
-        write_last_workspace,
+        is_openable_workspace_file, remove_file_if_exists, remove_recent_workspace,
+        resolve_under_root, validate_project_json, write_json_atomic, write_last_workspace,
     };
     use std::fs;
+    use std::path::Path;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn scratch() -> std::path::PathBuf {
@@ -381,5 +435,22 @@ mod tests {
         assert_eq!(recent[0], paths[5]);
         assert_eq!(recent.len(), 4);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_rejects_traversal_and_absolute() {
+        let dir = scratch();
+        let child = dir.join("assets");
+        fs::create_dir_all(&child).expect("assets");
+        let ok = resolve_under_root(&dir, "assets/note.txt").expect("rel");
+        assert!(ok.ends_with("assets/note.txt") || ok.ends_with("assets\\note.txt"));
+        assert_eq!(resolve_under_root(&dir, "../outside.txt").unwrap_err(), "路径不合法");
+        assert_eq!(resolve_under_root(&dir, "/etc/passwd").unwrap_err(), "路径不合法");
+        assert_eq!(resolve_under_root(&dir, "C:/Windows/notepad.exe").unwrap_err(), "路径不合法");
+        assert_eq!(resolve_under_root(&dir, "").unwrap_err(), "路径不合法");
+        assert!(is_openable_workspace_file(Path::new("film.html")));
+        assert!(is_openable_workspace_file(Path::new("preview.HTM")));
+        assert!(!is_openable_workspace_file(Path::new("payload.sh")));
+        assert!(!is_openable_workspace_file(Path::new("note.txt")));
     }
 }

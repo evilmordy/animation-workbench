@@ -750,4 +750,20 @@ mod tests {
         assert!(problem.contains("参考分割只有"), "{problem}");
         assert!(problem.contains("至少需要 4"), "{problem}");
     }
+
+    #[test]
+    fn rejects_four_cues_clustered_in_first_30s() {
+        // 与 TS 夹具 bad-cues-clustered-in-first-30s 对齐：条数够密，但全挤在前 30s。
+        let cues = vec![
+            CueDraft { time_ms: 0, title: "开场".into() },
+            CueDraft { time_ms: 10_000, title: "前段甲".into() },
+            CueDraft { time_ms: 20_000, title: "前段乙".into() },
+            CueDraft { time_ms: 28_000, title: "前段丙".into() },
+        ];
+        let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 10, duration: 400 }, 200);\ntl.add(box, { x: 20, duration: 800 }, 100000);\nreturn tl;";
+        let problem = coverage_problem(120_000, code, Some(&cues)).unwrap();
+        assert!(problem.contains("参考分割"), "{problem}");
+        assert!(problem.contains("28000") || problem.contains("28"), "{problem}");
+    }
+
 }

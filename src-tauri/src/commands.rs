@@ -439,44 +439,10 @@ fn write_project(session: &Session, dir: PathBuf, content: &str) -> Result<(), C
 }
 
 fn resolve_under_workspace(root: &Path, relative: &str) -> Result<PathBuf, CommandError> {
-    let trimmed = relative.trim().replace('\\', "/");
-    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('~') {
-        return Err(CommandError::new("无法读取", "bad_path"));
-    }
-    let mut clean = PathBuf::new();
-    for part in trimmed.split('/') {
-        if part.is_empty() || part == "." {
-            continue;
-        }
-        if part == ".." {
-            return Err(CommandError::new("无法读取", "bad_path"));
-        }
-        clean.push(part);
-    }
-    if clean.as_os_str().is_empty() {
-        return Err(CommandError::new("无法读取", "bad_path"));
-    }
-    let joined = root.join(&clean);
-    let root_canon = root
-        .canonicalize()
-        .map_err(|_| CommandError::new("无法读取", "io"))?;
-    if let Ok(canon) = joined.canonicalize() {
-        if !canon.starts_with(&root_canon) {
-            return Err(CommandError::new("无法读取", "bad_path"));
-        }
-        return Ok(canon);
-    }
-    if let Some(parent) = joined.parent() {
-        if parent.exists() {
-            let parent_canon = parent
-                .canonicalize()
-                .map_err(|_| CommandError::new("无法读取", "io"))?;
-            if !parent_canon.starts_with(&root_canon) {
-                return Err(CommandError::new("无法读取", "bad_path"));
-            }
-        }
-    }
-    Ok(joined)
+    project_store::resolve_under_root(root, relative).map_err(|message| {
+        let code = if message == "无法读取" { "io" } else { "bad_path" };
+        CommandError::new(message, code)
+    })
 }
 
 fn asset_kind(path: &Path) -> (&'static str, Option<&'static str>) {
@@ -1102,6 +1068,10 @@ pub fn open_workspace_file(
     let meta = std::fs::metadata(&path).map_err(|_| CommandError::new("无法打开", "io"))?;
     if !meta.is_file() {
         return Err(CommandError::new("无法打开", "bad_path"));
+    }
+    // 只允许打开 HTML 成片，避免对工作区内任意后缀走系统 opener。
+    if !project_store::is_openable_workspace_file(&path) {
+        return Err(CommandError::new("只能打开 HTML 成片", "bad_path"));
     }
     spawn_open(&path)?;
     Ok(path.display().to_string())
