@@ -1,29 +1,22 @@
-import { ApiError, fetchSkills, fetchSkillsDir, requestFilm } from "./api";
-import { finalizeModelCode } from "./code";
-import { MAX_CUE_TITLE, MAX_PROMPT_CHARS, MAX_SKILLS, MIN_CLIP_MS, STAGE_WIDTH } from "./constants";
-import { finishedStatus } from "./messages";
+import { fetchSkills, fetchSkillsDir } from "./api";
+import { MAX_PROMPT_CHARS, MAX_SKILLS, STAGE_WIDTH } from "./constants";
 import { mountModelPanel } from "./model-panel";
 import {
   addBreakpoint,
   addClip,
   clipSpanAt,
   createDefaultProject,
-  moveBreakpoint,
   moveClipEdge,
-  moveCue,
   removeBreakpoint,
   removeClip,
   removeCue,
-  renameCue,
-  replaceCues,
   setBreakpointPrompt,
   setClipPrompt,
-  setCode,
   setDuration,
   setPrompt,
   setSkills,
 } from "./model";
-import { buildQueueJobs, jobKey, jobLabel, selectedQueueJobs } from "./queue";
+import { buildQueueJobs, selectedQueueJobs } from "./queue";
 import type { SkillInfo } from "./skills";
 import { buildFilmHtml } from "./export";
 import {
@@ -40,13 +33,15 @@ import {
   saveProject,
 } from "./storage";
 import { mountDesktopWorkspace, type DesktopWorkspace } from "./desktop-workspace";
+import { createFilmRun, type FilmRun } from "./film-run";
 import { paintJobList, selectReadyJobs } from "./prompt-queue";
 import { createRunState } from "./run-state";
-import { byId, blocksShortcut, idKey, surfaceMessage } from "./dom";
+import { createTimelineUi, type TimelineUi } from "./timeline-ui";
+import { byId, blocksShortcut, surfaceMessage } from "./dom";
 import { advancePlayhead, playheadForStart } from "./playback";
 import { isDesktop } from "./tauri";
-import { formatRulerMark, formatTime, secondsField } from "./time";
-import type { Clip, CueDraft, HostToPreview, PreviewToHost, Project } from "./types";
+import { formatTime, secondsField } from "./time";
+import type { Clip, HostToPreview, PreviewToHost, Project } from "./types";
 
 const frame = byId<HTMLDivElement>("frame");
 const stageViewParent = frame.parentElement;
@@ -139,12 +134,11 @@ let workspace: DesktopWorkspace;
 let hasApiKey: boolean | null = null;
 let modelLabel = "";
 let apiUnreachable = false;
-let builtCueKey = "";
-let builtPointKey = "";
-let builtClipKey = "";
 let shownPointId = "";
 let shownClipId = "";
 let filmPromptReady = false;
+let timeline!: TimelineUi;
+let filmRun!: FilmRun;
 let skillCatalog: SkillInfo[] = [];
 let skillsDir = "";
 let skillsLoaded = false;
@@ -288,66 +282,6 @@ function sendTime() {
   post({ type: "time", timeMs: playheadMs });
 }
 
-function paintRuler() {
-  const width = track.clientWidth;
-  const duration = project.durationMs;
-  if (width < 8 || duration <= 0) return;
-  const pxPerMs = width / duration;
-  const steps = [100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000];
-  let major = steps[steps.length - 1];
-  for (const step of steps) {
-    if (step * pxPerMs >= 64) {
-      major = step;
-      break;
-    }
-  }
-  const minor = major / 5;
-  const fragment = document.createDocumentFragment();
-  for (let ms = 0; ms <= duration + 0.01; ms += minor) {
-    const at = Math.round(ms);
-    if (at > duration) break;
-    const majorTick = at % major === 0;
-    const tick = document.createElement("div");
-    tick.className = majorTick ? "tick major" : "tick";
-    tick.style.left = `${(at / duration) * 100}%`;
-    fragment.append(tick);
-    if (!majorTick) continue;
-    const label = document.createElement("div");
-    label.className = "tick-label";
-    if (at === 0) label.classList.add("is-start");
-    else if (duration - at <= major * 0.45) label.classList.add("is-end");
-    label.style.left = `${(at / duration) * 100}%`;
-    label.textContent = formatRulerMark(at, major);
-    fragment.append(label);
-  }
-  ruler.replaceChildren(fragment);
-}
-
-function paintCues() {
-  for (const cue of project.cues) {
-    const node = cueLayer.querySelector<HTMLElement>(`[data-id="${cue.id}"]`);
-    const name = node?.querySelector<HTMLInputElement>(".cue-name");
-    if (!node || !name) continue;
-    node.style.left = `${(cue.timeMs / project.durationMs) * 100}%`;
-    node.classList.toggle("is-selected", cue.id === cueId);
-    node.classList.toggle("is-end", cue.timeMs > project.durationMs * 0.82);
-    node.setAttribute("aria-label", cue.title);
-    if (document.activeElement !== name) name.value = cue.title;
-    name.readOnly = cue.id !== cueId;
-  }
-}
-
-function paintPoints() {
-  for (const point of project.breakpoints) {
-    const node = pointLayer.querySelector<HTMLElement>(`[data-id="${point.id}"]`);
-    if (!node) continue;
-    node.style.left = `${(point.timeMs / project.durationMs) * 100}%`;
-    node.classList.toggle("is-selected", point.id === breakpointId);
-    node.setAttribute("aria-pressed", point.id === breakpointId ? "true" : "false");
-    node.setAttribute("aria-label", `断点 ${formatTime(point.timeMs)}`);
-  }
-}
-
 function selectedClip(): Clip | null {
   return project.clips.find((clip) => clip.id === clipId) ?? null;
 }
@@ -452,116 +386,15 @@ function syncPlayhead() {
   sendTime();
 }
 
-function buildCues() {
-  cueLayer.replaceChildren();
-  for (const cue of project.cues) {
-    const node = document.createElement("div");
-    node.className = "cue";
-    node.dataset.id = cue.id;
-    node.role = "button";
-    node.tabIndex = -1;
-    const line = document.createElement("div");
-    line.className = "cue-line";
-    const name = document.createElement("input");
-    name.className = "cue-name";
-    name.type = "text";
-    name.maxLength = MAX_CUE_TITLE;
-    name.spellcheck = false;
-    name.tabIndex = -1;
-    name.value = cue.title;
-    name.addEventListener("pointerdown", (event) => event.stopPropagation());
-    name.addEventListener("input", () => {
-      project = renameCue(project, cue.id, name.value);
-      persist();
-    });
-    name.addEventListener("keydown", (event) => {
-      event.stopPropagation();
-      if (event.key === "Enter") name.blur();
-    });
-    name.addEventListener("blur", () => {
-      const current = project.cues.find((item) => item.id === cue.id);
-      if (current && !name.value.trim()) name.value = current.title;
-    });
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "cue-x";
-    remove.textContent = "×";
-    remove.tabIndex = -1;
-    remove.setAttribute("aria-label", "删除参考");
-    remove.addEventListener("pointerdown", (event) => event.stopPropagation());
-    remove.addEventListener("click", (event) => {
-      event.stopPropagation();
-      deleteCue(cue.id);
-    });
-    node.append(line, name, remove);
-    node.addEventListener("pointerdown", onCueDown);
-    cueLayer.append(node);
-  }
-  builtCueKey = idKey(project.cues.map((cue) => cue.id));
-}
-
-function buildPoints() {
-  pointLayer.replaceChildren();
-  for (const point of project.breakpoints) {
-    const node = document.createElement("div");
-    node.className = "marker";
-    node.dataset.id = point.id;
-    node.role = "button";
-    node.tabIndex = -1;
-    node.addEventListener("pointerdown", onPointDown);
-    pointLayer.append(node);
-  }
-  builtPointKey = idKey(project.breakpoints.map((point) => point.id));
-}
-
-function buildClips() {
-  clipLayer.replaceChildren();
-  for (const clip of project.clips) {
-    const node = document.createElement("div");
-    node.className = "range";
-    node.dataset.id = clip.id;
-    const start = document.createElement("div");
-    start.className = "range-edge is-start";
-    start.setAttribute("aria-label", "起点");
-    start.addEventListener("pointerdown", (event) => onEdgeDown(event, clip.id, "start"));
-    const body = document.createElement("div");
-    body.className = "range-body";
-    body.addEventListener("pointerdown", onClipDown);
-    const end = document.createElement("div");
-    end.className = "range-edge is-end";
-    end.setAttribute("aria-label", "终点");
-    end.addEventListener("pointerdown", (event) => onEdgeDown(event, clip.id, "end"));
-    node.append(start, body, end);
-    clipLayer.append(node);
-  }
-  builtClipKey = idKey(project.clips.map((clip) => clip.id));
-}
-
-function paintClips() {
-  const duration = project.durationMs;
-  for (const clip of project.clips) {
-    const node = clipLayer.querySelector<HTMLElement>(`[data-id="${clip.id}"]`);
-    if (!node) continue;
-    node.style.left = `${(clip.startMs / duration) * 100}%`;
-    node.style.width = `${((clip.endMs - clip.startMs) / duration) * 100}%`;
-    node.classList.toggle("is-selected", clip.id === clipId);
-    const label = `片段 ${formatTime(clip.startMs)}–${formatTime(clip.endMs)}`;
-    node.setAttribute("aria-label", label);
-    node.querySelector(".range-body")?.setAttribute("aria-label", label);
-  }
-}
-
 function syncProject() {
-  if (idKey(project.cues.map((cue) => cue.id)) !== builtCueKey) buildCues();
-  if (idKey(project.breakpoints.map((point) => point.id)) !== builtPointKey) buildPoints();
-  if (idKey(project.clips.map((clip) => clip.id)) !== builtClipKey) buildClips();
+  timeline.syncLayers();
   if (document.activeElement !== durationInput) {
     durationInput.value = String(project.durationMs / 1000);
   }
-  paintRuler();
-  paintCues();
-  paintPoints();
-  paintClips();
+  timeline.paintRuler();
+  timeline.paintCues();
+  timeline.paintPoints();
+  timeline.paintClips();
   paintInspector();
   paintSkills();
   sendFilm();
@@ -575,8 +408,8 @@ function showFilm() {
   looping = false;
   shownPointId = "";
   shownClipId = "";
-  paintPoints();
-  paintClips();
+  timeline.paintPoints();
+  timeline.paintClips();
   paintInspector();
 }
 
@@ -587,8 +420,8 @@ function showPoint() {
   shownClipId = "";
   playing = false;
   lastTick = 0;
-  paintPoints();
-  paintClips();
+  timeline.paintPoints();
+  timeline.paintClips();
   paintInspector();
   syncPlayhead();
 }
@@ -599,8 +432,8 @@ function showClip() {
   shownPointId = "";
   playing = false;
   lastTick = 0;
-  paintPoints();
-  paintClips();
+  timeline.paintPoints();
+  timeline.paintClips();
   paintInspector();
   syncPlayhead();
 }
@@ -615,9 +448,9 @@ function selectBreakpoint(id: string) {
   if (point) playheadMs = point.timeMs;
   playing = false;
   lastTick = 0;
-  paintCues();
-  paintPoints();
-  paintClips();
+  timeline.paintCues();
+  timeline.paintPoints();
+  timeline.paintClips();
   paintInspector();
   syncPlayhead();
 }
@@ -628,114 +461,8 @@ function selectCue(id: string) {
   if (cue) playheadMs = cue.timeMs;
   playing = false;
   lastTick = 0;
-  paintCues();
+  timeline.paintCues();
   syncPlayhead();
-}
-
-function timeFromClientX(clientX: number): number {
-  const rect = track.getBoundingClientRect();
-  if (rect.width <= 0) return 0;
-  const ratio = (clientX - rect.left) / rect.width;
-  return Math.round(Math.min(1, Math.max(0, ratio)) * project.durationMs);
-}
-
-function onPointDown(event: PointerEvent) {
-  const marker = event.currentTarget as HTMLElement;
-  const id = marker.dataset.id;
-  if (!id) return;
-  event.preventDefault();
-  event.stopPropagation();
-  const wasSelected = breakpointId === id;
-  const originX = event.clientX;
-  let dragged = false;
-  selectBreakpoint(id);
-  try {
-    marker.setPointerCapture(event.pointerId);
-  } catch {
-    /* already released */
-  }
-  const move = (ev: PointerEvent) => {
-    if (Math.abs(ev.clientX - originX) > 3) dragged = true;
-    if (!dragged) return;
-    project = moveBreakpoint(project, id, timeFromClientX(ev.clientX));
-    const point = project.breakpoints.find((item) => item.id === id);
-    if (point) playheadMs = point.timeMs;
-    paintPoints();
-    paintInspector();
-    syncPlayhead();
-  };
-  const up = (ev: PointerEvent) => {
-    marker.removeEventListener("pointermove", move);
-    marker.removeEventListener("pointerup", up);
-    marker.removeEventListener("pointercancel", up);
-    if (!dragged && wasSelected) {
-      showFilm();
-      return;
-    }
-    if (!dragged) return;
-    project = moveBreakpoint(project, id, timeFromClientX(ev.clientX));
-    const point = project.breakpoints.find((item) => item.id === id);
-    if (point) playheadMs = point.timeMs;
-    persist();
-    paintPoints();
-    paintInspector();
-    syncPlayhead();
-  };
-  marker.addEventListener("pointermove", move);
-  marker.addEventListener("pointerup", up);
-  marker.addEventListener("pointercancel", up);
-}
-
-function onCueDown(event: PointerEvent) {
-  const node = event.currentTarget as HTMLElement;
-  const id = node.dataset.id;
-  if (!id) return;
-  const target = event.target;
-  if (target instanceof Element && target.closest(".cue-name, .cue-x")) return;
-  event.preventDefault();
-  event.stopPropagation();
-  const wasSelected = cueId === id;
-  const originX = event.clientX;
-  let dragged = false;
-  try {
-    node.setPointerCapture(event.pointerId);
-  } catch {
-    /* already released */
-  }
-  const move = (ev: PointerEvent) => {
-    if (Math.abs(ev.clientX - originX) > 3) dragged = true;
-    if (!dragged) return;
-    project = moveCue(project, id, timeFromClientX(ev.clientX));
-    const cue = project.cues.find((item) => item.id === id);
-    if (cue) playheadMs = cue.timeMs;
-    cueId = id;
-    paintCues();
-    syncPlayhead();
-  };
-  const up = (ev: PointerEvent) => {
-    node.removeEventListener("pointermove", move);
-    node.removeEventListener("pointerup", up);
-    node.removeEventListener("pointercancel", up);
-    if (!dragged) {
-      if (wasSelected) {
-        cueId = null;
-        paintCues();
-        return;
-      }
-      selectCue(id);
-      return;
-    }
-    project = moveCue(project, id, timeFromClientX(ev.clientX));
-    const cue = project.cues.find((item) => item.id === id);
-    if (cue) playheadMs = cue.timeMs;
-    cueId = id;
-    persist();
-    paintCues();
-    syncPlayhead();
-  };
-  node.addEventListener("pointermove", move);
-  node.addEventListener("pointerup", up);
-  node.addEventListener("pointercancel", up);
 }
 
 function focusClip(id: string, timeMs: number | null) {
@@ -747,146 +474,11 @@ function focusClip(id: string, timeMs: number | null) {
   if (timeMs !== null) playheadMs = timeMs;
   playing = false;
   lastTick = 0;
-  paintCues();
-  paintPoints();
-  paintClips();
+  timeline.paintCues();
+  timeline.paintPoints();
+  timeline.paintClips();
   paintInspector();
   syncPlayhead();
-}
-
-function onClipDown(event: PointerEvent) {
-  const body = event.currentTarget as HTMLElement;
-  const id = body.parentElement?.dataset.id;
-  if (!id) return;
-  event.preventDefault();
-  event.stopPropagation();
-  const wasSelected = clipId === id;
-  focusClip(id, project.clips.find((clip) => clip.id === id)?.startMs ?? null);
-  const up = () => {
-    body.removeEventListener("pointerup", up);
-    body.removeEventListener("pointercancel", up);
-    if (wasSelected) showFilm();
-  };
-  body.addEventListener("pointerup", up);
-  body.addEventListener("pointercancel", up);
-}
-
-function onEdgeDown(event: PointerEvent, id: string, edge: "start" | "end") {
-  const handle = event.currentTarget as HTMLElement;
-  event.preventDefault();
-  event.stopPropagation();
-  const clip = project.clips.find((item) => item.id === id);
-  if (!clip) return;
-  focusClip(id, edge === "start" ? clip.startMs : clip.endMs);
-  try {
-    handle.setPointerCapture(event.pointerId);
-  } catch {
-    /* already released */
-  }
-  const move = (ev: PointerEvent) => {
-    project = moveClipEdge(project, id, edge, timeFromClientX(ev.clientX));
-    const current = project.clips.find((item) => item.id === id);
-    if (current) playheadMs = edge === "start" ? current.startMs : current.endMs;
-    paintClips();
-    paintInspector();
-    syncPlayhead();
-  };
-  const up = (ev: PointerEvent) => {
-    handle.removeEventListener("pointermove", move);
-    handle.removeEventListener("pointerup", up);
-    handle.removeEventListener("pointercancel", up);
-    project = moveClipEdge(project, id, edge, timeFromClientX(ev.clientX));
-    const current = project.clips.find((item) => item.id === id);
-    if (current) playheadMs = edge === "start" ? current.startMs : current.endMs;
-    persist();
-    paintClips();
-    paintInspector();
-    syncPlayhead();
-  };
-  handle.addEventListener("pointermove", move);
-  handle.addEventListener("pointerup", up);
-  handle.addEventListener("pointercancel", up);
-}
-
-function onRangeDraft(event: PointerEvent) {
-  const originX = event.clientX;
-  const origin = timeFromClientX(originX);
-  let current = origin;
-  let moved = false;
-  try {
-    track.setPointerCapture(event.pointerId);
-  } catch {
-    /* already released */
-  }
-  const paint = () => {
-    const start = Math.min(origin, current);
-    const end = Math.max(origin, current);
-    rangeDraft.hidden = false;
-    rangeDraft.style.left = `${(start / project.durationMs) * 100}%`;
-    rangeDraft.style.width = `${((end - start) / project.durationMs) * 100}%`;
-  };
-  const move = (ev: PointerEvent) => {
-    if (Math.abs(ev.clientX - originX) > 3) moved = true;
-    current = timeFromClientX(ev.clientX);
-    if (moved) paint();
-  };
-  const up = () => {
-    track.removeEventListener("pointermove", move);
-    track.removeEventListener("pointerup", up);
-    track.removeEventListener("pointercancel", up);
-    rangeDraft.hidden = true;
-    if (!moved) {
-      playheadMs = origin;
-      syncPlayhead();
-      return;
-    }
-    const start = Math.min(origin, current);
-    const end = Math.max(origin, current);
-    if (end - start < MIN_CLIP_MS) {
-      setStatus("片段太短", "error");
-      return;
-    }
-    applyAddClip(start, end);
-  };
-  track.addEventListener("pointermove", move);
-  track.addEventListener("pointerup", up);
-  track.addEventListener("pointercancel", up);
-}
-
-function onTrackPointerDown(event: PointerEvent) {
-  if (event.button !== 0) return;
-  const target = event.target;
-  if (!(target instanceof Element)) return;
-  if (target.closest(".marker, .cue, .range")) return;
-  if (target.closest(".lane")) {
-    onRangeDraft(event);
-    return;
-  }
-  const originX = event.clientX;
-  let moved = false;
-  try {
-    track.setPointerCapture(event.pointerId);
-  } catch {
-    /* already released */
-  }
-  const apply = (clientX: number) => {
-    playheadMs = timeFromClientX(clientX);
-    syncPlayhead();
-  };
-  const move = (ev: PointerEvent) => {
-    if (Math.abs(ev.clientX - originX) > 3) moved = true;
-    if (moved) apply(ev.clientX);
-  };
-  const up = (ev: PointerEvent) => {
-    track.removeEventListener("pointermove", move);
-    track.removeEventListener("pointerup", up);
-    track.removeEventListener("pointercancel", up);
-    if (moved) apply(ev.clientX);
-  };
-  apply(event.clientX);
-  track.addEventListener("pointermove", move);
-  track.addEventListener("pointerup", up);
-  track.addEventListener("pointercancel", up);
 }
 
 function applyAdd(timeMs: number) {
@@ -963,6 +555,40 @@ function deleteCue(id: string) {
   syncProject();
 }
 
+
+timeline = createTimelineUi({
+  getProject: () => project,
+  setProject: (next) => {
+    project = next;
+  },
+  getBreakpointId: () => breakpointId,
+  getClipId: () => clipId,
+  getCueId: () => cueId,
+  setCueId: (id) => {
+    cueId = id;
+  },
+  getPlayheadMs: () => playheadMs,
+  setPlayheadMs: (ms) => {
+    playheadMs = ms;
+  },
+  track,
+  ruler,
+  cueLayer,
+  pointLayer,
+  clipLayer,
+  rangeDraft,
+  persist,
+  setStatus,
+  syncPlayhead,
+  paintInspector,
+  showFilm,
+  selectBreakpoint,
+  selectCue,
+  focusClip,
+  applyAddClip,
+  deleteCue,
+});
+
 function activeRange(): { startMs: number; endMs: number } | null {
   const clip = selectedClip();
   return clip ? { startMs: clip.startMs, endMs: clip.endMs } : null;
@@ -993,145 +619,6 @@ function stopPlaying() {
   playing = false;
   lastTick = 0;
   syncPlayhead();
-}
-
-function applyFilmResult(code: string, cues: CueDraft[] | null) {
-  const prepared = finalizeModelCode(code);
-  project = setCode(project, prepared);
-  if (cues) project = replaceCues(project, cues);
-  if (cueId && !project.cues.some((cue) => cue.id === cueId)) cueId = null;
-  persist();
-  syncProject();
-}
-
-async function onGenerate() {
-  project = setPrompt(project, promptInput.value);
-  persist();
-  if (!project.prompt.trim()) {
-    setStatus("需要 Prompt", "error");
-    paintInspector();
-    return;
-  }
-  if (runState.kind()) return;
-  if (hasApiKey === false) {
-    setStatus(modelLabel ? "未配置 API" : "未配置模型", "error");
-    openApiPop();
-    return;
-  }
-  const token = runState.begin("create");
-  startPendingWatch("整片生成中");
-  paintInspector();
-  try {
-    const result = await requestFilm({
-      mode: "create",
-      prompt: project.prompt.trim(),
-      durationMs: project.durationMs,
-      skills: project.skills,
-    });
-    if (!runState.isCurrent(token)) return;
-    applyFilmResult(result.code, result.cues);
-    setStatus(finishedStatus(result.mode, result.steps), "ok");
-  } catch (error) {
-    if (!runState.isCurrent(token)) return;
-    if (handleApiFailure(error)) return;
-    setStatus(error instanceof Error ? error.message : "生成失败", "error");
-  } finally {
-    if (runState.finish(token)) paintInspector();
-  }
-}
-
-function flushSelectedPrompts() {
-  if (breakpointId) project = setBreakpointPrompt(project, breakpointId, pointPrompt.value);
-  if (clipId) project = setClipPrompt(project, clipId, clipPrompt.value);
-}
-
-function requireApiReady(): boolean {
-  if (hasApiKey === false) {
-    setStatus(modelLabel ? "未配置 API" : "未配置模型", "error");
-    openApiPop();
-    return false;
-  }
-  return true;
-}
-
-function handleApiFailure(error: unknown): boolean {
-  if (error instanceof ApiError && error.errorCode === "cancelled") {
-    setStatus("已取消", "info");
-    return true;
-  }
-  if (error instanceof ApiError && error.errorCode === "missing_api_key") {
-    hasApiKey = false;
-    apiUnreachable = false;
-    paintApiState();
-    setStatus("未配置 API", "error");
-    openApiPop();
-    return true;
-  }
-  return false;
-}
-
-async function runPointJob(id: string): Promise<string> {
-  const current = project.breakpoints.find((item) => item.id === id);
-  if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
-  const result = await requestFilm({
-    mode: "revise",
-    prompt: current.prompt.trim(),
-    timeMs: current.timeMs,
-    durationMs: project.durationMs,
-    code: project.code,
-    cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
-    skills: project.skills,
-  });
-  applyFilmResult(result.code, result.cues);
-  return finishedStatus(result.mode, result.steps);
-}
-
-async function runClipJob(id: string): Promise<string> {
-  const current = project.clips.find((item) => item.id === id);
-  if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
-  const result = await requestFilm({
-    mode: "revise-clip",
-    prompt: current.prompt.trim(),
-    startMs: current.startMs,
-    endMs: current.endMs,
-    durationMs: project.durationMs,
-    code: project.code,
-    cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
-    skills: project.skills,
-  });
-  applyFilmResult(result.code, result.cues);
-  return finishedStatus(result.mode, result.steps);
-}
-
-async function onRevise() {
-  const id = breakpointId;
-  const point = project.breakpoints.find((item) => item.id === id);
-  if (!point) return;
-  project = setBreakpointPrompt(project, point.id, pointPrompt.value);
-  persist();
-  const current = project.breakpoints.find((item) => item.id === point.id);
-  if (!current || !current.prompt.trim()) {
-    setStatus("需要 Prompt", "error");
-    paintInspector();
-    return;
-  }
-  if (runState.kind()) return;
-  if (!requireApiReady()) return;
-  const token = runState.begin("revise");
-  runState.setRunningJobKey(`point:${current.id}`);
-  startPendingWatch(`修改断点 ${formatTime(current.timeMs)}`);
-  paintInspector();
-  try {
-    const message = await runPointJob(current.id);
-    if (!runState.isCurrent(token)) return;
-    setStatus(message, "ok");
-  } catch (error) {
-    if (!runState.isCurrent(token)) return;
-    if (handleApiFailure(error)) return;
-    setStatus(error instanceof Error ? error.message : "修改失败", "error");
-  } finally {
-    if (runState.finish(token)) paintInspector();
-  }
 }
 
 function skillButton(skill: SkillInfo): HTMLButtonElement {
@@ -1216,80 +703,42 @@ async function refreshSkills() {
   paintSkills();
 }
 
-async function onReviseClip() {
-  const id = clipId;
-  const clip = project.clips.find((item) => item.id === id);
-  if (!clip) return;
-  project = setClipPrompt(project, clip.id, clipPrompt.value);
-  persist();
-  const current = project.clips.find((item) => item.id === clip.id);
-  if (!current || !current.prompt.trim()) {
-    setStatus("需要 Prompt", "error");
-    paintInspector();
-    return;
-  }
-  if (runState.kind()) return;
-  if (!requireApiReady()) return;
-  const token = runState.begin("revise-clip");
-  runState.setRunningJobKey(`clip:${current.id}`);
-  startPendingWatch(`修改片段 ${formatTime(current.startMs)}–${formatTime(current.endMs)}`);
-  paintInspector();
-  try {
-    const message = await runClipJob(current.id);
-    if (!runState.isCurrent(token)) return;
-    setStatus(message, "ok");
-  } catch (error) {
-    if (!runState.isCurrent(token)) return;
-    if (handleApiFailure(error)) return;
-    setStatus(error instanceof Error ? error.message : "修改失败", "error");
-  } finally {
-    if (runState.finish(token)) paintInspector();
-  }
-}
 
-async function onRunQueue() {
-  flushSelectedPrompts();
-  persist();
-  const jobs = selectedQueueJobs(buildQueueJobs(project), selectedJobs);
-  if (!jobs.length) {
-    setStatus("请勾选有 Prompt 的断点或片段", "error");
-    paintInspector();
-    return;
-  }
-  if (runState.kind()) return;
-  if (!requireApiReady()) return;
-  const token = runState.begin("queue");
-  let done = 0;
-  paintInspector();
-  try {
-    for (const job of jobs) {
-      if (!runState.isCurrent(token)) return;
-      runState.setRunningJobKey(jobKey(job));
-      const label = jobLabel(job, formatTime);
-      startPendingWatch(`队列 ${done + 1}/${jobs.length}：${label}`);
-      paintInspector();
-      try {
-        if (job.kind === "point") await runPointJob(job.id);
-        else await runClipJob(job.id);
-      } catch (error) {
-        if (!runState.isCurrent(token)) return;
-        if (handleApiFailure(error)) return;
-        stopPendingWatch();
-        if (job.kind === "point") selectBreakpoint(job.id);
-        else focusClip(job.id, job.startMs);
-        setStatus(`停在 ${label}：${error instanceof Error ? error.message : "修改失败"}`, "error");
-        return;
-      }
-      done += 1;
-      selectedJobs.delete(jobKey(job));
-    }
-    if (!runState.isCurrent(token)) return;
-    stopPendingWatch();
-    setStatus(done === 1 ? "一并发完成" : `一并发完成（${done}）`, "ok");
-  } finally {
-    if (runState.finish(token)) paintInspector();
-  }
-}
+filmRun = createFilmRun({
+  getProject: () => project,
+  setProject: (next) => {
+    project = next;
+  },
+  getBreakpointId: () => breakpointId,
+  getClipId: () => clipId,
+  getCueId: () => cueId,
+  setCueId: (id) => {
+    cueId = id;
+  },
+  promptInput,
+  pointPrompt,
+  clipPrompt,
+  selectedJobs,
+  runState,
+  getHasApiKey: () => hasApiKey,
+  setHasApiKey: (value) => {
+    hasApiKey = value;
+  },
+  getModelLabel: () => modelLabel,
+  setApiUnreachable: (value) => {
+    apiUnreachable = value;
+  },
+  paintApiState,
+  openApiPop,
+  setStatus,
+  persist,
+  syncProject,
+  paintInspector,
+  startPendingWatch,
+  stopPendingWatch,
+  selectBreakpoint,
+  focusClip,
+});
 
 playButton.addEventListener("click", () => {
   if (playing) stopPlaying();
@@ -1329,11 +778,11 @@ deleteButton.addEventListener("click", () => {
 modeFilmButton.addEventListener("click", showFilm);
 modePointButton.addEventListener("click", showPoint);
 modeClipButton.addEventListener("click", showClip);
-track.addEventListener("pointerdown", onTrackPointerDown);
+track.addEventListener("pointerdown", timeline.onTrackPointerDown);
 track.addEventListener("dblclick", (event) => {
   const target = event.target;
   if (target instanceof Element && target.closest(".marker, .cue, .range")) return;
-  applyAdd(timeFromClientX(event.clientX));
+  applyAdd(timeline.timeFromClientX(event.clientX));
 });
 
 promptInput.addEventListener("input", () => {
@@ -1535,7 +984,7 @@ window.addEventListener("keydown", (event) => {
     if (breakpointId || clipId || cueId || panel !== "film") {
       cueId = null;
       showFilm();
-      paintCues();
+      timeline.paintCues();
     }
     return;
   }
@@ -1599,9 +1048,9 @@ window.addEventListener("message", (event: MessageEvent) => {
 iframe.addEventListener("load", () => sendFilm(true));
 new ResizeObserver(() => {
   fitFrame();
-  paintRuler();
+  timeline.paintRuler();
 }).observe(stageView);
-new ResizeObserver(paintRuler).observe(track);
+new ResizeObserver(() => timeline.paintRuler()).observe(track);
 function enableFileButtons() {
   openButton.disabled = false;
   saveButton.disabled = false;
@@ -1669,14 +1118,14 @@ if (desktop) {
 }
 
 generateButton.addEventListener("click", () => {
-  void onGenerate();
+  void filmRun.onGenerate();
 });
 reviseButton.addEventListener("click", () => {
-  if (panel === "clip") void onReviseClip();
-  else void onRevise();
+  if (panel === "clip") void filmRun.onReviseClip();
+  else void filmRun.onRevise();
 });
 runQueueButton.addEventListener("click", () => {
-  void onRunQueue();
+  void filmRun.onRunQueue();
 });
 cancelRunButton.addEventListener("click", () => {
   cancelPendingWork();
