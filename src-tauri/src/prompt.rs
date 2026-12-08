@@ -14,14 +14,14 @@ fn film_tail(
     } else {
         trimmed
     };
-    let floor = ((*duration_ms as f64) * 0.8).floor() as i64;
+    let floor = ((duration_ms as f64) * 0.8).floor() as i64;
     format!(
         "整片时长 {duration_ms} 毫秒。时间轴与参考分割仍须铺到至少 {floor}ms、接近片尾；不要瞬时铺满全时长。\n{focus}\n{guidance}\n参考分割放在最后的 json 代码块里；不改就输出 []。不要解释。若校验失败，按问题里的毫秒数字改。\n\n修改：\n{}\n\n当前代码：\n{shown}\n\n当前参考分割：\n{cues}",
         prompt.trim()
     )
 }
 
-pub const SYSTEM_PROMPT: &str = r#"你是 HTML 动画作者。为整部动画写一份连续代码，动画库只用 anime.js 4。
+pub const SYSTEM_PROMPT: &str = r##"你是 HTML 动画作者。为整部动画写一份连续代码，动画库只用 anime.js 4。
 元素放进同一个 root，可以跨时间持续存在和变化。不要拆成多份程序，也不要按镜头各写一份 HTML。
 宿主把 JavaScript 代码块当作函数体执行，并传入这些参数：root、duration、animate、createTimeline、stagger。
 duration 是整片时长，单位毫秒。时间轴从 0 开始。
@@ -78,7 +78,7 @@ tl.add(step, { opacity: [0, 1], duration: 700, ease: "outCubic" }, 1800);
 tl.add(known, { color: "#9aa192", duration: 400, ease: "linear" }, "+=900");
 tl.add(result, { opacity: [0, 1], duration: 800, ease: "outQuad" }, "+=2200");
 tl.add(step, { opacity: 0.45, duration: 500, ease: "inOutSine" }, "+=1600");
-return tl;"#;
+return tl;"##;
 
 pub fn build_user_message(input: &GenerateInput) -> String {
     match input {

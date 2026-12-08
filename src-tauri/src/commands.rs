@@ -338,8 +338,8 @@ fn file_path(file: FilePath, message: &str) -> Result<PathBuf, CommandError> {
 
 fn with_parent(
     app: &tauri::AppHandle,
-    mut builder: tauri_plugin_dialog::FileDialogBuilder,
-) -> tauri_plugin_dialog::FileDialogBuilder {
+    mut builder: tauri_plugin_dialog::FileDialogBuilder<tauri::Wry>,
+) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
     if let Some(window) = app.get_webview_window("main") {
         builder = builder.set_parent(&window);
     }
@@ -359,7 +359,7 @@ fn pick_file(app: &tauri::AppHandle, title: &str) -> Option<FilePath> {
 }
 
 fn safe_import_name(name: &str) -> String {
-    let trimmed = name.trim().replace('\', "/");
+    let trimmed = name.trim().replace('\\', "/");
     let base = trimmed.rsplit('/').next().unwrap_or("").trim();
     let mut out = String::new();
     for ch in base.chars() {
