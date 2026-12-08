@@ -1990,6 +1990,8 @@ if (desktop) {
     }
     await refreshWorkspacePath();
     syncProject();
+    // 恢复后立刻落盘，空目录也会写出 project.json，并与应用数据备份对齐。
+    await flushDesktopSave();
     if (bootMessage) setStatus(bootMessage, bootTone === "ok" ? "ok" : "error");
     await refreshKeyStatus();
     await refreshSkills();
