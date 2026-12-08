@@ -89,7 +89,7 @@ button { cursor: pointer; }
 
 .workspace-chip:hover {
   border-color: var(--line-strong);
-  color: var(--text);
+  color: var(--ink);
 }
 
 .api-chip {
@@ -1235,7 +1235,7 @@ textarea:focus-visible {
 }
 
 .recent-workspace:hover {
-  color: var(--text);
+  color: var(--ink);
   border-color: var(--muted);
 }
 
