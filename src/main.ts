@@ -200,8 +200,10 @@ function cancelPendingWork() {
   const label = pendingLabel;
   abortFilmRequest();
   invalidateRequests();
-  if (kind === "queue" && label) setStatus(`已取消（${label}）`, "info");
-  else setStatus("已取消", "info");
+  // 桌面端会尽量中止 HTTP；掐不断时上游可能仍跑完，结果已被 requestToken 作废。
+  const tail = desktop ? "；上游请求可能仍在跑完" : "";
+  if (kind === "queue" && label) setStatus(`已取消（${label}${tail}）`, "info");
+  else setStatus(`已取消${tail}`, "info");
   paintInspector();
 }
 let hasApiKey: boolean | null = null;
