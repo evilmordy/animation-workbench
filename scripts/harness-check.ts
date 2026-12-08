@@ -14,6 +14,7 @@ import { finishedStatus } from "../src/messages";
 import { runFilmFixtures } from "../src/film-fixtures";
 import {
   collectAbsoluteAddTimes,
+  collectResolvedAddTimes,
   outsideWindowTimelineProblem,
   scanTimelineExtentMs,
   timelineCoverageProblem,
@@ -624,6 +625,50 @@ await check("revise keeps a good local replace inside the near window", async ()
   assert(result.ok && result.steps === 1, "local revise");
   if (!result.ok) return;
   assert(result.code.includes("duration: 500") && result.code.includes("}, 10000)"), "tail kept");
+});
+
+const REL_FILM = [
+  'const box = document.createElement("div");',
+  "root.appendChild(box);",
+  "const tl = createTimeline({ autoplay: false });",
+  'tl.add(box, { x: 1, duration: 400 }, 200);',
+  'tl.add(box, { x: 2, duration: 400 }, "+=1800");',
+  'tl.add(box, { x: 3, duration: 400 }, "+=8000");',
+  "return tl;",
+].join("\n");
+
+await check("outside relative += times are conserved across a clip window", () => {
+  const times = collectResolvedAddTimes(REL_FILM);
+  assert(times && times.join(",") === "200,2000,10000", `resolved ${times}`);
+  const droppedTail = REL_FILM.replace(', "+=8000");', ', "+=100");');
+  const mid = outsideWindowTimelineProblem(REL_FILM, droppedTail, 500, 2_500);
+  assert(mid && mid.includes("圈定范围外") && mid.includes("10000"), `mid: ${mid}`);
+  const local = REL_FILM.replace('duration: 400 }, "+=1800")', 'duration: 200 }, "+=1800")');
+  assert(outsideWindowTimelineProblem(REL_FILM, local, 500, 2_500) === null, "local relative ok");
+  const noisy = `${REL_FILM}\ntl.add(box, { x: 9, duration: 200 }, "<");`;
+  assert(collectResolvedAddTimes(noisy) === null, "noisy unresolved");
+  assert(outsideWindowTimelineProblem(REL_FILM, noisy, 500, 2_500) === null, "unresolved abandons");
+});
+
+await check("revise-clip rejects wiping a relative outside node", async () => {
+  const bad = patch(', "+=8000");', ', "+=100");');
+  const good = patch('duration: 400 }, "+=1800")', 'duration: 200 }, "+=1800")');
+  const input: GenerateRequest = {
+    mode: "revise-clip",
+    prompt: "中段再快一点",
+    startMs: 500,
+    endMs: 2_500,
+    durationMs: 12_000,
+    code: REL_FILM,
+    cues: [{ timeMs: 0, title: "开场" }],
+  };
+  const model = scripted([bad, good]);
+  const result = await runHarness(input, model.complete);
+  assert(result.ok && result.steps === 2, "relative wipe repaired");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("圈定范围外") && feedback.includes("10000"), feedback);
+  if (!result.ok) return;
+  assert(result.code.includes("duration: 200") && result.code.includes('"+=8000"'), "kept relative tail");
 });
 
 console.log("harness-check ok");

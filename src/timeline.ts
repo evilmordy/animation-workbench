@@ -373,7 +373,7 @@ function codeCoverageProblem(durationMs: number, code: string): string | null {
   return `时间轴里扫到的最晚时刻约 ${extent}ms，整片 ${durationMs}ms；请把 createTimeline / add 的位置铺开到至少 ${need}ms（接近片尾），不要把后半段留空。`;
 }
 
-/** 断点「附近」半径：窗外绝对时间字面量应守恒。 */
+/** 断点「附近」半径：窗外时间轴时刻应守恒。 */
 export const REVISE_NEAR_MS = 8_000;
 
 /**
@@ -397,8 +397,49 @@ export function collectAbsoluteAddTimes(code: string): number[] | null {
 }
 
 /**
- * 改写后：圈定窗之外、原先存在的绝对时间字面量必须仍出现在新代码里。
- * 解析不稳或窗外本来就没有绝对时间 → null（不误杀）。
+ * 顺序走整条 `.add` 链，算出每步的绝对时刻（含 `+=` / `-=`）。
+ * 任一位置读不出 → null（整段放弃，不误杀）；没有 .add → []。
+ */
+export function collectResolvedAddTimes(code: string): number[] | null {
+  if (!/\bcreateTimeline\b|\.add\s*\(/.test(code)) return [];
+  const text = stripCommentsOnly(code);
+  const lists = extractAddArgLists(text);
+  if (!lists) return null;
+  if (lists.length === 0) return [];
+
+  let cursor = 0;
+  const times: number[] = [];
+  for (const list of lists) {
+    const parts = splitTopLevelArgs(list);
+    if (!parts || parts.length === 0) return null;
+    const positionRaw = parts.length >= 3 ? parts[parts.length - 1] : "";
+    const position = parsePositionLiteral(positionRaw ?? "");
+    if (position.kind === "unknown") return null;
+    if (position.kind === "abs") cursor = position.value;
+    else cursor = Math.max(0, cursor + position.delta);
+    times.push(cursor);
+  }
+  return times;
+}
+
+function missingOutsideTimes(
+  beforeTimes: readonly number[],
+  afterTimes: readonly number[],
+  startMs: number,
+  endMs: number,
+): string | null {
+  const outside = beforeTimes.filter((time) => time < startMs || time > endMs);
+  if (outside.length === 0) return null;
+  const afterSet = new Set(afterTimes);
+  const missing = [...new Set(outside)].filter((time) => !afterSet.has(time)).sort((a, b) => a - b);
+  if (missing.length === 0) return null;
+  const shown = missing.slice(0, 6).join("、");
+  return `圈定范围外的时间轴时刻被删掉了（缺 ${shown}ms）。请只改 ${startMs}–${endMs}ms 内的逻辑，保留范围外仍应存在的 tl.add 时刻。`;
+}
+
+/**
+ * 改写后：圈定窗外原先存在的时间轴时刻必须仍出现。
+ * 优先用整条可解析的相对链绝对位置；链扫不清则退回绝对字面量；仍不稳 → null（不误杀）。
  */
 export function outsideWindowTimelineProblem(
   before: string,
@@ -407,16 +448,17 @@ export function outsideWindowTimelineProblem(
   endMs: number,
 ): string | null {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return null;
+
+  const beforeResolved = collectResolvedAddTimes(before);
+  const afterResolved = collectResolvedAddTimes(after);
+  if (beforeResolved !== null && afterResolved !== null) {
+    return missingOutsideTimes(beforeResolved, afterResolved, startMs, endMs);
+  }
+
   const beforeTimes = collectAbsoluteAddTimes(before);
   const afterTimes = collectAbsoluteAddTimes(after);
   if (beforeTimes === null || afterTimes === null) return null;
-  const outside = beforeTimes.filter((time) => time < startMs || time > endMs);
-  if (outside.length === 0) return null;
-  const afterSet = new Set(afterTimes);
-  const missing = [...new Set(outside)].filter((time) => !afterSet.has(time)).sort((a, b) => a - b);
-  if (missing.length === 0) return null;
-  const shown = missing.slice(0, 6).join("、");
-  return `圈定范围外的时间轴绝对时间被删掉了（缺 ${shown}ms）。请只改 ${startMs}–${endMs}ms 内的逻辑，保留范围外仍应存在的 tl.add 位置字面量。`;
+  return missingOutsideTimes(beforeTimes, afterTimes, startMs, endMs);
 }
 
 /** 定稿硬校验：结构与时间铺开。返回可动手改的中文原因（带具体数字），或 null。 */

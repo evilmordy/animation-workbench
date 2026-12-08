@@ -629,18 +629,45 @@ pub fn collect_absolute_add_times(code: &str) -> Option<Vec<i64>> {
     Some(times)
 }
 
-/// 改写后：圈定窗外原先存在的绝对时间字面量必须仍出现。解析不稳则不误杀。
-pub fn outside_window_timeline_problem(
-    before: &str,
-    after: &str,
+/// 顺序走整条 `.add` 链，算出每步绝对时刻（含 `+=` / `-=`）。
+/// 任一位置读不出 → None；没有 .add → 空 Vec。
+pub fn collect_resolved_add_times(code: &str) -> Option<Vec<i64>> {
+    if !has_word(code, "createTimeline") && !code.contains(".add") {
+        return Some(Vec::new());
+    }
+    let text = strip_comments_keep_strings(code);
+    let lists = extract_add_arg_lists(&text)?;
+    if lists.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut cursor: i64 = 0;
+    let mut times = Vec::new();
+    for list in lists {
+        let parts = split_top_level_args(&list)?;
+        if parts.is_empty() {
+            return None;
+        }
+        let position_raw = if parts.len() >= 3 {
+            parts[parts.len() - 1]
+        } else {
+            ""
+        };
+        match parse_position_literal(position_raw) {
+            Position::Unknown => return None,
+            Position::Abs(value) => cursor = value as i64,
+            Position::Rel(delta) => cursor = (cursor + delta).max(0),
+        }
+        times.push(cursor);
+    }
+    Some(times)
+}
+
+fn missing_outside_times(
+    before_times: Vec<i64>,
+    after_times: Vec<i64>,
     start_ms: i64,
     end_ms: i64,
 ) -> Option<String> {
-    if end_ms < start_ms {
-        return None;
-    }
-    let before_times = collect_absolute_add_times(before)?;
-    let after_times = collect_absolute_add_times(after)?;
     let mut outside: Vec<i64> = before_times
         .into_iter()
         .filter(|time| *time < start_ms || *time > end_ms)
@@ -665,8 +692,30 @@ pub fn outside_window_timeline_problem(
         .collect::<Vec<_>>()
         .join("、");
     Some(format!(
-        "圈定范围外的时间轴绝对时间被删掉了（缺 {shown}ms）。请只改 {start_ms}–{end_ms}ms 内的逻辑，保留范围外仍应存在的 tl.add 位置字面量。"
+        "圈定范围外的时间轴时刻被删掉了（缺 {shown}ms）。请只改 {start_ms}–{end_ms}ms 内的逻辑，保留范围外仍应存在的 tl.add 时刻。"
     ))
+}
+
+/// 改写后：圈定窗外原先存在的时间轴时刻必须仍出现。
+/// 优先用整条可解析相对链；扫不清则退回绝对字面量；仍不稳则不误杀。
+pub fn outside_window_timeline_problem(
+    before: &str,
+    after: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> Option<String> {
+    if end_ms < start_ms {
+        return None;
+    }
+    if let (Some(before_resolved), Some(after_resolved)) = (
+        collect_resolved_add_times(before),
+        collect_resolved_add_times(after),
+    ) {
+        return missing_outside_times(before_resolved, after_resolved, start_ms, end_ms);
+    }
+    let before_times = collect_absolute_add_times(before)?;
+    let after_times = collect_absolute_add_times(after)?;
+    missing_outside_times(before_times, after_times, start_ms, end_ms)
 }
 
 pub fn coverage_problem(duration_ms: i64, code: &str, cues: Option<&[CueDraft]>) -> Option<String> {
@@ -682,7 +731,7 @@ pub fn coverage_problem(duration_ms: i64, code: &str, cues: Option<&[CueDraft]>)
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_absolute_add_times, coverage_problem, min_cue_count, outside_window_timeline_problem, scan_timeline_extent_ms};
+    use super::{collect_absolute_add_times, collect_resolved_add_times, coverage_problem, min_cue_count, outside_window_timeline_problem, scan_timeline_extent_ms};
     use crate::film::CueDraft;
 
     #[test]
@@ -774,6 +823,21 @@ mod tests {
         assert!(head.contains("200"), "{head}");
         let local = film.replace("duration: 400 }, 400)", "duration: 200 }, 400)");
         assert!(outside_window_timeline_problem(film, &local, 0, 2_000).is_none());
+    }
+
+    #[test]
+    fn outside_window_relative_times_must_be_conserved() {
+        let film = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\ntl.add(box, { x: 2, duration: 400 }, \"+=1800\");\ntl.add(box, { x: 3, duration: 400 }, \"+=8000\");\nreturn tl;";
+        let times = collect_resolved_add_times(film).unwrap();
+        assert_eq!(times, vec![200, 2_000, 10_000]);
+        let dropped_tail = film.replace(", \"+=8000\");", ", \"+=100\");");
+        let mid = outside_window_timeline_problem(film, &dropped_tail, 500, 2_500).unwrap();
+        assert!(mid.contains("圈定范围外") && mid.contains("10000"), "{mid}");
+        let local = film.replace("duration: 400 }, \"+=1800\")", "duration: 200 }, \"+=1800\")");
+        assert!(outside_window_timeline_problem(film, &local, 500, 2_500).is_none());
+        let noisy = format!("{film}\ntl.add(box, {{ x: 9, duration: 200 }}, \"<\");");
+        assert!(collect_resolved_add_times(&noisy).is_none());
+        assert!(outside_window_timeline_problem(film, &noisy, 500, 2_500).is_none());
     }
 
     fn dense_cues() -> Vec<CueDraft> {
