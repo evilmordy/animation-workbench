@@ -111,8 +111,12 @@ pub fn save_provider(
     let _guard = lock(&session.providers);
     let (path, catalog) = load_providers(&app)?;
     let planned = providers::prepare_save(&catalog, &input, &providers::new_id())?;
-    providers::store_catalog(&path, &planned.catalog)?;
+    // 先写钥匙再写配置；新建失败时回滚刚写入的钥匙。
     providers::write_secret(&KeyringStore, &planned)?;
+    if let Err(error) = providers::store_catalog(&path, &planned.catalog) {
+        providers::rollback_secret(&KeyringStore, &planned);
+        return Err(error);
+    }
     publish(&planned.catalog)
 }
 
@@ -137,8 +141,11 @@ pub fn delete_provider(
 ) -> Result<PublicCatalog, CommandError> {
     let _guard = lock(&session.providers);
     let (path, catalog) = load_providers(&app)?;
-    let next = providers::delete_provider(&catalog, &KeyringStore, id.trim())?;
+    let id = id.trim();
+    let next = providers::plan_delete(&catalog, id)?;
+    // 先落盘删配置，再删钥匙。
     providers::store_catalog(&path, &next)?;
+    let _ = providers::remove_provider_secrets(&KeyringStore, id);
     publish(&next)
 }
 

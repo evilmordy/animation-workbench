@@ -79,6 +79,8 @@ pub struct ProbeInput {
 pub struct PlannedSave {
     pub catalog: Catalog,
     pub write_key: Option<(String, String)>,
+    /// 新建服务商（写盘失败时可删掉刚写入的钥匙）
+    pub created: bool,
 }
 
 pub struct PreparedProbe {
@@ -404,6 +406,7 @@ pub fn prepare_save(catalog: &Catalog, input: &SaveInput, new_id: &str) -> Resul
             providers,
         },
         write_key,
+        created: requested.is_empty(),
     })
 }
 
@@ -416,6 +419,15 @@ pub fn write_secret(store: &dyn SecretStore, planned: &PlannedSave) -> Result<()
     Ok(())
 }
 
+pub fn rollback_secret(store: &dyn SecretStore, planned: &PlannedSave) {
+    if !planned.created {
+        return;
+    }
+    if let Some((account, _)) = &planned.write_key {
+        let _ = store.remove(account);
+    }
+}
+
 pub fn activate(catalog: &Catalog, id: &str) -> Result<Catalog, CommandError> {
     if !catalog.providers.iter().any(|provider| provider.id == id) {
         return Err(CommandError::new("没有这个配置", "not_found"));
@@ -426,14 +438,9 @@ pub fn activate(catalog: &Catalog, id: &str) -> Result<Catalog, CommandError> {
     })
 }
 
-pub fn delete_provider(catalog: &Catalog, store: &dyn SecretStore, id: &str) -> Result<Catalog, CommandError> {
+pub fn plan_delete(catalog: &Catalog, id: &str) -> Result<Catalog, CommandError> {
     if !catalog.providers.iter().any(|provider| provider.id == id) {
         return Err(CommandError::new("没有这个配置", "not_found"));
-    }
-    for account in accounts_for(id) {
-        store
-            .remove(&account)
-            .map_err(|_| CommandError::new("钥匙串不可用", "keyring"))?;
     }
     let providers: Vec<Provider> = catalog
         .providers
@@ -447,6 +454,23 @@ pub fn delete_provider(catalog: &Catalog, store: &dyn SecretStore, id: &str) -> 
         catalog.active_id.clone()
     };
     Ok(Catalog { active_id, providers })
+}
+
+/// 配置落盘后再调用；失败时由调用方决定是否忽略。
+pub fn remove_provider_secrets(store: &dyn SecretStore, id: &str) -> Result<(), CommandError> {
+    for account in accounts_for(id) {
+        store
+            .remove(&account)
+            .map_err(|_| CommandError::new("钥匙串不可用", "keyring"))?;
+    }
+    Ok(())
+}
+
+pub fn delete_provider(catalog: &Catalog, store: &dyn SecretStore, id: &str) -> Result<Catalog, CommandError> {
+    // 单元测试：钥匙串失败则整笔失败、配置不变。
+    let next = plan_delete(catalog, id)?;
+    remove_provider_secrets(store, id)?;
+    Ok(next)
 }
 
 pub fn clear_provider_key(catalog: &Catalog, store: &dyn SecretStore, id: &str) -> Result<(), CommandError> {
