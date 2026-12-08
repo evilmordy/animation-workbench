@@ -99,6 +99,7 @@
             <button id="revise" type="button" class="btn btn-primary" hidden>修改</button>
             <button id="run-queue" type="button" class="btn btn-ghost" hidden title="按时间顺序排队修改勾选项">一并发</button>
             <button id="cancel-run" type="button" class="btn btn-ghost" hidden title="取消当前生成或队列">取消</button>
+            <button id="undo-code" type="button" class="btn btn-ghost" disabled title="撤销上一次生成或修改（Ctrl+Z）">撤销</button>
             <button id="delete-breakpoint" type="button" class="btn btn-ghost" hidden>删除</button>
             <p id="status" class="status" role="status"></p>
           </div>
@@ -175,7 +176,7 @@
       </section>
     </div>
     <div id="settings-layer" class="settings-layer" hidden>
-      <div id="settings-panel" class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div id="settings-panel" class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
         <div class="settings-head">
           <span id="settings-title">设置</span>
           <button id="settings-close" type="button" class="btn btn-ghost">关闭</button>

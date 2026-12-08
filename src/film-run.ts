@@ -37,6 +37,7 @@ export type FilmRunHost = {
   persist: () => void;
   syncProject: () => void;
   paintInspector: () => void;
+  pushCodeHistory: () => void;
   startPendingWatch: (label: string) => void;
   stopPendingWatch: () => void;
   selectBreakpoint: (id: string) => void;
@@ -60,6 +61,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
   function applyFilmResult(code: string, cues: CueDraft[] | null) {
     // 桌面 Rust 定稿后仍二次 finalize：引擎语法失败抛错，不落盘（见 AGENTS.md）。
     const prepared = finalizeModelCode(code);
+    host.pushCodeHistory();
     host.setProject(setCode(host.getProject(), prepared));
     if (cues) host.setProject(replaceCues(host.getProject(), cues));
     const cueId = host.getCueId();

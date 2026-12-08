@@ -135,12 +135,19 @@ export function mountModelPanel(onChange: (gate: ModelGate) => void, onUnreachab
     layer.hidden = false;
     chip.setAttribute("aria-expanded", "true");
     void refresh();
-    queueMicrotask(() => nameInput.focus());
+    queueMicrotask(() => {
+      if (layer.hidden) return;
+      if (typeof panel.focus === "function") panel.focus({ preventScroll: true });
+      nameInput.focus({ preventScroll: true });
+    });
   }
 
   function close() {
+    if (layer.hidden) return;
     layer.hidden = true;
     chip.setAttribute("aria-expanded", "false");
+    // Esc / 关闭后焦点回顶栏设置按钮，避免落在隐藏面板上。
+    if (!chip.hidden) chip.focus();
   }
 
   function toggle() {
