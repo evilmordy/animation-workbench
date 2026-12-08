@@ -214,6 +214,8 @@ async function requestFilmDesktop(input: GenerateRequest): Promise<FilmResult> {
     return readFilmResult(await invokeCommand<unknown>("generate", { request: input }));
   } catch (error) {
     if (error instanceof ApiError) throw error;
+    const failure = readFailure(error);
+    if (failure?.code === "cancelled") throw new ApiError(failure.message || "已取消", "cancelled");
     throw failureMessage(error, "无法连接生成服务");
   }
 }
@@ -284,6 +286,10 @@ let filmAbort: AbortController | null = null;
 export function abortFilmRequest() {
   filmAbort?.abort();
   filmAbort = null;
+  if (isDesktop()) {
+    // 桌面端尽量真正取消 HTTP；掐不断时上游可能仍跑完，前端 requestToken 会丢弃结果。
+    void invokeCommand("cancel_generate").catch(() => undefined);
+  }
 }
 
 export async function requestFilm(input: GenerateRequest): Promise<FilmResult> {

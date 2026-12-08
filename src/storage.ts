@@ -85,11 +85,51 @@ export function clearDesktopProject(): Promise<void> {
 
 export async function getWorkspacePath(): Promise<string | null> {
   try {
-    const info = await invokeCommand<{ path: string | null }>("workspace_info");
+    const info = await invokeCommand<{ path: string | null; name?: string | null }>("workspace_info");
     return info.path ?? null;
   } catch {
     return null;
   }
+}
+
+export async function getWorkspaceInfo(): Promise<{ path: string | null; name: string | null }> {
+  try {
+    const info = await invokeCommand<{ path: string | null; name?: string | null }>("workspace_info");
+    return { path: info.path ?? null, name: info.name ?? null };
+  } catch {
+    return { path: null, name: null };
+  }
+}
+
+export type RestoredWorkspace = {
+  project: Project;
+  path: string;
+  name: string;
+};
+
+export async function restoreLastWorkspace(): Promise<RestoredWorkspace | null> {
+  let payload: { content?: unknown; path?: unknown; name?: unknown } | null;
+  try {
+    payload = await invokeCommand<{ content: string; path: string; name: string } | null>(
+      "restore_last_workspace",
+    );
+  } catch (error) {
+    throw commandError(error, "无法恢复上次工作区");
+  }
+  if (!payload || typeof payload.content !== "string") return null;
+  let project: Project | null = null;
+  try {
+    project = parseProject(JSON.parse(payload.content));
+  } catch {
+    project = null;
+  }
+  if (!project) {
+    throw new Error("上次工作区的项目无法解析");
+  }
+  const path = typeof payload.path === "string" ? payload.path : "";
+  const name = typeof payload.name === "string" && payload.name.trim() ? payload.name : "工作区";
+  if (!path) throw new Error("上次工作区路径无效");
+  return { project, path, name };
 }
 
 export async function openDesktopFile(): Promise<Project | null> {
