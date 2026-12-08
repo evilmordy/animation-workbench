@@ -25,3 +25,10 @@ description: 结构图与机制对比。节点、连线和状态流转清楚，�
 - 用 `document.createElement` 做节点，放进 `root`，把节点变量交给 `timeline.add`。需要连线时用 SVG，节点和线共用同一套坐标。
 - 位移用 `x` / `y`。不要动画 `left` / `top`，不要用 CSS animation 或 transition 做主要运动。
 - 不循环。先出现结构，再走状态，最后停在结论。时间位置从片头算起，单位毫秒，收尾留在 `duration` 之内。
+
+## 宿主硬校验（能静态查的）
+
+- 必须出现 `createTimeline`，并 return 该时间轴。
+- 禁止单段 `duration` 字面量接近整片时长（一次铺满）。
+- 长片参考分割要够密（大约每 30 秒一条），并铺到接近片尾。
+- 几何对不对、公式对不对，宿主不会假装能查。

@@ -25,3 +25,10 @@ description: 深色黑板与公式推导。层级清楚，步骤逐个出现，�
 - 元素用 `document.createElement` 放进 `root`，变量交给 `timeline.add`。位置参数是从片头算起的毫秒。
 - 位移用 `x` / `y`。不要动画 `left` / `top`，不要靠 CSS animation 或 transition 做主要运动。
 - 不循环。步骤在传入的 `duration` 里均匀铺开，结尾留出停顿。
+
+## 宿主硬校验（能静态查的）
+
+- 必须出现 `createTimeline`，并 return 该时间轴。
+- 禁止单段 `duration` 字面量接近整片时长（一次铺满）。
+- 长片参考分割要够密（大约每 30 秒一条），并铺到接近片尾。
+- 几何对不对、公式对不对，宿主不会假装能查。
