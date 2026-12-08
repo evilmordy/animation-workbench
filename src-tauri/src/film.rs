@@ -197,6 +197,8 @@ pub fn prepare_code(raw: &str) -> String {
     unwrap_function(&extract_code(raw)).trim().to_string()
 }
 
+/// 与前端 finalizeModelCode 对齐的静态校验。桌面端无法等价执行 `new Function`，
+/// 语法靠 check_structure；前端会额外用引擎解析，因此 Rust 不得放行前端必拒的结构。
 pub fn finalize_code(raw: &str) -> Result<String, String> {
     let code = prepare_code(raw);
     if code.is_empty() {
@@ -272,22 +274,29 @@ pub fn extract_cues(raw: &str) -> Option<Vec<CueDraft>> {
             return parse_cues(&body);
         }
     }
-    let mut without = String::new();
+    // 按字符扫，避免无围栏回退时把 UTF-8 中文拆成 as char 乱码。
+    let mut without = String::with_capacity(raw.len());
+    let chars: Vec<char> = raw.chars().collect();
     let mut index = 0;
-    let bytes = raw.as_bytes();
-    while index < bytes.len() {
-        if index + 3 <= bytes.len() && &bytes[index..index + 3] == b"```" {
+    while index < chars.len() {
+        if index + 2 < chars.len()
+            && chars[index] == '`'
+            && chars[index + 1] == '`'
+            && chars[index + 2] == '`'
+        {
             index += 3;
-            while index + 3 <= bytes.len() && &bytes[index..index + 3] != b"```" {
+            while index + 2 < chars.len()
+                && !(chars[index] == '`' && chars[index + 1] == '`' && chars[index + 2] == '`')
+            {
                 index += 1;
             }
-            if index + 3 <= bytes.len() {
+            if index + 2 < chars.len() {
                 index += 3;
             }
             without.push(' ');
             continue;
         }
-        without.push(bytes[index] as char);
+        without.push(chars[index]);
         index += 1;
     }
     let trimmed = without.trim();
@@ -303,6 +312,18 @@ pub fn extract_cues(raw: &str) -> Option<Vec<CueDraft>> {
 #[cfg(test)]
 mod tests {
     use super::{finalize_code, prepare_code};
+
+    #[test]
+    fn extracts_chinese_cues_without_fence() {
+        use super::extract_cues;
+        let raw = "```js
+return tl;
+```
+[{\"timeMs\":0,\"title\":\"开场动画\"},{\"timeMs\":8000,\"title\":\"推导结束\"}]";
+        let cues = extract_cues(raw).expect("cues");
+        assert_eq!(cues[0].title, "开场动画");
+        assert_eq!(cues[1].title, "推导结束");
+    }
 
     #[test]
     fn unwraps_arrow_like_frontend() {

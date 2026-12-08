@@ -2,7 +2,6 @@ use std::future::Future;
 
 use serde::{Deserialize, Serialize};
 
-use crate::clips::MIN_CLIP_MS;
 use crate::deepseek::ChatMessage;
 use crate::error::CommandError;
 use crate::film::{self, CueDraft};
@@ -12,6 +11,7 @@ use crate::skills::{self, SkillText};
 use crate::timeline;
 
 pub const MAX_STEPS: u32 = 4;
+pub const MIN_CLIP_MS: i64 = 500;
 
 #[derive(Clone, Debug)]
 pub enum GenerateInput {
