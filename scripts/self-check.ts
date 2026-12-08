@@ -48,6 +48,7 @@ import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, 
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { APP_TITLE, documentTitleFor } from "../src/desktop-workspace";
+import { SHORTCUT_HELP_ROWS, helpKeyAction, isHelpToggleKey } from "../src/shortcuts";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -922,6 +923,32 @@ assert(exported.includes("root.textContent"), "export code");
   assert(documentTitleFor(undefined) === "动画工作台", "title without workspace (undefined)");
   assert(documentTitleFor("") === "动画工作台", "title with empty name");
   assert(documentTitleFor("   ") === "动画工作台", "title with blank name");
+}
+
+{
+  // 快捷键帮助：? 打开 / 关闭；输入框里、设置层开着时不抢；帮助开着时 Esc 只关帮助。
+  assert(isHelpToggleKey("?"), "? toggles shortcut help");
+  assert(!isHelpToggleKey("/") && !isHelpToggleKey("？") && !isHelpToggleKey("h"), "slash / fullwidth question mark are not help keys");
+  const base = { helpOpen: false, settingsOpen: false, typing: false };
+  assert(helpKeyAction({ ...base, key: "?" }) === "open", "? opens help");
+  assert(helpKeyAction({ ...base, key: "?", helpOpen: true }) === "close", "? closes open help");
+  assert(helpKeyAction({ ...base, key: "?", typing: true }) === "none", "? in a text field types a question mark");
+  assert(helpKeyAction({ ...base, key: "?", settingsOpen: true }) === "none", "? does not steal while settings open");
+  assert(helpKeyAction({ ...base, key: "?", helpOpen: true, typing: true }) === "close", "? closes help even if focus is editable");
+  assert(helpKeyAction({ ...base, key: "?", ctrlKey: true }) === "none", "ctrl+? is not help");
+  assert(helpKeyAction({ ...base, key: "?", metaKey: true }) === "none", "cmd+? is not help");
+  assert(helpKeyAction({ ...base, key: "?", altKey: true }) === "none", "alt+? is not help");
+  assert(helpKeyAction({ ...base, key: "?", composing: true }) === "none", "IME composing ? is not help");
+  assert(helpKeyAction({ ...base, key: "Escape", helpOpen: true }) === "close", "escape closes open help");
+  assert(helpKeyAction({ ...base, key: "Escape", helpOpen: true, composing: true }) === "close", "escape closes help while composing");
+  assert(helpKeyAction({ ...base, key: "Escape" }) === "none", "escape with help closed keeps old behavior");
+  assert(helpKeyAction({ ...base, key: " ", helpOpen: true }) === "none", "space is not a help key");
+  const labels = SHORTCUT_HELP_ROWS.map((row) => `${row.keys.join(" ")} ${row.label}`).join("\n");
+  for (const needle of ["空格", "← / →", ", / .", "Shift", "[ / ]", "\\", "Home / End", "Delete", "Ctrl/Cmd+Z", "Ctrl/Cmd+Shift+Z", "Ctrl/Cmd+Y", "Ctrl/Cmd+S", "Ctrl/Cmd+O", "Esc", "Alt + 拖时间轴", "?"]) {
+    assert(labels.includes(needle), `shortcut help lists ${needle}`);
+  }
+  const html = readFileSync(path.join(process.cwd(), "index.html"), "utf8");
+  assert(html.includes('id="help-layer"') && html.includes('id="help-toggle"') && html.includes('id="help-list"'), "help overlay and topbar ? button exist");
 }
 
 console.log("self-check ok");
