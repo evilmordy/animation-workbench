@@ -5,6 +5,71 @@ import { snapPlayhead, timeMarkers } from "./playback";
 import { formatRulerMark, formatTime } from "./time";
 import type { Project } from "./types";
 
+
+/** 时间轴横向缩放：1×～8×，Ctrl/Cmd+滚轮调节，指针下时间点保持不动。 */
+export const TIMELINE_ZOOM_MIN = 1;
+export const TIMELINE_ZOOM_MAX = 8;
+/** 离散档位，滚轮一档跳一档，避免浮点倍率难看。 */
+export const TIMELINE_ZOOM_STEPS = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8] as const;
+
+export function clampTimelineZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return TIMELINE_ZOOM_MIN;
+  return Math.min(TIMELINE_ZOOM_MAX, Math.max(TIMELINE_ZOOM_MIN, zoom));
+}
+
+/** deltaY > 0 缩小，< 0 放大；落在档位之间时向滚动方向取下一档。 */
+export function zoomAfterWheel(zoom: number, deltaY: number): number {
+  const current = clampTimelineZoom(zoom);
+  if (deltaY === 0) return current;
+  if (deltaY < 0) {
+    for (const step of TIMELINE_ZOOM_STEPS) {
+      if (step > current + 1e-9) return step;
+    }
+    return TIMELINE_ZOOM_MAX;
+  }
+  for (let i = TIMELINE_ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+    const step = TIMELINE_ZOOM_STEPS[i]!;
+    if (step < current - 1e-9) return step;
+  }
+  return TIMELINE_ZOOM_MIN;
+}
+
+/**
+ * 缩放后调整 scrollLeft，使指针下的内容坐标（时间）尽量不跳。
+ * pointerOffsetX = clientX - track.getBoundingClientRect().left（相对可视轨道左缘）。
+ */
+export function scrollLeftForZoomAnchor(input: {
+  viewportWidth: number;
+  oldZoom: number;
+  newZoom: number;
+  scrollLeft: number;
+  pointerOffsetX: number;
+}): number {
+  const viewport = Math.max(0, input.viewportWidth);
+  const oldZoom = clampTimelineZoom(input.oldZoom);
+  const newZoom = clampTimelineZoom(input.newZoom);
+  if (viewport <= 0 || oldZoom <= 0) return 0;
+  const oldContent = viewport * oldZoom;
+  const newContent = viewport * newZoom;
+  const anchorInContent = input.scrollLeft + input.pointerOffsetX;
+  const ratio = oldContent > 0 ? anchorInContent / oldContent : 0;
+  const next = ratio * newContent - input.pointerOffsetX;
+  const maxScroll = Math.max(0, newContent - viewport);
+  return Math.min(maxScroll, Math.max(0, next));
+}
+
+/** 用内容层（已含 zoom 宽度与横向滚动）的包围盒把 clientX 换成时间。 */
+export function timeFromTrackX(input: {
+  clientX: number;
+  contentLeft: number;
+  contentWidth: number;
+  durationMs: number;
+}): number {
+  if (input.contentWidth <= 0 || input.durationMs <= 0) return 0;
+  const ratio = (input.clientX - input.contentLeft) / input.contentWidth;
+  return Math.round(Math.min(1, Math.max(0, ratio)) * input.durationMs);
+}
+
 export type TimelineTone = "info" | "ok" | "error";
 
 export type TimelineUiHost = {
@@ -53,9 +118,57 @@ export function createTimelineUi(host: TimelineUiHost): TimelineUi {
   let builtCueKey = "";
   let builtPointKey = "";
   let builtClipKey = "";
+  let zoom = TIMELINE_ZOOM_MIN;
+
+  // 内容层拉宽后绝对定位的刻度/标记/片段才跟 zoom 走；轨道本身做横向滚动。
+  const existing = host.track.querySelector<HTMLElement>(":scope > .tl-content");
+  const content = existing ?? document.createElement("div");
+  if (!existing) {
+    content.className = "tl-content";
+    content.id = "tl-content";
+    while (host.track.firstChild) content.append(host.track.firstChild);
+    host.track.append(content);
+  }
+
+  function applyZoomLayout() {
+    content.style.width = `${zoom * 100}%`;
+  }
+
+  function setZoom(next: number, pointerOffsetX: number) {
+    const oldZoom = zoom;
+    const newZoom = clampTimelineZoom(next);
+    if (Math.abs(newZoom - oldZoom) < 1e-9) return;
+    const viewportWidth = host.track.clientWidth;
+    const scrollLeft = scrollLeftForZoomAnchor({
+      viewportWidth,
+      oldZoom,
+      newZoom,
+      scrollLeft: host.track.scrollLeft,
+      pointerOffsetX,
+    });
+    zoom = newZoom;
+    applyZoomLayout();
+    host.track.scrollLeft = scrollLeft;
+    paintRuler();
+  }
+
+  applyZoomLayout();
+
+  host.track.addEventListener(
+    "wheel",
+    (event) => {
+      // Ctrl/Cmd+滚轮缩放，不抢普通滚轮（放大后轨道自己横向滚动）。
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      const rect = host.track.getBoundingClientRect();
+      const pointerOffsetX = event.clientX - rect.left;
+      setZoom(zoomAfterWheel(zoom, event.deltaY), pointerOffsetX);
+    },
+    { passive: false },
+  );
 
   function paintRuler() {
-    const width = host.track.clientWidth;
+    const width = content.clientWidth || host.track.clientWidth * zoom;
     const duration = host.getProject().durationMs;
     if (width < 8 || duration <= 0) return;
     const pxPerMs = width / duration;
@@ -135,10 +248,13 @@ export function createTimelineUi(host: TimelineUiHost): TimelineUi {
   }
 
   function timeFromClientX(clientX: number): number {
-    const rect = host.track.getBoundingClientRect();
-    if (rect.width <= 0) return 0;
-    const ratio = (clientX - rect.left) / rect.width;
-    return Math.round(Math.min(1, Math.max(0, ratio)) * host.getProject().durationMs);
+    const rect = content.getBoundingClientRect();
+    return timeFromTrackX({
+      clientX,
+      contentLeft: rect.left,
+      contentWidth: rect.width,
+      durationMs: host.getProject().durationMs,
+    });
   }
 
   function onPointDown(event: PointerEvent) {

@@ -25,6 +25,7 @@ export const SHORTCUT_HELP_ROWS: readonly ShortcutHelpRow[] = [
   { keys: ["Ctrl/Cmd+S", "Ctrl/Cmd+O"], label: "保存 / 打开工作区（桌面）" },
   { keys: ["Esc"], label: "关闭帮助 / 设置、取消生成、回到整片" },
   { keys: ["Alt + 拖时间轴"], label: "播放头吸附到最近的断点或参考分割" },
+  { keys: ["Ctrl/Cmd + 滚轮"], label: "时间轴横向缩放 1×～8×（以指针下时间为锚）" },
   { keys: ["?"], label: "打开 / 关闭本帮助" },
 ];
 
