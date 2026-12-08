@@ -1,6 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use serde::Serialize;
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
@@ -12,9 +13,16 @@ use crate::project_store::{self, autosave_path};
 use crate::providers::{self, ModelsResult, ProbeInput, PublicCatalog, SaveInput, TestResult};
 use crate::skills::{self, SkillCatalog, SkillsDir};
 
+const PROJECT_FILE: &str = "project.json";
+const EXPORT_FILE: &str = "film.html";
+const MAX_ASSET_BYTES: u64 = 4_194_304;
+const EMPTY_PROJECT: &str = r#"{"version":2,"durationMs":12000,"prompt":"","code":"","cues":[],"breakpoints":[],"clips":[],"skills":[]}"#;
+
 pub struct Session {
     current_file: Mutex<Option<PathBuf>>,
     pending_file: Mutex<Option<PathBuf>>,
+    workspace_dir: Mutex<Option<PathBuf>>,
+    pending_workspace: Mutex<Option<PathBuf>>,
     providers: Mutex<()>,
 }
 
@@ -23,9 +31,27 @@ impl Default for Session {
         Self {
             current_file: Mutex::new(None),
             pending_file: Mutex::new(None),
+            workspace_dir: Mutex::new(None),
+            pending_workspace: Mutex::new(None),
             providers: Mutex::new(()),
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceInfo {
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFile {
+    pub path: String,
+    pub kind: String,
+    pub text: Option<String>,
+    pub base64: Option<String>,
+    pub mime: Option<String>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -237,31 +263,148 @@ fn file_path(file: FilePath, message: &str) -> Result<PathBuf, CommandError> {
         .map_err(|_| CommandError::new(message, "io"))
 }
 
-fn pick_open(app: &tauri::AppHandle) -> Option<FilePath> {
-    let window = app.get_webview_window("main");
-    let mut builder = app
-        .dialog()
-        .file()
-        .add_filter("JSON", &["json"])
-        .set_title("打开");
-    if let Some(window) = window.as_ref() {
-        builder = builder.set_parent(window);
+fn with_parent(
+    app: &tauri::AppHandle,
+    mut builder: tauri_plugin_dialog::FileDialogBuilder,
+) -> tauri_plugin_dialog::FileDialogBuilder {
+    if let Some(window) = app.get_webview_window("main") {
+        builder = builder.set_parent(&window);
     }
-    builder.blocking_pick_file()
+    builder
 }
 
-fn pick_save(app: &tauri::AppHandle) -> Option<FilePath> {
-    let window = app.get_webview_window("main");
-    let mut builder = app
-        .dialog()
-        .file()
-        .add_filter("JSON", &["json"])
-        .set_file_name("project.json")
-        .set_title("另存为");
-    if let Some(window) = window.as_ref() {
-        builder = builder.set_parent(window);
-    }
+/// Blocking dialog helpers must run off the GTK/WebView main thread.
+/// Call them only from `async` Tauri commands (worker task), never sync ones.
+fn pick_folder(app: &tauri::AppHandle, title: &str) -> Option<FilePath> {
+    let builder = with_parent(app, app.dialog().file().set_title(title));
+    builder.blocking_pick_folder()
+}
+
+fn pick_save_html(app: &tauri::AppHandle) -> Option<FilePath> {
+    let builder = with_parent(
+        app,
+        app.dialog()
+            .file()
+            .add_filter("HTML", &["html"])
+            .set_file_name(EXPORT_FILE)
+            .set_title("导出成片"),
+    );
     builder.blocking_save_file()
+}
+
+fn project_path_in(dir: &Path) -> PathBuf {
+    dir.join(PROJECT_FILE)
+}
+
+fn set_workspace(session: &Session, dir: PathBuf) {
+    let file = project_path_in(&dir);
+    *lock(&session.workspace_dir) = Some(dir);
+    *lock(&session.current_file) = Some(file);
+}
+
+fn clear_workspace(session: &Session) {
+    *lock(&session.workspace_dir) = None;
+    *lock(&session.current_file) = None;
+    *lock(&session.pending_file) = None;
+    *lock(&session.pending_workspace) = None;
+}
+
+fn write_project(session: &Session, dir: PathBuf, content: &str) -> Result<(), CommandError> {
+    let path = project_path_in(&dir);
+    project_store::write_json_atomic(&path, content)
+        .map_err(|_| CommandError::new("无法保存", "io"))?;
+    set_workspace(session, dir);
+    Ok(())
+}
+
+fn resolve_under_workspace(root: &Path, relative: &str) -> Result<PathBuf, CommandError> {
+    let trimmed = relative.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('~') {
+        return Err(CommandError::new("无法读取", "bad_path"));
+    }
+    let mut clean = PathBuf::new();
+    for part in trimmed.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return Err(CommandError::new("无法读取", "bad_path"));
+        }
+        clean.push(part);
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(CommandError::new("无法读取", "bad_path"));
+    }
+    let joined = root.join(&clean);
+    let root_canon = root
+        .canonicalize()
+        .map_err(|_| CommandError::new("无法读取", "io"))?;
+    if let Ok(canon) = joined.canonicalize() {
+        if !canon.starts_with(&root_canon) {
+            return Err(CommandError::new("无法读取", "bad_path"));
+        }
+        return Ok(canon);
+    }
+    if let Some(parent) = joined.parent() {
+        if parent.exists() {
+            let parent_canon = parent
+                .canonicalize()
+                .map_err(|_| CommandError::new("无法读取", "io"))?;
+            if !parent_canon.starts_with(&root_canon) {
+                return Err(CommandError::new("无法读取", "bad_path"));
+            }
+        }
+    }
+    Ok(joined)
+}
+
+fn asset_kind(path: &Path) -> (&'static str, Option<&'static str>) {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => ("image", Some("image/png")),
+        "jpg" | "jpeg" => ("image", Some("image/jpeg")),
+        "gif" => ("image", Some("image/gif")),
+        "webp" => ("image", Some("image/webp")),
+        "svg" => ("text", Some("image/svg+xml")),
+        "json" => ("json", Some("application/json")),
+        "html" | "htm" => ("text", Some("text/html")),
+        "css" => ("text", Some("text/css")),
+        "js" | "mjs" | "cjs" => ("text", Some("text/javascript")),
+        "ts" => ("text", Some("text/typescript")),
+        "md" | "txt" | "csv" => ("text", Some("text/plain")),
+        _ => ("binary", None),
+    }
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut index = 0;
+    while index < bytes.len() {
+        let remain = bytes.len() - index;
+        let a = bytes[index];
+        let b = if remain > 1 { bytes[index + 1] } else { 0 };
+        let c = if remain > 2 { bytes[index + 2] } else { 0 };
+        out.push(TABLE[(a >> 2) as usize] as char);
+        out.push(TABLE[(((a & 0b11) << 4) | (b >> 4)) as usize] as char);
+        if remain == 1 {
+            out.push('=');
+            out.push('=');
+        } else {
+            out.push(TABLE[(((b & 0b1111) << 2) | (c >> 6)) as usize] as char);
+            if remain == 2 {
+                out.push('=');
+            } else {
+                out.push(TABLE[(c & 0b111111) as usize] as char);
+            }
+        }
+        index += 3;
+    }
+    out
 }
 
 #[tauri::command]
@@ -285,84 +428,170 @@ pub fn clear_autosave(
 ) -> Result<(), CommandError> {
     let path = autosave_path(&app_dir(&app)?);
     project_store::remove_file_if_exists(&path).map_err(|_| CommandError::new("无法保存", "io"))?;
-    *lock(&session.current_file) = None;
-    *lock(&session.pending_file) = None;
+    clear_workspace(&session);
     Ok(())
 }
 
 #[tauri::command]
-pub fn open_project(
+pub fn workspace_info(session: tauri::State<'_, Session>) -> WorkspaceInfo {
+    WorkspaceInfo {
+        path: lock(&session.workspace_dir)
+            .as_ref()
+            .map(|path| path.display().to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn open_project(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
 ) -> Result<Option<String>, CommandError> {
-    let Some(file) = pick_open(&app) else {
+    let Some(folder) = pick_folder(&app, "打开工作区") else {
         return Ok(None);
     };
-    let path = file_path(file, "无法打开")?;
-    let text = project_store::read_text(&path).map_err(|_| CommandError::new("无法打开", "io"))?;
-    if text.len() > project_store::MAX_PROJECT_BYTES
-        || project_store::parse_project_json(&text).is_err()
-    {
+    let dir = file_path(folder, "无法打开")?;
+    if !dir.is_dir() {
         return Err(CommandError::new("无法打开", "bad_project"));
     }
+    let path = project_path_in(&dir);
+    let text = if path.is_file() {
+        let text = project_store::read_text(&path).map_err(|_| CommandError::new("无法打开", "io"))?;
+        if text.len() > project_store::MAX_PROJECT_BYTES
+            || project_store::parse_project_json(&text).is_err()
+        {
+            return Err(CommandError::new("无法打开", "bad_project"));
+        }
+        text
+    } else {
+        EMPTY_PROJECT.to_string()
+    };
+    *lock(&session.pending_workspace) = Some(dir);
     *lock(&session.pending_file) = Some(path);
     Ok(Some(text))
 }
 
 #[tauri::command]
 pub fn accept_opened(session: tauri::State<'_, Session>) -> Result<(), CommandError> {
-    let pending = lock(&session.pending_file).take();
-    let Some(path) = pending else {
+    let pending_dir = lock(&session.pending_workspace).take();
+    let pending_file = lock(&session.pending_file).take();
+    let Some(dir) = pending_dir else {
         return Err(CommandError::new("无法打开", "io"));
     };
-    *lock(&session.current_file) = Some(path);
+    let _ = pending_file;
+    set_workspace(&session, dir);
     Ok(())
 }
 
 #[tauri::command]
 pub fn discard_opened(session: tauri::State<'_, Session>) {
     *lock(&session.pending_file) = None;
-}
-
-fn write_chosen(session: &Session, path: PathBuf, content: &str) -> Result<(), CommandError> {
-    project_store::write_json_atomic(&path, content)
-        .map_err(|_| CommandError::new("无法保存", "io"))?;
-    *lock(&session.current_file) = Some(path);
-    Ok(())
+    *lock(&session.pending_workspace) = None;
 }
 
 #[tauri::command]
-pub fn save_project(
+pub async fn save_project(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
     content: String,
 ) -> Result<bool, CommandError> {
     ensure_json(&content)?;
-    if let Some(path) = lock(&session.current_file).clone() {
-        write_chosen(&session, path, &content)?;
+    if let Some(dir) = lock(&session.workspace_dir).clone() {
+        write_project(&session, dir, &content)?;
         return Ok(true);
     }
-    save_with_dialog(&app, &session, &content)
+    save_workspace_with_dialog(&app, &session, &content).await
 }
 
 #[tauri::command]
-pub fn save_project_as(
+pub async fn save_project_as(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
     content: String,
 ) -> Result<bool, CommandError> {
     ensure_json(&content)?;
-    save_with_dialog(&app, &session, &content)
+    save_workspace_with_dialog(&app, &session, &content).await
 }
 
-fn save_with_dialog(
+async fn save_workspace_with_dialog(
     app: &tauri::AppHandle,
     session: &Session,
     content: &str,
 ) -> Result<bool, CommandError> {
-    let Some(file) = pick_save(app) else {
+    let Some(folder) = pick_folder(app, "另存为工作区") else {
         return Ok(false);
     };
-    write_chosen(session, file_path(file, "无法保存")?, content)?;
+    let dir = file_path(folder, "无法保存")?;
+    if !dir.exists() {
+        std::fs::create_dir_all(&dir).map_err(|_| CommandError::new("无法保存", "io"))?;
+    }
+    if !dir.is_dir() {
+        return Err(CommandError::new("无法保存", "io"));
+    }
+    write_project(session, dir, content)?;
     Ok(true)
+}
+
+#[tauri::command]
+pub async fn export_film_html(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    content: String,
+) -> Result<Option<String>, CommandError> {
+    if content.len() > project_store::MAX_PROJECT_BYTES {
+        return Err(CommandError::new("无法导出", "too_large"));
+    }
+    if !content.contains("<html") {
+        return Err(CommandError::new("无法导出", "bad_export"));
+    }
+    if let Some(dir) = lock(&session.workspace_dir).clone() {
+        let path = dir.join(EXPORT_FILE);
+        project_store::write_bytes_atomic(&path, content.as_bytes())
+            .map_err(|_| CommandError::new("无法导出", "io"))?;
+        return Ok(Some(path.display().to_string()));
+    }
+    let Some(file) = pick_save_html(&app) else {
+        return Ok(None);
+    };
+    let path = file_path(file, "无法导出")?;
+    project_store::write_bytes_atomic(&path, content.as_bytes())
+        .map_err(|_| CommandError::new("无法导出", "io"))?;
+    Ok(Some(path.display().to_string()))
+}
+
+#[tauri::command]
+pub fn read_workspace_file(
+    session: tauri::State<'_, Session>,
+    relative_path: String,
+) -> Result<WorkspaceFile, CommandError> {
+    let root = lock(&session.workspace_dir)
+        .clone()
+        .ok_or_else(|| CommandError::new("未打开工作区", "no_workspace"))?;
+    let path = resolve_under_workspace(&root, &relative_path)?;
+    let meta = std::fs::metadata(&path).map_err(|_| CommandError::new("无法读取", "io"))?;
+    if !meta.is_file() || meta.len() > MAX_ASSET_BYTES {
+        return Err(CommandError::new("无法读取", "too_large"));
+    }
+    let (kind, mime) = asset_kind(&path);
+    let rel = relative_path.trim().replace('\\', "/");
+    if kind == "image" || kind == "binary" {
+        let bytes = std::fs::read(&path).map_err(|_| CommandError::new("无法读取", "io"))?;
+        return Ok(WorkspaceFile {
+            path: rel,
+            kind: kind.to_string(),
+            text: None,
+            base64: Some(encode_base64(&bytes)),
+            mime: mime.map(str::to_string),
+        });
+    }
+    let text = std::fs::read_to_string(&path).map_err(|_| CommandError::new("无法读取", "io"))?;
+    if text.len() > MAX_ASSET_BYTES as usize {
+        return Err(CommandError::new("无法读取", "too_large"));
+    }
+    Ok(WorkspaceFile {
+        path: rel,
+        kind: kind.to_string(),
+        text: Some(text),
+        base64: None,
+        mime: mime.map(str::to_string),
+    })
 }

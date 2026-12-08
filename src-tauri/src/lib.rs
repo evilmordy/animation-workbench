@@ -29,11 +29,14 @@ pub fn run() {
             commands::load_autosave,
             commands::autosave_project,
             commands::clear_autosave,
+            commands::workspace_info,
             commands::open_project,
             commands::accept_opened,
             commands::discard_opened,
             commands::save_project,
             commands::save_project_as,
+            commands::export_film_html,
+            commands::read_workspace_file,
             commands::list_skills,
             commands::skills_dir,
         ])
@@ -66,5 +69,8 @@ mod tests {
         assert!(names.contains(&"allow-test-provider"));
         assert!(names.contains(&"allow-list-skills"));
         assert!(names.contains(&"allow-skills-dir"));
+        assert!(names.contains(&"allow-workspace-info"));
+        assert!(names.contains(&"allow-export-film-html"));
+        assert!(names.contains(&"allow-read-workspace-file"));
     }
 }

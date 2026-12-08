@@ -44,14 +44,21 @@ pub fn write_json_atomic(path: &Path, content: &str) -> io::Result<()> {
     }
     parse_project_json(content)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid json"))?;
+    write_bytes_atomic(path, content.as_bytes())
+}
+
+pub fn write_bytes_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
+    if content.len() > MAX_PROJECT_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "too large"));
+    }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension("tmp");
     let mut file = File::create(&tmp)?;
-    file.write_all(content.as_bytes())?;
+    file.write_all(content)?;
     file.sync_all()?;
     fs::rename(&tmp, path)?;
     Ok(())
