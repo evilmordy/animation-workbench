@@ -44,7 +44,7 @@ import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
 import { createCodeHistory } from "../src/history";
 import { createSaveState } from "../src/save-state";
-import { adjacentMarker, markerJumpDirection, stepDirection, stepPlayhead, timeMarkers } from "../src/playback";
+import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, stepDirection, stepPlayhead, timeMarkers } from "../src/playback";
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
@@ -799,6 +799,17 @@ assert(exported.includes("root.textContent"), "export code");
   assert(markerJumpDirection("[") === -1 && markerJumpDirection("]") === 1, "brackets jump markers");
   assert(markerJumpDirection("{") === 0 && markerJumpDirection("}") === 0, "shift brackets are not marker keys");
   assert(markerJumpDirection("n") === 0 && markerJumpDirection("ArrowLeft") === 0, "other keys are not marker keys");
+}
+
+{
+  assert(nextPreviewRate(0.5) === 1 && nextPreviewRate(1) === 2 && nextPreviewRate(2) === 0.5, "preview rate cycles 0.5 -> 1 -> 2 -> 0.5");
+  assert(previewRateLabel(0.5) === "0.5×" && previewRateLabel(1) === "1×" && previewRateLabel(2) === "2×", "preview rate label uses ×");
+  assert(isRateToggleKey("\\"), "backslash toggles preview rate");
+  assert(!isRateToggleKey("|") && !isRateToggleKey("r") && !isRateToggleKey("[") && !isRateToggleKey("]"), "other keys are not rate keys");
+  // 倍速只缩放播放推进的时间差；步进仍是绝对 0.1 / 1 秒。
+  assert(advancePlayhead(0, 16 * 2, 12000, null, false).playheadMs === 32, "2x doubles playback advance");
+  assert(advancePlayhead(0, 16 * 0.5, 12000, null, false).playheadMs === 8, "0.5x halves playback advance");
+  assert(stepPlayhead(0, 1, false, 12000) === 100 && stepPlayhead(0, 1, true, 12000) === 1000, "stepping ignores preview rate");
 }
 
 console.log("self-check ok");
