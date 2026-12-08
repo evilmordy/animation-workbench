@@ -1613,6 +1613,28 @@ function parentWorkspaceDir(dir: string): string {
 }
 
 
+
+function activePromptField(): HTMLTextAreaElement {
+  if (panel === "point") return pointPrompt;
+  if (panel === "clip") return clipPrompt;
+  return promptInput;
+}
+
+function insertWorkspacePathIntoPrompt(relativePath: string) {
+  const field = activePromptField();
+  const start = field.selectionStart ?? field.value.length;
+  const end = field.selectionEnd ?? start;
+  const before = field.value.slice(0, start);
+  const after = field.value.slice(end);
+  const snippet = relativePath;
+  field.value = `${before}${snippet}${after}`;
+  const caret = start + snippet.length;
+  field.focus();
+  field.setSelectionRange(caret, caret);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  setWorkspaceNote(`已插入到 Prompt：${snippet}`, "ok");
+}
+
 function workspaceKindLabel(entry: WorkspaceEntry): string {
   if (entry.kind === "dir") return "目录";
   const kind = entry.fileKind || "文件";
@@ -1701,12 +1723,21 @@ function paintWorkspaceEntries(entries: WorkspaceEntry[]) {
     const meta = document.createElement("span");
     meta.className = "workspace-file-meta";
     meta.textContent = entry.kind === "dir" ? "" : formatByteSize(entry.sizeBytes);
-    row.title = entry.path === "film.html" ? "点击用系统默认方式打开成片" : entry.path;
+    row.title =
+      entry.path === "film.html"
+        ? "点击打开成片；Shift+点击插入路径到 Prompt"
+        : `${entry.path}
+Shift+点击插入路径到 Prompt`;
     row.append(kind, name, meta);
-    row.addEventListener("click", () => {
+    row.addEventListener("click", (event) => {
       if (entry.kind === "dir") {
         workspaceRelDir = entry.path;
         void refreshWorkspaceBrowser();
+        return;
+      }
+      if (event.shiftKey) {
+        insertWorkspacePathIntoPrompt(entry.path);
+        void navigator.clipboard.writeText(entry.path).catch(() => undefined);
         return;
       }
       void peekWorkspaceFile(entry);
