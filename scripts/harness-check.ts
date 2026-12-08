@@ -4,6 +4,7 @@ import { findLegacyAnime } from "../src/guard";
 import {
   MAX_HARNESS_STEPS,
   openingMessages,
+  reviseWindowOf,
   runHarness,
   summarizeFailure,
   type ModelComplete,
@@ -11,7 +12,12 @@ import {
 } from "../src/harness";
 import { finishedStatus } from "../src/messages";
 import { runFilmFixtures } from "../src/film-fixtures";
-import { scanTimelineExtentMs, timelineCoverageProblem } from "../src/timeline";
+import {
+  collectAbsoluteAddTimes,
+  outsideWindowTimelineProblem,
+  scanTimelineExtentMs,
+  timelineCoverageProblem,
+} from "../src/timeline";
 import { applyPatches, parsePatches } from "../src/patch";
 import { checkStructure } from "../src/syntax";
 import type { GenerateRequest } from "../src/types";
@@ -553,5 +559,71 @@ await check("summarizeFailure keeps concrete numbers", () => {
   assert(message.includes("1200ms") && message.includes("96000ms"), "numbers kept");
 });
 
-console.log("harness-check ok");
+await check("outside absolute times are conserved across a clip window", () => {
+  const times = collectAbsoluteAddTimes(FILM);
+  assert(times && times.includes(200) && times.includes(400) && times.includes(10000), "collect abs");
+  const droppedTail = FILM.replace(
+    'tl.add(label, { opacity: 0, duration: 400 }, 10000);',
+    'tl.add(label, { opacity: 0, duration: 400 }, 200);',
+  );
+  const mid = outsideWindowTimelineProblem(FILM, droppedTail, 2_000, 6_000);
+  assert(mid && mid.includes("圈定范围外") && mid.includes("10000"), `mid: ${mid}`);
+  const lateWindow = outsideWindowTimelineProblem(
+    FILM,
+    FILM.replace("}, 200);", "}, 9000);"),
+    8_000,
+    12_000,
+  );
+  assert(lateWindow && lateWindow.includes("200"), `head: ${lateWindow}`);
+  const local = FILM.replace("duration: 900", "duration: 500");
+  assert(outsideWindowTimelineProblem(FILM, local, 0, 2_000) === null, "local ok");
+  const window = reviseWindowOf(reviseInput());
+  assert(window && window.startMs === 0 && window.endMs === 8_400, `near window ${JSON.stringify(window)}`);
+});
 
+await check("revise-clip rejects wiping the tail outside the window", async () => {
+  const bad = patch(
+    'tl.add(label, { opacity: 0, duration: 400 }, 10000);',
+    'tl.add(label, { opacity: 0, duration: 400 }, 200);',
+  );
+  const good = patch(LINE, FASTER);
+  const model = scripted([bad, good]);
+  const result = await runHarness(clipInput(), model.complete);
+  assert(result.ok && result.steps === 2, "tail wipe repaired");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("圈定范围外") && feedback.includes("10000"), feedback);
+  if (!result.ok) return;
+  assert(result.code.includes("duration: 500") && result.code.includes("10000"), "kept tail");
+});
+
+await check("revise rejects wiping the head outside the near window", async () => {
+  const bad = patch(
+    "tl.add(label, { opacity: [0, 1], duration: 400 }, 200);",
+    "tl.add(label, { opacity: [0, 1], duration: 400 }, 9000);",
+  );
+  const good = patch(LINE, FASTER);
+  // focus near the end so 200 is outside the 8s radius
+  const input: GenerateRequest = {
+    mode: "revise",
+    prompt: "收尾再亮一点",
+    timeMs: 10_000,
+    durationMs: 12_000,
+    code: FILM,
+    cues: [{ timeMs: 0, title: "开场" }],
+  };
+  const model = scripted([bad, good]);
+  const result = await runHarness(input, model.complete);
+  assert(result.ok && result.steps === 2, "head wipe repaired");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("圈定范围外") && feedback.includes("200"), feedback);
+});
+
+await check("revise keeps a good local replace inside the near window", async () => {
+  const model = scripted([patch(LINE, FASTER)]);
+  const result = await runHarness(reviseInput(), model.complete);
+  assert(result.ok && result.steps === 1, "local revise");
+  if (!result.ok) return;
+  assert(result.code.includes("duration: 500") && result.code.includes("}, 10000)"), "tail kept");
+});
+
+console.log("harness-check ok");

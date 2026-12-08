@@ -117,6 +117,35 @@ fn sanitize_cues(cues: Vec<CueDraft>) -> Vec<CueDraft> {
     kept
 }
 
+
+#[derive(Clone, Copy, Debug)]
+struct ReviseWindow {
+    start_ms: i64,
+    end_ms: i64,
+}
+
+fn revise_window_of(input: &GenerateInput) -> Option<ReviseWindow> {
+    match input {
+        GenerateInput::ReviseClip {
+            start_ms,
+            end_ms,
+            ..
+        } => Some(ReviseWindow {
+            start_ms: *start_ms,
+            end_ms: *end_ms,
+        }),
+        GenerateInput::Revise {
+            time_ms,
+            duration_ms,
+            ..
+        } => Some(ReviseWindow {
+            start_ms: (*time_ms - timeline::REVISE_NEAR_MS).max(0),
+            end_ms: (*time_ms + timeline::REVISE_NEAR_MS).min(*duration_ms),
+        }),
+        GenerateInput::Create { .. } => None,
+    }
+}
+
 pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     let prompt = body.prompt.trim();
     if prompt.is_empty() {
@@ -174,12 +203,27 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     })
 }
 
-fn interpret_full(raw: &str, original: Option<&str>, duration_ms: i64) -> Interpreted {
+fn interpret_full(
+    raw: &str,
+    original: Option<&str>,
+    duration_ms: i64,
+    window: Option<ReviseWindow>,
+) -> Interpreted {
     match film::finalize_code(raw) {
         Ok(code) => {
             if let Some(source) = original {
                 if let Some(problem) = patch::shell_problem(source, &code) {
                     return Interpreted::Rejected { problem };
+                }
+                if let Some(window) = window {
+                    if let Some(problem) = timeline::outside_window_timeline_problem(
+                        source,
+                        &code,
+                        window.start_ms,
+                        window.end_ms,
+                    ) {
+                        return Interpreted::Rejected { problem };
+                    }
                 }
             }
             let cues = film::extract_cues(raw);
@@ -195,7 +239,12 @@ fn interpret_full(raw: &str, original: Option<&str>, duration_ms: i64) -> Interp
 }
 
 
-fn interpret_patch(original: &str, raw: &str, duration_ms: i64) -> Interpreted {
+fn interpret_patch(
+    original: &str,
+    raw: &str,
+    duration_ms: i64,
+    window: Option<ReviseWindow>,
+) -> Interpreted {
     let patches: Vec<Patch> = match patch::parse_patches(raw) {
         Ok(patches) => patches,
         Err(problem) => return Interpreted::Rejected { problem },
@@ -211,6 +260,16 @@ fn interpret_patch(original: &str, raw: &str, duration_ms: i64) -> Interpreted {
         Ok(code) => {
             if let Some(problem) = patch::shell_problem(original, &code) {
                 return Interpreted::Rejected { problem };
+            }
+            if let Some(window) = window {
+                if let Some(problem) = timeline::outside_window_timeline_problem(
+                    original,
+                    &code,
+                    window.start_ms,
+                    window.end_ms,
+                ) {
+                    return Interpreted::Rejected { problem };
+                }
             }
             let cues = film::extract_cues(raw);
             if let Some(problem) =
@@ -232,6 +291,7 @@ fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
         | GenerateInput::Revise { duration_ms, .. }
         | GenerateInput::ReviseClip { duration_ms, .. } => *duration_ms,
     };
+    let window = revise_window_of(input);
     match input {
         GenerateInput::Create { .. } => {
             if patch::has_patch_marker(text) {
@@ -239,7 +299,7 @@ fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
                     problem: "请输出完整的 js 代码块，不要使用 SEARCH/REPLACE。".to_string(),
                 };
             }
-            interpret_full(text, None, duration_ms)
+            interpret_full(text, None, duration_ms, None)
         }
         GenerateInput::Revise { code, .. } | GenerateInput::ReviseClip { code, .. } => {
             if code.trim().is_empty() {
@@ -248,12 +308,12 @@ fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
                         problem: "当前还没有代码，请输出完整的 js 代码块。".to_string(),
                     };
                 }
-                return interpret_full(text, Some(code), duration_ms);
+                return interpret_full(text, Some(code), duration_ms, window);
             }
             if patch::has_patch_marker(text) {
-                return interpret_patch(code, text, duration_ms);
+                return interpret_patch(code, text, duration_ms, window);
             }
-            interpret_full(text, Some(code), duration_ms)
+            interpret_full(text, Some(code), duration_ms, window)
         }
     }
 }
@@ -276,6 +336,8 @@ fn failure_kind(problem: &str) -> &'static str {
         || problem.contains("覆盖了整片")
         || problem.contains("删掉了")
         || problem.contains("补丁太多")
+        || problem.contains("圈定范围外")
+        || problem.contains("范围外仍应存在")
     {
         return "改动仍超出局部";
     }
@@ -907,6 +969,56 @@ mod tests {
         assert!(!system.contains("一块黑板只讲一条主线"));
         assert!(!system.contains("留白大于装饰"));
         assert!(!script.seen[0][1].content.contains("数值刻度要能读"));
+    }
+
+
+    #[test]
+    fn revise_clip_rejects_wiping_outside_absolute_times() {
+        let bad = patch(
+            "tl.add(label, { opacity: 0, duration: 400 }, 10000);",
+            "tl.add(label, { opacity: 0, duration: 400 }, 200);",
+        );
+        let good = patch(LINE, FASTER);
+        let mut script = Script::new(vec![bad, good]);
+        let result = drive(&clip_input(FILM), &mut script).expect("run");
+        assert!(result.ok && result.steps == 2);
+        let feedback = script.seen[1]
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(feedback.contains("圈定范围外") && feedback.contains("10000"), "{feedback}");
+        let code = result.code.expect("code");
+        assert!(code.contains("duration: 500") && code.contains("10000"));
+    }
+
+    #[test]
+    fn revise_rejects_wiping_head_outside_near_window() {
+        let bad = patch(
+            "tl.add(label, { opacity: [0, 1], duration: 400 }, 200);",
+            "tl.add(label, { opacity: [0, 1], duration: 400 }, 9000);",
+        );
+        let good = patch(LINE, FASTER);
+        let input = GenerateInput::Revise {
+            prompt: "收尾再亮一点".to_string(),
+            time_ms: 10_000,
+            duration_ms: 12_000,
+            code: FILM.to_string(),
+            cues: vec![CueDraft {
+                time_ms: 0,
+                title: "开场".to_string(),
+            }],
+            skills: Vec::new(),
+        };
+        let mut script = Script::new(vec![bad, good]);
+        let result = drive(&input, &mut script).expect("run");
+        assert!(result.ok && result.steps == 2);
+        let feedback = script.seen[1]
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(feedback.contains("圈定范围外") && feedback.contains("200"), "{feedback}");
     }
 
     #[test]
