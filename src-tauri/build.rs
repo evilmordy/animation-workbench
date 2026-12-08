@@ -24,6 +24,7 @@ fn main() {
             "read_workspace_file",
             "list_workspace_files",
             "open_workspace_file",
+            "open_workspace_root",
             "list_skills",
             "skills_dir",
         ]));

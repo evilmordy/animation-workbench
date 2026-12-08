@@ -27,6 +27,7 @@
     "allow-read-workspace-file",
     "allow-list-workspace-files",
     "allow-open-workspace-file",
+    "allow-open-workspace-root",
     "allow-list-skills",
     "allow-skills-dir"
   ]

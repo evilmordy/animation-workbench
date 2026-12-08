@@ -976,3 +976,15 @@ pub fn open_workspace_file(
     spawn_open(&path)?;
     Ok(path.display().to_string())
 }
+
+#[tauri::command]
+pub fn open_workspace_root(session: tauri::State<'_, Session>) -> Result<String, CommandError> {
+    let root = lock(&session.workspace_dir)
+        .clone()
+        .ok_or_else(|| CommandError::new("未打开工作区", "no_workspace"))?;
+    if !root.is_dir() {
+        return Err(CommandError::new("工作区已失效", "missing_workspace"));
+    }
+    spawn_open(&root)?;
+    Ok(root.display().to_string())
+}
