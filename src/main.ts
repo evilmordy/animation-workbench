@@ -32,6 +32,7 @@ import {
   exportDesktopFilm,
   formatByteSize,
   getWorkspaceInfo,
+  importWorkspaceFile,
   listWorkspaceFiles,
   loadDesktopProject,
   loadProject,
@@ -136,6 +137,7 @@ const workspaceFiles = byId<HTMLDivElement>("workspace-files");
 const workspaceNote = byId<HTMLParagraphElement>("workspace-note");
 const workspaceRefresh = byId<HTMLButtonElement>("workspace-refresh");
 const workspaceUp = byId<HTMLButtonElement>("workspace-up");
+const workspaceImport = byId<HTMLButtonElement>("workspace-import");
 const workspaceOpenFolder = byId<HTMLButtonElement>("workspace-open-folder");
 const workspaceOpenFilm = byId<HTMLButtonElement>("workspace-open-film");
 const skillList = byId<HTMLDivElement>("skill-list");
@@ -1722,12 +1724,14 @@ async function refreshWorkspaceBrowser() {
     workspacePathEl.textContent = "未打开工作区";
     workspaceRelDir = "";
     workspaceUp.hidden = true;
+    workspaceImport.hidden = true;
     workspaceOpenFolder.hidden = true;
     workspaceOpenFilm.hidden = true;
     workspaceFiles.replaceChildren();
     setWorkspaceNote("打开工作区后可浏览本地文件", "info");
     return;
   }
+  workspaceImport.hidden = false;
   workspaceOpenFolder.hidden = false;
   const suffix = workspaceRelDir ? ` / ${workspaceRelDir}` : "";
   workspacePathEl.textContent = `${workspacePath}${suffix}`;
@@ -1852,6 +1856,20 @@ workspaceRefresh.addEventListener("click", () => {
 workspaceUp.addEventListener("click", () => {
   workspaceRelDir = parentWorkspaceDir(workspaceRelDir);
   void refreshWorkspaceBrowser();
+});
+workspaceImport.addEventListener("click", () => {
+  void (async () => {
+    try {
+      const imported = await importWorkspaceFile();
+      if (!imported) return;
+      workspaceRelDir = "";
+      await refreshWorkspaceBrowser();
+      setWorkspaceNote(`已导入：${imported.path}（${formatByteSize(imported.sizeBytes) || "文件"}）`, "ok");
+      void navigator.clipboard.writeText(imported.path).catch(() => undefined);
+    } catch (error) {
+      setWorkspaceNote(error instanceof Error ? error.message : "无法导入", "error");
+    }
+  })();
 });
 workspaceOpenFolder.addEventListener("click", () => {
   void (async () => {

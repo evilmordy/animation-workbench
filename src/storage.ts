@@ -217,3 +217,11 @@ export async function openWorkspaceRoot(): Promise<string> {
     throw commandError(error, "无法打开工作区");
   }
 }
+
+export async function importWorkspaceFile(): Promise<WorkspaceEntry | null> {
+  try {
+    return await invokeCommand<WorkspaceEntry | null>("import_workspace_file");
+  } catch (error) {
+    throw commandError(error, "无法导入");
+  }
+}
