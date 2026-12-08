@@ -22,8 +22,8 @@ duration 是整片时长，单位毫秒。时间轴从 0 开始。
 替换后的片段
 >>>>>>> REPLACE
 SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改必须重写整体结构时，才输出完整 js 代码块。
-如果收到「校验没有通过」，只按问题重新输出，不要解释。
-2. 用 createTimeline({ autoplay: false }) 编排整片，并 return 这个时间轴。不要 loop。位置参数是从片头算起的毫秒。
+如果收到「校验没有通过」，只按问题重新输出，不要解释。问题里的毫秒数字要对照改。
+2. 必须用 createTimeline({ autoplay: false }) 编排整片，并 return 这个时间轴。不要 loop。位置参数是从片头算起的毫秒。
 3. 元素放进 root，并在整段时间里保留。不要 document.write，不要访问 parent 或 top，不要发网络请求。
 4. 把元素变量传给 animate / timeline.add。不要用 CSS 选择器字符串。
 5. 舞台是 ${STAGE_WIDTH}×${STAGE_HEIGHT}，背景大约是 #050505。文字用浅色。位移用 x / y，不要去动画 left / top。
@@ -32,23 +32,32 @@ SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改�
 8. 不存在全局 anime。不要写 anime({...}) 或 anime.timeline()，那是旧版写法。
 9. 需要文字时用中文。
 10. 代码块之后再输出一个 json 代码块，内容是参考分割数组：[{"timeMs":0,"title":"开场"}]。timeMs 是毫秒，title 不超过 24 个字。这只是给时间轴用的标题，不是独立代码。没有就输出 []。
-11. 参考分割与 createTimeline / add 的时刻必须铺满整片：最晚一处至少到 duration 的约 80%。可用绝对毫秒，也可用 "+=毫秒" 相对累加。宿主会硬校验；挤在前段、后半空白会失败写回。
+11. 参考分割与 createTimeline / add 的时刻必须铺满整片：最晚一处至少到 duration 的约 80%，并尽量接近片尾。可用绝对毫秒，也可用 "+=毫秒" 相对累加。长片参考分割按步骤拆开，不要过稀。禁止用单段 duration≈整片时长一次铺满。宿主会硬校验；挤在前段、后半空白、瞬时铺满会失败写回（原因带具体数字）。
 
 可用缓动示例：outQuad、outCubic、inOutSine、outExpo、linear。
 
-示例（把动作铺开；长片用绝对时刻或 "+=" 往后续）：
-const box = document.createElement("div");
-box.style.cssText = "position:absolute;left:80px;top:200px;width:120px;height:120px;background:#d7dbe2;";
-root.appendChild(box);
-const title = document.createElement("div");
-title.textContent = "开场";
-title.style.cssText = "position:absolute;left:80px;top:80px;color:#f3f4f6;font-size:28px;";
-root.appendChild(title);
+示例（分段推导结构；时长仍短，但步骤分开。长片把时刻按 duration 比例拉到接近片尾，不要照抄这几个毫秒）：
+const board = document.createElement("div");
+board.style.cssText = "position:absolute;inset:0;background:#070806;";
+root.appendChild(board);
+const known = document.createElement("div");
+known.textContent = "已知";
+known.style.cssText = "position:absolute;left:64px;top:72px;color:#9aa192;font-size:22px;";
+root.appendChild(known);
+const step = document.createElement("div");
+step.textContent = "下一步";
+step.style.cssText = "position:absolute;left:64px;top:140px;color:#e2b15a;font-size:28px;opacity:0;";
+root.appendChild(step);
+const result = document.createElement("div");
+result.textContent = "结论";
+result.style.cssText = "position:absolute;left:64px;top:220px;color:#e7e4d8;font-size:26px;opacity:0;";
+root.appendChild(result);
 const tl = createTimeline({ autoplay: false });
-tl.add(box, { x: 460, duration: 1200, ease: "outCubic" }, 400);
-tl.add(title, { opacity: [0, 1], duration: 800, ease: "outQuad" }, 2000);
-tl.add(box, { y: 40, duration: 1000, ease: "inOutSine" }, "+=2400");
-tl.add(title, { opacity: 0, duration: 600, ease: "inQuad" }, "+=4000");
+tl.add(known, { opacity: [0, 1], duration: 600, ease: "outQuad" }, 0);
+tl.add(step, { opacity: [0, 1], duration: 700, ease: "outCubic" }, 1800);
+tl.add(known, { color: "#9aa192", duration: 400, ease: "linear" }, "+=900");
+tl.add(result, { opacity: [0, 1], duration: 800, ease: "outQuad" }, "+=2200");
+tl.add(step, { opacity: 0.45, duration: 500, ease: "inOutSine" }, "+=1600");
 return tl;`;
 
 export function buildUserMessage(input: GenerateRequest): string {
@@ -56,7 +65,8 @@ export function buildUserMessage(input: GenerateRequest): string {
     const floor = Math.floor(input.durationMs * 0.8);
     return [
       `整片时长 ${input.durationMs} 毫秒。写一份连续动画。`,
-      `时间轴与参考分割必须铺满整片：最后一处参考分割，以及 createTimeline / add 的最晚时刻（绝对毫秒或 "+=" 累加），都要到至少 ${floor}ms（约时长的 80%），不要把后半段留空。`,
+      `时间必须铺开到接近片尾：最后一处参考分割，以及 createTimeline / add 的最晚时刻（绝对毫秒或 "+=" 累加），都要到至少 ${floor}ms（约时长的 80%），并尽量靠近 ${input.durationMs}ms。`,
+      `不要把步骤挤在前段、后半留空；不要用单段 duration≈${input.durationMs}ms 一次铺满。长片参考分割按推导步骤拆开。`,
       "",
       "整片 prompt：",
       input.prompt.trim(),
@@ -78,11 +88,12 @@ export function buildUserMessage(input: GenerateRequest): string {
           `区间外的画面和动画保持连贯，不要破坏：0 到 ${input.startMs} 毫秒，以及 ${input.endMs} 到 ${input.durationMs} 毫秒。`,
         ].join("\n")
       : `请修改整部连续动画，重点看 ${input.timeMs} 毫秒附近。`;
+  const floor = Math.floor(input.durationMs * 0.8);
   return [
-    `整片时长 ${input.durationMs} 毫秒。`,
+    `整片时长 ${input.durationMs} 毫秒。时间轴与参考分割仍须铺到至少 ${floor}ms、接近片尾；不要瞬时铺满全时长。`,
     focus,
     guidance,
-    "参考分割放在最后的 json 代码块里；不改就输出 []。不要解释。",
+    "参考分割放在最后的 json 代码块里；不改就输出 []。不要解释。若校验失败，按问题里的毫秒数字改。",
     "",
     "修改：",
     input.prompt.trim(),

@@ -3,6 +3,12 @@ import type { CueDraft } from "./types";
 /** 最后参考分割 / 最晚时间轴时刻至少到整片时长的这一比例。 */
 export const MIN_COVERAGE_RATIO = 0.8;
 
+/** 单段 duration 达到整片此时长比例，视为瞬时铺满，硬拒。 */
+export const MAX_SINGLE_DURATION_RATIO = 0.8;
+
+/** 有参考分割且片长足够时，大约每这么多毫秒至少一条。 */
+export const CUE_DENSITY_MS = 30_000;
+
 function stripCommentsAndStrings(code: string): string {
   let out = "";
   let index = 0;
@@ -297,6 +303,45 @@ function minRequiredMs(durationMs: number): number {
   return Math.floor(Math.max(0, durationMs) * MIN_COVERAGE_RATIO);
 }
 
+function maxSingleDurationMs(durationMs: number): number {
+  return Math.floor(Math.max(0, durationMs) * MAX_SINGLE_DURATION_RATIO);
+}
+
+/** 片长 ≥ 30s 且有参考分割时，至少需要的条数。 */
+export function minCueCount(durationMs: number): number {
+  if (!Number.isFinite(durationMs) || durationMs < CUE_DENSITY_MS) return 0;
+  return Math.max(2, Math.floor(durationMs / CUE_DENSITY_MS));
+}
+
+function scanLiteralDurations(code: string): number[] {
+  const text = stripCommentsAndStrings(code);
+  const values: number[] = [];
+  for (const match of text.matchAll(/\bduration\s*:\s*(\d{2,})/g)) {
+    const value = Number(match[1]);
+    if (Number.isFinite(value)) values.push(value);
+  }
+  return values;
+}
+
+function createTimelineProblem(code: string): string | null {
+  const text = stripCommentsAndStrings(code);
+  if (/\bcreateTimeline\b/.test(text)) return null;
+  return "代码里必须出现 createTimeline（并 return 该时间轴）；当前没有扫到 createTimeline。";
+}
+
+function singleDurationBlanketProblem(durationMs: number, code: string): string | null {
+  if (!Number.isFinite(durationMs) || durationMs < 5_000) return null;
+  const limit = maxSingleDurationMs(durationMs);
+  if (limit <= 0) return null;
+  const values = scanLiteralDurations(code);
+  let worst = 0;
+  for (const value of values) {
+    if (value >= limit && value > worst) worst = value;
+  }
+  if (worst <= 0) return null;
+  return `单段 duration 字面量 ${worst}ms，整片 ${durationMs}ms（上限约 ${limit}ms）；不要用一段动画瞬时铺满全时长，请拆成多步并在时间轴上铺开。`;
+}
+
 function cueCoverageProblem(durationMs: number, cues: readonly CueDraft[] | null | undefined): string | null {
   if (!cues || cues.length === 0) return null;
   let last = Number.NEGATIVE_INFINITY;
@@ -309,20 +354,33 @@ function cueCoverageProblem(durationMs: number, cues: readonly CueDraft[] | null
   return `参考分割最后一处只有 ${Math.round(last)}ms，整片 ${durationMs}ms；请把参考分割铺到至少 ${need}ms 附近，不要把后半段留空。`;
 }
 
+function cueDensityProblem(durationMs: number, cues: readonly CueDraft[] | null | undefined): string | null {
+  if (!cues || cues.length === 0) return null;
+  const need = minCueCount(durationMs);
+  if (need <= 0 || cues.length >= need) return null;
+  return `参考分割只有 ${cues.length} 条，整片 ${durationMs}ms；长片至少需要 ${need} 条（大约每 ${CUE_DENSITY_MS}ms 一条），请按推导步骤拆开，不要过稀。`;
+}
+
 function codeCoverageProblem(durationMs: number, code: string): string | null {
   const extent = scanTimelineExtentMs(code);
   if (extent === null) return null;
   const need = minRequiredMs(durationMs);
   if (extent >= need) return null;
-  return `时间轴里扫到的最晚时刻约 ${extent}ms，整片 ${durationMs}ms；请把 createTimeline / add 的位置铺开到至少 ${need}ms，不要把后半段留空。`;
+  return `时间轴里扫到的最晚时刻约 ${extent}ms，整片 ${durationMs}ms；请把 createTimeline / add 的位置铺开到至少 ${need}ms（接近片尾），不要把后半段留空。`;
 }
 
-/** 定稿硬校验：参考分割与时间轴字面量必须铺满整片。返回可动手改的中文原因，或 null。 */
+/** 定稿硬校验：结构与时间铺开。返回可动手改的中文原因（带具体数字），或 null。 */
 export function timelineCoverageProblem(
   durationMs: number,
   code: string,
   cues: readonly CueDraft[] | null | undefined,
 ): string | null {
   if (!Number.isFinite(durationMs) || durationMs <= 0) return null;
-  return cueCoverageProblem(durationMs, cues) ?? codeCoverageProblem(durationMs, code);
+  return (
+    createTimelineProblem(code) ??
+    singleDurationBlanketProblem(durationMs, code) ??
+    cueCoverageProblem(durationMs, cues) ??
+    cueDensityProblem(durationMs, cues) ??
+    codeCoverageProblem(durationMs, code)
+  );
 }

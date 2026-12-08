@@ -2,6 +2,12 @@ use crate::film::CueDraft;
 
 pub const MIN_COVERAGE_RATIO: f64 = 0.8;
 
+/// 单段 duration 达到整片此时长比例，视为瞬时铺满，硬拒。
+pub const MAX_SINGLE_DURATION_RATIO: f64 = 0.8;
+
+/// 有参考分割且片长足够时，大约每这么多毫秒至少一条。
+pub const CUE_DENSITY_MS: i64 = 30_000;
+
 fn strip_comments_and_strings(code: &str) -> String {
     let mut out = String::with_capacity(code.len());
     let mut chars = code.chars().peekable();
@@ -472,6 +478,91 @@ fn min_required_ms(duration_ms: i64) -> i64 {
     ((duration_ms.max(0) as f64) * MIN_COVERAGE_RATIO).floor() as i64
 }
 
+fn max_single_duration_ms(duration_ms: i64) -> i64 {
+    ((duration_ms.max(0) as f64) * MAX_SINGLE_DURATION_RATIO).floor() as i64
+}
+
+/// 片长 ≥ 30s 且有参考分割时，至少需要的条数。
+pub fn min_cue_count(duration_ms: i64) -> usize {
+    if duration_ms < CUE_DENSITY_MS {
+        return 0;
+    }
+    ((duration_ms / CUE_DENSITY_MS) as usize).max(2)
+}
+
+fn scan_literal_durations(code: &str) -> Vec<u64> {
+    let text = strip_comments_and_strings(code);
+    let bytes = text.as_bytes();
+    let mut values = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if text[index..].starts_with("duration") {
+            let after_word = index + "duration".len();
+            if after_word < bytes.len()
+                && (bytes[after_word].is_ascii_alphanumeric() || bytes[after_word] == b'_')
+            {
+                index += 1;
+                continue;
+            }
+            let mut look = after_word;
+            while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                look += 1;
+            }
+            if look < bytes.len() && bytes[look] == b':' {
+                look += 1;
+                while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                    look += 1;
+                }
+                let start = look;
+                while look < bytes.len() && bytes[look].is_ascii_digit() {
+                    look += 1;
+                }
+                if look - start >= 2 {
+                    if let Ok(value) = text[start..look].parse::<u64>() {
+                        values.push(value);
+                        index = look;
+                        continue;
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+    values
+}
+
+fn create_timeline_problem(code: &str) -> Option<String> {
+    let text = strip_comments_and_strings(code);
+    if has_word(&text, "createTimeline") {
+        return None;
+    }
+    Some(
+        "代码里必须出现 createTimeline（并 return 该时间轴）；当前没有扫到 createTimeline。".to_string(),
+    )
+}
+
+fn single_duration_blanket_problem(duration_ms: i64, code: &str) -> Option<String> {
+    if duration_ms < 5_000 {
+        return None;
+    }
+    let limit = max_single_duration_ms(duration_ms);
+    if limit <= 0 {
+        return None;
+    }
+    let mut worst: u64 = 0;
+    for value in scan_literal_durations(code) {
+        if value as i64 >= limit && value > worst {
+            worst = value;
+        }
+    }
+    if worst == 0 {
+        return None;
+    }
+    Some(format!(
+        "单段 duration 字面量 {worst}ms，整片 {duration_ms}ms（上限约 {limit}ms）；不要用一段动画瞬时铺满全时长，请拆成多步并在时间轴上铺开。"
+    ))
+}
+
 fn cue_coverage_problem(duration_ms: i64, cues: Option<&[CueDraft]>) -> Option<String> {
     let cues = cues.filter(|items| !items.is_empty())?;
     let last = cues.iter().map(|cue| cue.time_ms).max()?;
@@ -484,6 +575,18 @@ fn cue_coverage_problem(duration_ms: i64, cues: Option<&[CueDraft]>) -> Option<S
     ))
 }
 
+fn cue_density_problem(duration_ms: i64, cues: Option<&[CueDraft]>) -> Option<String> {
+    let cues = cues.filter(|items| !items.is_empty())?;
+    let need = min_cue_count(duration_ms);
+    if need == 0 || cues.len() >= need {
+        return None;
+    }
+    Some(format!(
+        "参考分割只有 {} 条，整片 {duration_ms}ms；长片至少需要 {need} 条（大约每 {CUE_DENSITY_MS}ms 一条），请按推导步骤拆开，不要过稀。",
+        cues.len()
+    ))
+}
+
 fn code_coverage_problem(duration_ms: i64, code: &str) -> Option<String> {
     let extent = scan_timeline_extent_ms(code)?;
     let need = min_required_ms(duration_ms);
@@ -491,7 +594,7 @@ fn code_coverage_problem(duration_ms: i64, code: &str) -> Option<String> {
         return None;
     }
     Some(format!(
-        "时间轴里扫到的最晚时刻约 {extent}ms，整片 {duration_ms}ms；请把 createTimeline / add 的位置铺开到至少 {need}ms，不要把后半段留空。"
+        "时间轴里扫到的最晚时刻约 {extent}ms，整片 {duration_ms}ms；请把 createTimeline / add 的位置铺开到至少 {need}ms（接近片尾），不要把后半段留空。"
     ))
 }
 
@@ -499,12 +602,16 @@ pub fn coverage_problem(duration_ms: i64, code: &str, cues: Option<&[CueDraft]>)
     if duration_ms <= 0 {
         return None;
     }
-    cue_coverage_problem(duration_ms, cues).or_else(|| code_coverage_problem(duration_ms, code))
+    create_timeline_problem(code)
+        .or_else(|| single_duration_blanket_problem(duration_ms, code))
+        .or_else(|| cue_coverage_problem(duration_ms, cues))
+        .or_else(|| cue_density_problem(duration_ms, cues))
+        .or_else(|| code_coverage_problem(duration_ms, code))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{coverage_problem, scan_timeline_extent_ms};
+    use super::{coverage_problem, min_cue_count, scan_timeline_extent_ms};
     use crate::film::CueDraft;
 
     #[test]
@@ -569,5 +676,39 @@ mod tests {
         let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 10, duration: 200 }, \"+=1000\");\ntl.add(box, { x: 10, duration: 200 }, \"<\");\nreturn tl;";
         assert_eq!(scan_timeline_extent_ms(code), None);
         assert!(coverage_problem(120_000, code, None).is_none());
+    }
+
+    #[test]
+    fn rejects_missing_create_timeline() {
+        let code = "root.appendChild(document.createElement(\"div\"));\nreturn root;";
+        let problem = coverage_problem(12_000, code, None).unwrap();
+        assert!(problem.contains("createTimeline"), "{problem}");
+    }
+
+    #[test]
+    fn rejects_single_duration_blanket() {
+        let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { opacity: 1, duration: 100000 }, 0);\nreturn tl;";
+        let problem = coverage_problem(120_000, code, None).unwrap();
+        assert!(problem.contains("单段 duration"), "{problem}");
+        assert!(problem.contains("100000"), "{problem}");
+    }
+
+    #[test]
+    fn rejects_sparse_cues_on_long_film() {
+        assert_eq!(min_cue_count(120_000), 4);
+        let cues = vec![
+            CueDraft {
+                time_ms: 0,
+                title: "开场".into(),
+            },
+            CueDraft {
+                time_ms: 100_000,
+                title: "收尾".into(),
+            },
+        ];
+        let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 10, duration: 800 }, 400);\ntl.add(box, { x: 20, duration: 800 }, 100000);\nreturn tl;";
+        let problem = coverage_problem(120_000, code, Some(&cues)).unwrap();
+        assert!(problem.contains("参考分割只有"), "{problem}");
+        assert!(problem.contains("至少需要 4"), "{problem}");
     }
 }
