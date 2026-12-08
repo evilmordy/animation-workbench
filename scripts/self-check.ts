@@ -831,6 +831,33 @@ assert(exported.includes("createTimeline"), "export createTimeline");
 assert(exported.includes("root.textContent"), "export code");
 
 {
+  // 导出成片：播放旁后退 / 前进 0.1s 与倍速按钮，键盘步进与倍速
+  const controlsStart = exported.indexOf('<div class="controls">');
+  const controls = exported.slice(controlsStart, exported.indexOf("</div>", controlsStart));
+  const order = ["id=\"step-back\"", "id=\"play\"", "id=\"step-forward\"", "id=\"rate\"", "id=\"seek\""].map((id) => controls.indexOf(id));
+  assert(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), "export controls order: step-back, play, step-forward, rate, seek");
+  assert(controls.includes('aria-label="后退 0.1 秒"') && controls.includes('aria-label="前进 0.1 秒"'), "export step buttons labelled 0.1s");
+  assert(controls.includes('aria-label="倍速 1×">1×</button>'), "export rate button defaults to 1×");
+  assert(exported.includes("const RATES = [0.5, 1, 2];") && exported.includes("rate = RATES[(index + 1) % RATES.length];"), "export rate cycles 0.5 -> 1 -> 2 -> 0.5");
+  assert(exported.includes("let rate = 1;"), "export rate starts at 1");
+  assert(exported.includes("playhead + (now - last) * rate"), "export playback scales by rate");
+  assert(exported.includes("const STEP_MS = 100;") && exported.includes("const STEP_LARGE_MS = 1000;"), "export step sizes 0.1s / 1s");
+  assert(exported.includes("const step = large ? STEP_LARGE_MS : STEP_MS;"), "export step ignores rate");
+  const stepByBody = exported.slice(exported.indexOf("function stepBy("), exported.indexOf("function cycleRate("));
+  assert(stepByBody.includes("stop();"), "export step pauses playback first");
+  const seekBody = exported.slice(exported.indexOf('seekInput.addEventListener("input"'));
+  assert(seekBody.slice(0, seekBody.indexOf("});")).includes("stop();"), "export seek drag pauses playback first");
+  const keyBody = exported.slice(exported.indexOf('window.addEventListener("keydown"'));
+  assert(keyBody.includes('event.key === " " || event.code === "Space"') && keyBody.includes("togglePlay();"), "export space toggles play");
+  assert(keyBody.includes('event.key === "ArrowLeft" ? -1 : 1, event.shiftKey'), "export arrows step, shift = 1s");
+  const backslashLiteral = 'event.key === "' + String.fromCharCode(92, 92) + '"';
+  const doubleBackslashLiteral = 'event.key === "' + String.fromCharCode(92, 92, 92, 92) + '"';
+  assert(keyBody.includes(backslashLiteral) && !keyBody.includes(doubleBackslashLiteral), "export backslash cycles rate (single backslash literal)");
+  assert(keyBody.includes("isTypingTarget(event.target)"), "export keys skip typing targets");
+  assert(exported.includes("const durationMs = 2000;"), "export duration embedded");
+}
+
+{
   assert(stepDirection("ArrowLeft", "ArrowLeft") === -1, "arrow left steps back");
   assert(stepDirection("ArrowRight", "ArrowRight") === 1, "arrow right steps forward");
   assert(stepDirection(",", "Comma") === -1, "comma steps back");

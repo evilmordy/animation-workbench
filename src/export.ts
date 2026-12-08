@@ -70,6 +70,8 @@ export function buildFilmHtml(project: Project): string {
         padding: 6px 12px;
         cursor: pointer;
       }
+      button:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 1px; }
+      .step, .rate { padding: 6px 10px; font-variant-numeric: tabular-nums; }
       input[type="range"] { flex: 1; }
       .mono { font-variant-numeric: tabular-nums; min-width: 5.5em; }
     </style>
@@ -77,7 +79,10 @@ export function buildFilmHtml(project: Project): string {
   <body>
     <div id="stage"></div>
     <div class="controls">
+      <button id="step-back" class="step" type="button" title="后退 0.1 秒（←，Shift 1 秒）" aria-label="后退 0.1 秒">◀|&nbsp;0.1s</button>
       <button id="play" type="button">播放</button>
+      <button id="step-forward" class="step" type="button" title="前进 0.1 秒（→，Shift 1 秒）" aria-label="前进 0.1 秒">|▶&nbsp;0.1s</button>
+      <button id="rate" class="rate" type="button" title="倍速 1×，点击或按 \\ 切换 0.5× / 1× / 2×" aria-label="倍速 1×">1×</button>
       <input id="seek" type="range" min="0" max="${durationMs}" value="0" step="1" />
       <span id="time" class="mono">0:00.0</span>
     </div>
@@ -91,6 +96,12 @@ ${runtime}
       const code = ${codeLiteral};
       const stage = document.getElementById("stage");
       const playButton = document.getElementById("play");
+      const stepBackButton = document.getElementById("step-back");
+      const stepForwardButton = document.getElementById("step-forward");
+      const rateButton = document.getElementById("rate");
+      const RATES = [0.5, 1, 2];
+      const STEP_MS = 100;
+      const STEP_LARGE_MS = 1000;
       const seekInput = document.getElementById("seek");
       const timeLabel = document.getElementById("time");
 
@@ -159,6 +170,7 @@ ${runtime}
       let playhead = 0;
       let last = 0;
       let raf = 0;
+      let rate = 1;
 
       function paint() {
         seekInput.value = String(playhead);
@@ -175,7 +187,7 @@ ${runtime}
 
       function tick(now) {
         if (!playing) return;
-        playhead = Math.min(durationMs, playhead + (now - last));
+        playhead = Math.min(durationMs, playhead + (now - last) * rate);
         last = now;
         paint();
         if (playhead >= durationMs) {
@@ -194,7 +206,7 @@ ${runtime}
       }
       paint();
 
-      playButton.addEventListener("click", () => {
+      function togglePlay() {
         if (playing) {
           stop();
           return;
@@ -204,11 +216,62 @@ ${runtime}
         playButton.textContent = "暂停";
         last = performance.now();
         raf = requestAnimationFrame(tick);
-      });
+      }
+
+      /** 步进是绝对时间，不受倍速影响；播放中步进先暂停。 */
+      function stepBy(direction, large) {
+        stop();
+        const step = large ? STEP_LARGE_MS : STEP_MS;
+        playhead = Math.max(0, Math.min(durationMs, playhead + direction * step));
+        paint();
+      }
+
+      function cycleRate() {
+        const index = RATES.indexOf(rate);
+        rate = RATES[(index + 1) % RATES.length];
+        const label = rate + "×";
+        rateButton.textContent = label;
+        rateButton.title = "倍速 " + label + "，点击或按 \\\\ 切换 0.5× / 1× / 2×";
+        rateButton.setAttribute("aria-label", "倍速 " + label);
+      }
+
+      function isTypingTarget(target) {
+        if (!(target instanceof HTMLElement)) return false;
+        if (target.isContentEditable) return true;
+        const tag = target.tagName;
+        if (tag === "TEXTAREA" || tag === "SELECT") return true;
+        if (tag !== "INPUT") return false;
+        const type = (target.getAttribute("type") || "text").toLowerCase();
+        return type !== "range" && type !== "button";
+      }
+
+      playButton.addEventListener("click", togglePlay);
+      stepBackButton.addEventListener("click", (event) => stepBy(-1, event.shiftKey));
+      stepForwardButton.addEventListener("click", (event) => stepBy(1, event.shiftKey));
+      rateButton.addEventListener("click", cycleRate);
       seekInput.addEventListener("input", () => {
         stop();
         playhead = Number(seekInput.value) || 0;
         paint();
+      });
+
+      window.addEventListener("keydown", (event) => {
+        if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+        if (isTypingTarget(event.target)) return;
+        if (event.key === " " || event.code === "Space") {
+          event.preventDefault();
+          togglePlay();
+          return;
+        }
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          stepBy(event.key === "ArrowLeft" ? -1 : 1, event.shiftKey);
+          return;
+        }
+        if (event.key === "\\\\") {
+          event.preventDefault();
+          cycleRate();
+        }
       });
     </script>
   </body>
