@@ -306,10 +306,13 @@ fn failure_kind(problem: &str) -> &'static str {
 
 pub fn summarize_failure(problem: &str, steps: u32) -> String {
     let retries = steps.saturating_sub(1);
-    format!(
-        "已重试 {retries} 次，{}，已保留原代码",
-        failure_kind(problem)
-    )
+    let kind = failure_kind(problem);
+    let detail = problem.trim();
+    if detail.is_empty() {
+        format!("已重试 {retries} 次，{kind}，已保留原代码")
+    } else {
+        format!("已重试 {retries} 次，{kind}，已保留原代码。{detail}")
+    }
 }
 
 pub async fn run_harness<F, Fut>(
@@ -691,9 +694,10 @@ mod tests {
         let result = drive(&input, &mut script).expect("stop");
         assert!(!result.ok);
         assert_eq!(result.steps, MAX_STEPS);
-        assert_eq!(
-            result.message.as_deref(),
-            Some("已重试 3 次，语法仍有错，已保留原代码")
+        let message = result.message.as_deref().expect("message");
+        assert!(
+            message.starts_with("已重试 3 次，语法仍有错，已保留原代码"),
+            "{message}"
         );
         assert!(result.code.is_none());
         let json = serde_json::to_string(&result).expect("json");
@@ -854,9 +858,10 @@ mod tests {
         assert!(!result.ok);
         assert_eq!(result.steps, MAX_STEPS);
         assert_eq!(result.mode, "revise-clip");
-        assert_eq!(
-            result.message.as_deref(),
-            Some("已重试 3 次，语法仍有错，已保留原代码")
+        let message = result.message.as_deref().expect("message");
+        assert!(
+            message.starts_with("已重试 3 次，语法仍有错，已保留原代码"),
+            "{message}"
         );
         assert!(result.code.is_none());
         match input {

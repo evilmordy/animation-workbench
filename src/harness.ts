@@ -101,7 +101,9 @@ function observation(problem: string): string {
 
 export function summarizeFailure(problem: string, steps: number): string {
   const retries = Math.max(0, steps - 1);
-  return `已重试 ${retries} 次，${failureKind(problem)}，已保留原代码`;
+  const detail = problem.trim();
+  if (!detail) return `已重试 ${retries} 次，${failureKind(problem)}，已保留原代码`;
+  return `已重试 ${retries} 次，${failureKind(problem)}，已保留原代码。${detail}`;
 }
 
 function failureKind(problem: string): string {

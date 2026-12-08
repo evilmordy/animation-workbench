@@ -5,6 +5,7 @@ import {
   MAX_HARNESS_STEPS,
   openingMessages,
   runHarness,
+  summarizeFailure,
   type ModelComplete,
   type ModelTurn,
 } from "../src/harness";
@@ -230,7 +231,7 @@ await check("the loop stops at four steps and does not invent code", async () =>
   assert(!result.ok, "stopped");
   if (result.ok) return;
   assert(result.steps === MAX_HARNESS_STEPS, "step cap");
-  assert(result.message === "已重试 3 次，语法仍有错，已保留原代码", result.message);
+  assert(result.message.startsWith("已重试 3 次，语法仍有错，已保留原代码"), result.message);
   assert(!("code" in result), "no replacement code");
   assert(input.mode === "revise" && input.code === FILM, "caller code preserved");
   assert(model.calls() === 4, "four calls");
@@ -311,7 +312,7 @@ await check("revise-clip stops at four steps and keeps the original", async () =
   assert(!result.ok, "clip stopped");
   if (result.ok) return;
   assert(result.steps === MAX_HARNESS_STEPS && result.mode === "revise-clip", "clip step cap");
-  assert(result.message === "已重试 3 次，语法仍有错，已保留原代码", result.message);
+  assert(result.message.startsWith("已重试 3 次，语法仍有错，已保留原代码"), result.message);
   assert(!("code" in result), "clip has no replacement");
   assert(input.mode === "revise-clip" && input.code === FILM, "clip caller preserved");
 });
@@ -521,6 +522,17 @@ await check("unscannable relative marker is not false-rejected", () => {
   assert(timelineCoverageProblem(12_000, code, []) === null, "no false reject");
 });
 
+
+
+await check("summarizeFailure keeps concrete numbers", () => {
+  const message = summarizeFailure(
+    "时间轴里扫到的最晚时刻约 1200ms，整片 120000ms；请把 createTimeline / add 的位置铺开到至少 96000ms（接近片尾），不要把后半段留空。",
+    4,
+  );
+  assert(message.includes("已重试 3 次"), "retry count");
+  assert(message.includes("时间轴仍未铺满"), "kind");
+  assert(message.includes("1200ms") && message.includes("96000ms"), "numbers kept");
+});
 
 console.log("harness-check ok");
 
