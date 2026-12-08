@@ -355,10 +355,14 @@ function cueCoverageProblem(durationMs: number, cues: readonly CueDraft[] | null
 }
 
 function cueDensityProblem(durationMs: number, cues: readonly CueDraft[] | null | undefined): string | null {
-  if (!cues || cues.length === 0) return null;
   const need = minCueCount(durationMs);
-  if (need <= 0 || cues.length >= need) return null;
-  return `参考分割只有 ${cues.length} 条，整片 ${durationMs}ms；长片至少需要 ${need} 条（大约每 ${CUE_DENSITY_MS}ms 一条），请按推导步骤拆开，不要过稀。`;
+  if (need <= 0) return null;
+  const count = cues?.length ?? 0;
+  if (count >= need) return null;
+  if (count === 0) {
+    return `参考分割为空，整片 ${durationMs}ms；长片至少需要 ${need} 条（大约每 ${CUE_DENSITY_MS}ms 一条），请按推导步骤写出 json 参考分割，不要省略。`;
+  }
+  return `参考分割只有 ${count} 条，整片 ${durationMs}ms；长片至少需要 ${need} 条（大约每 ${CUE_DENSITY_MS}ms 一条），请按推导步骤拆开，不要过稀。`;
 }
 
 function codeCoverageProblem(durationMs: number, code: string): string | null {

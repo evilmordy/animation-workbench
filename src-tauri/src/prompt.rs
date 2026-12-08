@@ -52,7 +52,7 @@ SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改�
 8. 不存在全局 anime。不要写 anime({...}) 或 anime.timeline()，那是旧版写法。
 9. 需要文字时用中文。
 10. 代码块之后再输出一个 json 代码块，内容是参考分割数组：[{"timeMs":0,"title":"开场"}]。timeMs 是毫秒，title 不超过 24 个字。这只是给时间轴用的标题，不是独立代码。没有就输出 []。
-11. 参考分割与 createTimeline / add 的时刻必须铺满整片：最晚一处至少到 duration 的约 80%，并尽量接近片尾。可用绝对毫秒，也可用 "+=毫秒" 相对累加。长片参考分割按步骤拆开，不要过稀。禁止用单段 duration≈整片时长一次铺满。宿主会硬校验；挤在前段、后半空白、瞬时铺满会失败写回（原因带具体数字）。
+11. 参考分割与 createTimeline / add 的时刻必须铺满整片：最晚一处至少到 duration 的约 80%，并尽量接近片尾。可用绝对毫秒，也可用 "+=毫秒" 相对累加。长片必须输出足够密的参考分割（约每 30 秒一条），按步骤拆开，不要空着或过稀。禁止用单段 duration≈整片时长一次铺满。宿主会硬校验；挤在前段、后半空白、瞬时铺满会失败写回（原因带具体数字）。
 
 可用缓动示例：outQuad、outCubic、inOutSine、outExpo、linear。
 
@@ -89,7 +89,7 @@ pub fn build_user_message(input: &GenerateInput) -> String {
         } => {
             let floor = ((*duration_ms as f64) * 0.8).floor() as i64;
             format!(
-                "整片时长 {duration_ms} 毫秒。写一份连续动画。\n时间必须铺开到接近片尾：最后一处参考分割，以及 createTimeline / add 的最晚时刻（绝对毫秒或 \"+=\" 累加），都要到至少 {floor}ms（约时长的 80%），并尽量靠近 {duration_ms}ms。\n不要把步骤挤在前段、后半留空；不要用单段 duration≈{duration_ms}ms 一次铺满。长片参考分割按推导步骤拆开。\n\n整片 prompt：\n{}\n\n代码放在 js 代码块里。参考分割放在后面的 json 代码块里。",
+                "整片时长 {duration_ms} 毫秒。写一份连续动画。\n时间必须铺开到接近片尾：最后一处参考分割，以及 createTimeline / add 的最晚时刻（绝对毫秒或 \"+=\" 累加），都要到至少 {floor}ms（约时长的 80%），并尽量靠近 {duration_ms}ms。\n不要把步骤挤在前段、后半留空；不要用单段 duration≈{duration_ms}ms 一次铺满。长片必须带够参考分割（约每 30 秒一条），按推导步骤拆开，不要输出空数组。\n\n整片 prompt：\n{}\n\n代码放在 js 代码块里。参考分割放在后面的 json 代码块里。",
                 prompt.trim()
             )
         }

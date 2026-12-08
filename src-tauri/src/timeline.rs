@@ -576,14 +576,21 @@ fn cue_coverage_problem(duration_ms: i64, cues: Option<&[CueDraft]>) -> Option<S
 }
 
 fn cue_density_problem(duration_ms: i64, cues: Option<&[CueDraft]>) -> Option<String> {
-    let cues = cues.filter(|items| !items.is_empty())?;
     let need = min_cue_count(duration_ms);
-    if need == 0 || cues.len() >= need {
+    if need == 0 {
         return None;
     }
+    let count = cues.map(|items| items.len()).unwrap_or(0);
+    if count >= need {
+        return None;
+    }
+    if count == 0 {
+        return Some(format!(
+            "参考分割为空，整片 {duration_ms}ms；长片至少需要 {need} 条（大约每 {CUE_DENSITY_MS}ms 一条），请按推导步骤写出 json 参考分割，不要省略。"
+        ));
+    }
     Some(format!(
-        "参考分割只有 {} 条，整片 {duration_ms}ms；长片至少需要 {need} 条（大约每 {CUE_DENSITY_MS}ms 一条），请按推导步骤拆开，不要过稀。",
-        cues.len()
+        "参考分割只有 {count} 条，整片 {duration_ms}ms；长片至少需要 {need} 条（大约每 {CUE_DENSITY_MS}ms 一条），请按推导步骤拆开，不要过稀。"
     ))
 }
 
@@ -637,7 +644,8 @@ mod tests {
     #[test]
     fn rejects_short_timeline_literals() {
         let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 10, duration: 900 }, 400);\nreturn tl;";
-        let problem = coverage_problem(120_000, code, None);
+        let cues = dense_cues();
+        let problem = coverage_problem(120_000, code, Some(&cues));
         assert!(problem.unwrap().contains("时间轴"));
         assert!(scan_timeline_extent_ms(code).unwrap() < 96_000);
     }
@@ -645,7 +653,8 @@ mod tests {
     #[test]
     fn accepts_spread_timeline() {
         let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 10, duration: 900 }, 400);\ntl.add(box, { x: 20, duration: 800 }, 100000);\nreturn tl;";
-        assert!(coverage_problem(120_000, code, None).is_none());
+        let cues = dense_cues();
+        assert!(coverage_problem(120_000, code, Some(&cues)).is_none());
     }
 
     #[test]
@@ -660,7 +669,8 @@ mod tests {
         let code = lines.join("\n");
         let extent = scan_timeline_extent_ms(&code).unwrap();
         assert!(extent >= 100_000, "extent={extent}");
-        assert!(coverage_problem(120_000, &code, None).is_none());
+        let cues = dense_cues();
+        assert!(coverage_problem(120_000, &code, Some(&cues)).is_none());
     }
 
     #[test]
@@ -668,14 +678,43 @@ mod tests {
         let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 10, duration: 200 }, \"+=1000\");\ntl.add(box, { x: 10, duration: 200 }, \"+=1000\");\nreturn tl;";
         let extent = scan_timeline_extent_ms(code).unwrap();
         assert!(extent < 96_000);
-        assert!(coverage_problem(120_000, code, None).unwrap().contains("时间轴"));
+        let cues = dense_cues();
+        assert!(coverage_problem(120_000, code, Some(&cues)).unwrap().contains("时间轴"));
     }
 
     #[test]
     fn unscannable_position_does_not_false_reject() {
         let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 10, duration: 200 }, \"+=1000\");\ntl.add(box, { x: 10, duration: 200 }, \"<\");\nreturn tl;";
         assert_eq!(scan_timeline_extent_ms(code), None);
-        assert!(coverage_problem(120_000, code, None).is_none());
+        assert!(coverage_problem(12_000, code, None).is_none());
+    }
+
+    #[test]
+    fn rejects_empty_cues_on_long_film() {
+        let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 10, duration: 800 }, 400);\ntl.add(box, { x: 20, duration: 800 }, 100000);\nreturn tl;";
+        let problem = coverage_problem(120_000, code, None).unwrap();
+        assert!(problem.contains("参考分割为空"), "{problem}");
+    }
+
+    fn dense_cues() -> Vec<CueDraft> {
+        vec![
+            CueDraft {
+                time_ms: 0,
+                title: "开场".into(),
+            },
+            CueDraft {
+                time_ms: 30_000,
+                title: "展开".into(),
+            },
+            CueDraft {
+                time_ms: 60_000,
+                title: "深入".into(),
+            },
+            CueDraft {
+                time_ms: 100_000,
+                title: "收尾".into(),
+            },
+        ]
     }
 
     #[test]
