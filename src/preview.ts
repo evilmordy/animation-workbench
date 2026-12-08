@@ -57,7 +57,7 @@ stage.style.height = `${STAGE_HEIGHT}px`;
 let film: Film | null = null;
 
 function post(message: PreviewToHost) {
-  window.parent.postMessage(message, window.location.origin);
+  window.parent.postMessage(message, "*");
 }
 
 function remember(created: Seekable[], value: unknown) {
@@ -158,7 +158,8 @@ function applyFilm(code: string, durationMs: number, timeMs: number, revision: n
 }
 
 function onMessage(event: MessageEvent) {
-  if (event.origin !== window.location.origin || event.source !== window.parent) return;
+  if (event.source !== window.parent) return;
+  if (event.origin !== window.location.origin && event.origin !== "null") return;
   const data = event.data as Partial<HostToPreview> | null;
   if (!data || typeof data !== "object") return;
   if (data.type === "film" && typeof data.code === "string" && typeof data.revision === "number") {

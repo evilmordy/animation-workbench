@@ -149,6 +149,13 @@ let playing = false;
 let looping = false;
 let pendingKind: "create" | "revise" | "revise-clip" | "queue" | null = null;
 let requestToken = 0;
+let clearing = false;
+
+function invalidateRequests() {
+  requestToken += 1;
+  pendingKind = null;
+  runningJobKey = "";
+}
 const selectedJobs = new Set<string>();
 let runningJobKey = "";
 let hasApiKey: boolean | null = null;
@@ -224,6 +231,7 @@ function queueDesktopSave(snapshot: Project): Promise<void> {
 }
 
 function persist() {
+  if (clearing) return;
   if (desktop) {
     if (!desktopReady) return;
     window.clearTimeout(desktopTimer);
@@ -257,10 +265,8 @@ function adoptProject(next: Project) {
   filmPromptReady = false;
   playheadMs = 0;
   playing = false;
-  pendingKind = null;
-  requestToken += 1;
+  invalidateRequests();
   selectedJobs.clear();
-  runningJobKey = "";
   syncProject();
 }
 
@@ -280,7 +286,7 @@ function fitFrame() {
 function post(message: HostToPreview): boolean {
   const target = iframe.contentWindow;
   if (!target) return false;
-  target.postMessage(message, window.location.origin);
+  target.postMessage(message, "*");
   return true;
 }
 
@@ -943,6 +949,10 @@ function deleteBreakpoint(id: string) {
     setStatus(result.message, "error");
     return;
   }
+  if (pendingKind === "revise" || pendingKind === "revise-clip" || pendingKind === "queue") {
+    invalidateRequests();
+    setStatus("已取消进行中的修改（断点已变）", "info");
+  }
   project = result.project;
   if (breakpointId === id) showFilm();
   persist();
@@ -954,6 +964,10 @@ function deleteClip(id: string) {
   if (!result.ok) {
     setStatus(result.message, "error");
     return;
+  }
+  if (pendingKind === "revise" || pendingKind === "revise-clip" || pendingKind === "queue") {
+    invalidateRequests();
+    setStatus("已取消进行中的修改（片段已变）", "info");
   }
   project = result.project;
   if (clipId === id) showFilm();
@@ -1299,6 +1313,12 @@ async function refreshSkills() {
         skillsDir = "";
       }
     }
+    if (catalog.errors.length) {
+      const first = catalog.errors[0];
+      const label = first.slug ? `${first.slug}：${first.message}` : first.message;
+      const extra = catalog.errors.length > 1 ? ` 等 ${catalog.errors.length} 项` : "";
+      setStatus(`风格读取有问题：${label}${extra}`, "error");
+    }
   } catch {
     skillsLoaded = true;
     setStatus("无法读取风格", "error");
@@ -1458,6 +1478,10 @@ clipPrompt.addEventListener("input", () => {
 function commitClipEdge(edge: "start" | "end", input: HTMLInputElement) {
   if (!clipId) return;
   const timeMs = Math.round(Number(input.value) * 1000);
+  if (pendingKind === "revise-clip" || pendingKind === "queue") {
+    invalidateRequests();
+    setStatus("已取消进行中的修改（片段区间已变）", "info");
+  }
   project = moveClipEdge(project, clipId, edge, timeMs);
   const clip = selectedClip();
   if (clip) {
@@ -1487,23 +1511,31 @@ durationInput.addEventListener("change", () => {
 resetButton.addEventListener("click", () => {
   if (!window.confirm("确定清空本地项目吗？代码、断点、片段和参考分割都会删掉。")) return;
   void (async () => {
-    if (desktop) {
-      window.clearTimeout(desktopTimer);
-      desktopTimer = 0;
-      try {
-        await desktopChain;
-        await clearDesktopProject();
-      } catch {
-        setStatus("无法保存", "error");
+    // 先作废进行中的生成，避免 200ms autosave / 生成回写与清空打架。
+    invalidateRequests();
+    clearing = true;
+    window.clearTimeout(desktopTimer);
+    desktopTimer = 0;
+    try {
+      if (desktop) {
+        try {
+          await desktopChain;
+          await clearDesktopProject();
+        } catch {
+          setStatus("无法保存", "error");
+          return;
+        }
+        workspacePath = null;
+        workspaceRelDir = "";
+        adoptProject(createDefaultProject());
         return;
       }
-      workspacePath = null;
-      workspaceRelDir = "";
-      adoptProject(createDefaultProject());
-      return;
+      clearStoredProject();
+      adoptProject(loadProject());
+    } finally {
+      clearing = false;
+      paintInspector();
     }
-    clearStoredProject();
-    adoptProject(loadProject());
   })();
 });
 
@@ -1716,7 +1748,9 @@ window.addEventListener("keydown", (event) => {
 });
 
 window.addEventListener("message", (event: MessageEvent) => {
-  if (event.origin !== window.location.origin || event.source !== iframe.contentWindow) return;
+  // sandbox 无 allow-same-origin 时 origin 为 "null"；只认来源窗口。
+  if (event.source !== iframe.contentWindow) return;
+  if (event.origin !== window.location.origin && event.origin !== "null") return;
   const data = event.data as Partial<PreviewToHost> | null;
   if (!data || typeof data !== "object") return;
   if (data.type === "ready") {
