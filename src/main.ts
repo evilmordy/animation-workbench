@@ -6,6 +6,8 @@ import {
   addClip,
   clipSpanAt,
   createDefaultProject,
+  duplicateBreakpoint,
+  duplicateClip,
   removeBreakpoint,
   removeClip,
   moveBreakpoint,
@@ -37,7 +39,7 @@ import { createFilmRun, type FilmRun } from "./film-run";
 import { createInspector, type Inspector } from "./inspector";
 import { selectReadyJobs } from "./prompt-queue";
 import { createRunState } from "./run-state";
-import { createTimelineUi, type TimelineUi } from "./timeline-ui";
+import { createTimelineUi, isRulerDoubleClick, timelineZoomLabel, type TimelineUi } from "./timeline-ui";
 import { byId, blocksShortcut, surfaceMessage } from "./dom";
 import { NO_FILM_CODE_MESSAGE, SHORTCUT_HELP_ROWS, copyCodeStatus, hasFilmCode, helpKeyAction, isDeleteSelectionKey, writeClipboardText } from "./shortcuts";
 import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, nudgeMarkerTarget, nudgeMarkerTime, previewRateLabel, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
@@ -90,6 +92,13 @@ const clipLayer = byId<HTMLDivElement>("clips");
 const rangeDraft = byId<HTMLDivElement>("range-draft");
 const playhead = byId<HTMLDivElement>("playhead");
 const addButton = byId<HTMLButtonElement>("add-breakpoint");
+// 时间轴倍率：放在时间轴工具条右侧，仅 zoom≠1 时显示；双击标尺复位。
+const timelineZoomBadge = document.createElement("span");
+timelineZoomBadge.className = "tl-zoom";
+timelineZoomBadge.hidden = true;
+timelineZoomBadge.title = "时间轴缩放倍率（双击标尺复位）";
+timelineZoomBadge.setAttribute("aria-label", "时间轴缩放倍率");
+addButton.closest(".tl-bar")?.append(timelineZoomBadge);
 const addClipButton = byId<HTMLButtonElement>("add-clip");
 const loopButton = byId<HTMLButtonElement>("loop-clip");
 const deleteButton = byId<HTMLButtonElement>("delete-breakpoint");
@@ -498,6 +507,41 @@ function deleteClip(id: string) {
   syncProject();
 }
 
+/**
+ * Ctrl/Cmd+D：复制选中的片段或断点，副本整体右移 1 秒（越界往回夹），prompt 一并复制，并选中副本。
+ * 没有选中片段 / 断点时返回 false。
+ */
+function duplicateSelection(): boolean {
+  if (panel === "clip" && clipId) {
+    const result = duplicateClip(project, clipId);
+    if (!result.ok) {
+      setStatus(result.message, "error");
+      return true;
+    }
+    project = result.project;
+    const clip = project.clips.find((item) => item.id === result.id);
+    focusClip(result.id, clip?.startMs ?? null);
+    persist();
+    syncProject();
+    setStatus("已复制片段（右移 1 秒）", "ok");
+    return true;
+  }
+  if (panel === "point" && breakpointId) {
+    const result = duplicateBreakpoint(project, breakpointId);
+    if (!result.ok) {
+      setStatus(result.message, "error");
+      return true;
+    }
+    project = result.project;
+    selectBreakpoint(result.id);
+    persist();
+    syncProject();
+    setStatus("已复制断点（右移 1 秒）", "ok");
+    return true;
+  }
+  return false;
+}
+
 function deleteCue(id: string) {
   project = removeCue(project, id);
   if (cueId === id) cueId = null;
@@ -538,6 +582,11 @@ timeline = createTimelineUi({
   focusClip,
   applyAddClip,
   deleteCue,
+  onZoomChange: (zoom) => {
+    timelineZoomBadge.textContent = timelineZoomLabel(zoom);
+    // 仅放大时显示倍率。
+    timelineZoomBadge.hidden = zoom === 1;
+  },
 });
 
 function activeRange(): { startMs: number; endMs: number } | null {
@@ -981,7 +1030,14 @@ addClipButton.addEventListener("click", () => {
 track.addEventListener("pointerdown", timeline.onTrackPointerDown);
 track.addEventListener("dblclick", (event) => {
   const target = event.target;
-  if (target instanceof Element && target.closest(".marker, .cue, .range")) return;
+  const onMarker = target instanceof Element && target.closest(".marker, .cue, .range") !== null;
+  if (onMarker) return;
+  // 双击标尺行：复位时间轴缩放，不加断点。
+  const offsetY = event.clientY - track.getBoundingClientRect().top;
+  if (isRulerDoubleClick({ offsetY, onMarker })) {
+    timeline.resetZoom();
+    return;
+  }
   applyAdd(timeline.timeFromClientX(event.clientX));
 });
 
@@ -1264,6 +1320,12 @@ window.addEventListener("keydown", (event) => {
     if (blocksShortcut(event.target) || settingsLayerOpen()) return;
     event.preventDefault();
     redoLastCode();
+    return;
+  }
+  if ((event.key === "d" || event.key === "D") && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+    // 输入框里不抢（保留系统行为）；选中片段 / 断点时拦下浏览器的「添加书签」。
+    if (isTypingTarget(event.target) || settingsLayerOpen()) return;
+    if (duplicateSelection()) event.preventDefault();
     return;
   }
   if (event.key === " " || event.code === "Space") {

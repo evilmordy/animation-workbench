@@ -12,6 +12,22 @@ export const TIMELINE_ZOOM_MAX = 8;
 /** 离散档位，滚轮一档跳一档，避免浮点倍率难看。 */
 export const TIMELINE_ZOOM_STEPS = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8] as const;
 
+/** 标尺行高度（px），与 style.css 的 .ruler 一致；双击这一行复位缩放。 */
+export const TIMELINE_RULER_HEIGHT_PX = 22;
+
+/** 倍率显示文字，如 `2×`、`1.25×`。 */
+export function timelineZoomLabel(zoom: number): string {
+  return `${Math.round(clampTimelineZoom(zoom) * 100) / 100}×`;
+}
+
+/**
+ * 双击是否落在标尺行：纵坐标在轨道顶部 22px 内，且不在断点 / 参考 / 片段上（标记照旧）。
+ * 标尺本身 pointer-events: none，所以双击目标多半是内容层或轨道，按坐标判断。
+ */
+export function isRulerDoubleClick(input: { offsetY: number; onMarker: boolean }): boolean {
+  return !input.onMarker && input.offsetY >= 0 && input.offsetY < TIMELINE_RULER_HEIGHT_PX;
+}
+
 export function clampTimelineZoom(zoom: number): number {
   if (!Number.isFinite(zoom)) return TIMELINE_ZOOM_MIN;
   return Math.min(TIMELINE_ZOOM_MAX, Math.max(TIMELINE_ZOOM_MIN, zoom));
@@ -99,6 +115,8 @@ export type TimelineUiHost = {
   focusClip: (id: string, timeMs: number | null) => void;
   applyAddClip: (startMs: number, endMs: number) => void;
   deleteCue: (id: string) => void;
+  /** 倍率变化（滚轮缩放或复位）后通知，用来刷新倍率显示。 */
+  onZoomChange?: (zoom: number) => void;
 };
 
 export type TimelineUi = {
@@ -112,6 +130,8 @@ export type TimelineUi = {
   syncLayers: () => void;
   timeFromClientX: (clientX: number) => number;
   onTrackPointerDown: (event: PointerEvent) => void;
+  /** 复位为 1× 并把横向滚动归零。 */
+  resetZoom: () => void;
 };
 
 export function createTimelineUi(host: TimelineUiHost): TimelineUi {
@@ -150,6 +170,16 @@ export function createTimelineUi(host: TimelineUiHost): TimelineUi {
     applyZoomLayout();
     host.track.scrollLeft = scrollLeft;
     paintRuler();
+    host.onZoomChange?.(zoom);
+  }
+
+  function resetZoom() {
+    const changed = zoom !== TIMELINE_ZOOM_MIN;
+    zoom = TIMELINE_ZOOM_MIN;
+    applyZoomLayout();
+    host.track.scrollLeft = 0;
+    if (changed) paintRuler();
+    host.onZoomChange?.(zoom);
   }
 
   applyZoomLayout();
@@ -603,5 +633,6 @@ export function createTimelineUi(host: TimelineUiHost): TimelineUi {
     syncLayers,
     timeFromClientX,
     onTrackPointerDown,
+    resetZoom,
   };
 }

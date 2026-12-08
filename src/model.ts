@@ -197,6 +197,76 @@ export function removeClip(project: Project, id: string): Ok<{ project: Project 
   return { ok: true, project: { ...project, clips: project.clips.filter((clip) => clip.id !== id) } };
 }
 
+/** 复制选中断点 / 片段时整体右移的偏移：1 秒（大于断点最小间距 250ms）。 */
+export const DUPLICATE_OFFSET_MS = 1_000;
+
+/**
+ * 在 [0, durationMs] 里找离 preferred 最近、且与所有已有断点相距 ≥ MIN_GAP_MS 的整数毫秒；
+ * 同距优先右侧。没有空位返回 null。
+ * 最近点只会是 preferred 本身、片头片尾，或某个已有断点 ± MIN_GAP_MS，所以只查这些候选。
+ */
+function nearestFreeBreakpointTime(project: Project, preferred: number): number | null {
+  const duration = project.durationMs;
+  const wanted = clamp(Math.round(preferred), 0, duration);
+  const candidates = [wanted, 0, duration];
+  for (const item of project.breakpoints) {
+    candidates.push(item.timeMs + MIN_GAP_MS, item.timeMs - MIN_GAP_MS);
+  }
+  let best: number | null = null;
+  for (const time of candidates) {
+    if (time < 0 || time > duration) continue;
+    if (project.breakpoints.some((item) => Math.abs(item.timeMs - time) < MIN_GAP_MS)) continue;
+    if (best === null) {
+      best = time;
+      continue;
+    }
+    const dist = Math.abs(time - wanted);
+    const bestDist = Math.abs(best - wanted);
+    if (dist < bestDist || (dist === bestDist && time > best)) best = time;
+  }
+  return best;
+}
+
+/**
+ * 复制断点：新断点放在源断点 + DUPLICATE_OFFSET_MS，超出片尾则往回夹到片尾；
+ * 落点离已有断点太近时取最近的空位（同距优先右侧）。prompt 一并复制。
+ */
+export function duplicateBreakpoint(project: Project, id: string): Ok<{ project: Project; id: string }> | Err {
+  const source = project.breakpoints.find((item) => item.id === id);
+  if (!source) return { ok: false, message: "找不到断点" };
+  if (project.breakpoints.length >= MAX_BREAKPOINTS) {
+    return { ok: false, message: `最多 ${MAX_BREAKPOINTS} 个断点` };
+  }
+  const time = nearestFreeBreakpointTime(project, source.timeMs + DUPLICATE_OFFSET_MS);
+  if (time === null) return { ok: false, message: "没有空位复制断点" };
+  const newId = createId();
+  const breakpoints = [...project.breakpoints, { id: newId, timeMs: time, prompt: source.prompt }].sort(
+    (left, right) => left.timeMs - right.timeMs,
+  );
+  return { ok: true, project: { ...project, breakpoints }, id: newId };
+}
+
+/**
+ * 复制片段：整体右移 DUPLICATE_OFFSET_MS，保持时长；终点超出片尾则整体往回夹到片尾对齐。
+ * prompt 一并复制。片段之间允许重叠。
+ */
+export function duplicateClip(project: Project, id: string): Ok<{ project: Project; id: string }> | Err {
+  const source = project.clips.find((clip) => clip.id === id);
+  if (!source) return { ok: false, message: "找不到片段" };
+  if (project.clips.length >= MAX_CLIPS) return { ok: false, message: `最多 ${MAX_CLIPS} 个片段` };
+  const length = source.endMs - source.startMs;
+  const startMs = clamp(source.startMs + DUPLICATE_OFFSET_MS, 0, Math.max(0, project.durationMs - length));
+  const newId = createId();
+  return {
+    ok: true,
+    id: newId,
+    project: {
+      ...project,
+      clips: sortClips([...project.clips, { id: newId, startMs, endMs: startMs + length, prompt: source.prompt }]),
+    },
+  };
+}
+
 function fitClips(clips: Clip[], durationMs: number): Clip[] {
   const fitted: Clip[] = [];
   for (const clip of clips) {
