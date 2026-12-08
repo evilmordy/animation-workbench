@@ -1,9 +1,12 @@
+import animeUmd from "./vendor/anime.umd.min.js?raw";
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./constants";
 import type { Project } from "./types";
 
 export function buildFilmHtml(project: Project): string {
   const durationMs = Math.max(0, Math.round(project.durationMs));
   const codeLiteral = JSON.stringify(project.code ?? "");
+  // Escape </script> so an adversarial/odd UMD never breaks out of the classic script tag.
+  const runtime = String(animeUmd).replace(/<\/script/gi, "<\\/script");
   return `<!doctype html>
 <html lang="zh-CN">
   <head>
@@ -78,8 +81,11 @@ export function buildFilmHtml(project: Project): string {
       <input id="seek" type="range" min="0" max="${durationMs}" value="0" step="1" />
       <span id="time" class="mono">0:00.0</span>
     </div>
-    <script type="module">
-      import { animate, createTimeline, stagger } from "https://cdn.jsdelivr.net/npm/animejs@4.5.0/+esm";
+    <script>
+${runtime}
+    </script>
+    <script>
+      const { animate, createTimeline, stagger } = globalThis.anime;
 
       const durationMs = ${durationMs};
       const code = ${codeLiteral};
@@ -181,6 +187,7 @@ export function buildFilmHtml(project: Project): string {
 
       try {
         if (!code.trim()) showNote("还没有成片代码");
+        else if (!animate || !createTimeline || !stagger) showNote("缺少 anime.js 运行时");
         else seek = mount(code);
       } catch (error) {
         showNote(error instanceof Error ? error.message : "运行失败");

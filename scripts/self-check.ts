@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { finalizeModelCode, prepareSegmentCode } from "../src/code";
 import { buildFilmHtml } from "../src/export";
+import { timelineCoverageProblem } from "../src/timeline";
 import { findBannedLibrary } from "../src/guard";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
 import { MIN_CLIP_MS, MIN_GAP_MS } from "../src/constants";
@@ -634,6 +635,22 @@ assert(
   assert(emptyPick.length === 0, "missing selection ignored");
 }
 
+
+{
+  const early = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\nreturn tl;", [
+    { timeMs: 0, title: "开场" },
+    { timeMs: 25000, title: "前段" },
+  ]);
+  assert(early && early.includes("参考分割"), "timeline cues reject");
+  const short = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\nreturn tl;", []);
+  assert(short && short.includes("时间轴"), "timeline code reject");
+  const ok = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\ntl.add(box, { x: 2, duration: 800 }, 100000);\nreturn tl;", [
+    { timeMs: 0, title: "开场" },
+    { timeMs: 100000, title: "收尾" },
+  ]);
+  assert(!ok, "timeline accepts spread");
+}
+
 console.log("self-check ok");
 
 const exported = buildFilmHtml({
@@ -647,6 +664,8 @@ const exported = buildFilmHtml({
   skills: [],
 });
 assert(exported.includes("<!doctype html>"), "export html shell");
-assert(exported.includes("cdn.jsdelivr.net/npm/animejs"), "export anime");
+assert(!exported.includes("cdn.jsdelivr.net"), "export offline no cdn");
+assert(exported.includes("globalThis.anime") || exported.includes("anime.umd") || exported.includes("Anime.js"), "export embeds anime");
+assert(exported.includes("createTimeline"), "export createTimeline");
 assert(exported.includes("root.textContent"), "export code");
 
