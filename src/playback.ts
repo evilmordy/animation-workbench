@@ -103,3 +103,21 @@ export function markerJumpDirection(key: string): -1 | 0 | 1 {
   if (key === "]") return 1;
   return 0;
 }
+
+export const PREVIEW_RATES = [0.5, 1, 2] as const;
+export type PreviewRate = (typeof PREVIEW_RATES)[number];
+
+/** 预览倍速循环：0.5 → 1 → 2 → 0.5。 */
+export function nextPreviewRate(rate: number): PreviewRate {
+  const index = PREVIEW_RATES.indexOf(rate as PreviewRate);
+  return PREVIEW_RATES[(index + 1) % PREVIEW_RATES.length];
+}
+
+export function previewRateLabel(rate: number): string {
+  return `${rate}×`;
+}
+
+/** \ 键循环切换预览倍速；Shift 下打出的 | 不算，布局相关的变体也不抢。 */
+export function isRateToggleKey(key: string): boolean {
+  return key === "\\";
+}

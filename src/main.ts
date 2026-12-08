@@ -37,7 +37,7 @@ import { selectReadyJobs } from "./prompt-queue";
 import { createRunState } from "./run-state";
 import { createTimelineUi, type TimelineUi } from "./timeline-ui";
 import { byId, blocksShortcut, surfaceMessage } from "./dom";
-import { adjacentMarker, advancePlayhead, markerJumpDirection, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
+import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
 import { isDesktop } from "./tauri";
 import { formatTime } from "./time";
 import type { Clip, HostToPreview, PreviewToHost, Project } from "./types";
@@ -70,6 +70,7 @@ const jobSelectReady = byId<HTMLButtonElement>("job-select-ready");
 const playButton = byId<HTMLButtonElement>("play");
 const stepBackButton = byId<HTMLButtonElement>("step-back");
 const stepForwardButton = byId<HTMLButtonElement>("step-forward");
+const previewRateButton = byId<HTMLButtonElement>("preview-rate");
 const playIcon = playButton.querySelector<Element>(".icon-play");
 const pauseIcon = playButton.querySelector<Element>(".icon-pause");
 const nowEl = byId<HTMLSpanElement>("now");
@@ -111,6 +112,8 @@ let clipId: string | null = null;
 let cueId: string | null = null;
 let playheadMs = 0;
 let playing = false;
+/** 只作用于工作台预览播放；导出的 film.html 不跟随。 */
+let previewRate = 1;
 let looping = false;
 let clearing = false;
 const selectedJobs = new Set<string>();
@@ -539,7 +542,7 @@ function tick(now: number) {
   raf = 0;
   if (!playing) return;
   const range = activeRange();
-  const delta = lastTick ? now - lastTick : 0;
+  const delta = lastTick ? (now - lastTick) * previewRate : 0;
   lastTick = now;
   const advanced = advancePlayhead(playheadMs, delta, project.durationMs, range, looping);
   playheadMs = advanced.playheadMs;
@@ -804,6 +807,22 @@ playButton.addEventListener("click", () => {
   else startPlaying();
 });
 
+function paintPreviewRate() {
+  const label = previewRateLabel(previewRate);
+  previewRateButton.textContent = label;
+  previewRateButton.dataset.tip = `预览倍速 ${label}，点击或按 \\ 切换 0.5× / 1× / 2×`;
+  previewRateButton.setAttribute("aria-label", `预览倍速 ${label}`);
+}
+
+/** 切换倍速不打断播放：下一帧按新速率推进，lastTick 不重置。 */
+function cyclePreviewRate() {
+  previewRate = nextPreviewRate(previewRate);
+  paintPreviewRate();
+}
+
+previewRateButton.addEventListener("click", () => cyclePreviewRate());
+paintPreviewRate();
+
 stepBackButton.addEventListener("click", (event) => stepBy(-1, event.shiftKey));
 stepForwardButton.addEventListener("click", (event) => stepBy(1, event.shiftKey));
 
@@ -1031,6 +1050,12 @@ window.addEventListener("keydown", (event) => {
     jumpMarker(markerDirection);
     return;
   }
+  if (isRateToggleKey(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
+    if (isTypingTarget(event.target) || settingsLayerOpen()) return;
+    event.preventDefault();
+    cyclePreviewRate();
+    return;
+  }
   if (blocksShortcut(event.target)) return;
   if (event.key === "Delete") {
     if (clipId) deleteClip(clipId);
@@ -1038,11 +1063,9 @@ window.addEventListener("keydown", (event) => {
     else if (cueId) deleteCue(cueId);
     return;
   }
-  if (event.key === "Home") {
-    playheadMs = 0;
-    syncPlayhead();
-  } else if (event.key === "End") {
-    playheadMs = project.durationMs;
+  if (event.key === "Home" || event.key === "End") {
+    if (playing) stopPlaying();
+    playheadMs = event.key === "Home" ? 0 : project.durationMs;
     syncPlayhead();
   }
 });
