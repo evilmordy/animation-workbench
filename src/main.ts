@@ -13,7 +13,7 @@ import {
   setDuration,
   setSkills,
 } from "./model";
-import { createCodeHistory } from "./history";
+import { createCodeHistory, type CodeSnapshot } from "./history";
 import { createSaveState } from "./save-state";
 import type { SkillInfo } from "./skills";
 import { buildFilmHtml } from "./export";
@@ -64,6 +64,7 @@ const reviseButton = byId<HTMLButtonElement>("revise");
 const runQueueButton = byId<HTMLButtonElement>("run-queue");
 const cancelRunButton = byId<HTMLButtonElement>("cancel-run");
 const undoButton = byId<HTMLButtonElement>("undo-code");
+const redoButton = byId<HTMLButtonElement>("redo-code");
 const jobPanel = byId<HTMLDivElement>("job-panel");
 const jobList = byId<HTMLDivElement>("job-list");
 const jobSelectReady = byId<HTMLButtonElement>("job-select-ready");
@@ -680,6 +681,19 @@ async function refreshSkills() {
 function paintUndoButton() {
   const pending = Boolean(runState.kind());
   undoButton.disabled = pending || !codeHistory.canUndo();
+  redoButton.disabled = pending || !codeHistory.canRedo();
+}
+
+function currentCodeSnapshot(): CodeSnapshot {
+  return { code: project.code, cues: project.cues };
+}
+
+function restoreCodeSnapshot(snapshot: CodeSnapshot) {
+  project = setCode(project, snapshot.code);
+  project = { ...project, cues: snapshot.cues.map((cue) => ({ ...cue })) };
+  if (cueId && !project.cues.some((cue) => cue.id === cueId)) cueId = null;
+  persist();
+  syncProject();
 }
 
 function pushCodeHistory() {
@@ -689,17 +703,25 @@ function pushCodeHistory() {
 
 function undoLastCode() {
   if (runState.kind()) return;
-  const snapshot = codeHistory.undo();
+  const snapshot = codeHistory.undo(currentCodeSnapshot());
   if (!snapshot) {
     paintUndoButton();
     return;
   }
-  project = setCode(project, snapshot.code);
-  project = { ...project, cues: snapshot.cues.map((cue) => ({ ...cue })) };
-  if (cueId && !project.cues.some((cue) => cue.id === cueId)) cueId = null;
-  persist();
-  syncProject();
+  restoreCodeSnapshot(snapshot);
   setStatus("已撤销上一步", "info");
+  paintUndoButton();
+}
+
+function redoLastCode() {
+  if (runState.kind()) return;
+  const snapshot = codeHistory.redo(currentCodeSnapshot());
+  if (!snapshot) {
+    paintUndoButton();
+    return;
+  }
+  restoreCodeSnapshot(snapshot);
+  setStatus("已重做上一步", "info");
   paintUndoButton();
 }
 
@@ -1028,6 +1050,18 @@ window.addEventListener("keydown", (event) => {
     undoLastCode();
     return;
   }
+  if (
+    (event.ctrlKey || event.metaKey) &&
+    !event.altKey &&
+    (((event.key === "z" || event.key === "Z") && event.shiftKey) ||
+      ((event.key === "y" || event.key === "Y") && !event.shiftKey))
+  ) {
+    // 与撤销一样：输入框、按钮里不抢；设置窗打开时也不抢。
+    if (blocksShortcut(event.target) || settingsLayerOpen()) return;
+    event.preventDefault();
+    redoLastCode();
+    return;
+  }
   if (event.key === " " || event.code === "Space") {
     if (blocksShortcut(event.target)) return;
     event.preventDefault();
@@ -1175,6 +1209,9 @@ cancelRunButton.addEventListener("click", () => {
 });
 undoButton.addEventListener("click", () => {
   undoLastCode();
+});
+redoButton.addEventListener("click", () => {
+  redoLastCode();
 });
 jobSelectReady.addEventListener("click", () => {
   selectReadyJobs(selectedJobs, project);

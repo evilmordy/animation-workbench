@@ -710,6 +710,70 @@ assert(
 }
 
 {
+  // 重做：undo 把当前状态存进 redo；redo 把当前状态压回 undo；新 push 清空 redo；clear 两栈都清。
+  const history = createCodeHistory();
+  history.push({ code: "a", cues: [{ id: "1", timeMs: 0, title: "A" }] });
+  history.push({ code: "b", cues: [] });
+  assert(!history.canRedo() && history.redo({ code: "c", cues: [] }) === null, "redo empty initially");
+
+  const u1 = history.undo({ code: "c", cues: [] });
+  assert(u1?.code === "b", "undo returns latest snapshot");
+  assert(history.canRedo(), "undo stores current for redo");
+
+  const r1 = history.redo({ code: "b", cues: [] });
+  assert(r1?.code === "c", "redo restores undone state");
+  assert(!history.canRedo(), "redo empties redo stack");
+  assert(history.canUndo(), "redo pushes current back to undo");
+
+  const u2 = history.undo({ code: "c", cues: [] });
+  assert(u2?.code === "b", "undo after redo returns same snapshot");
+  const u3 = history.undo({ code: "b", cues: [] });
+  assert(u3?.code === "a" && u3.cues[0]?.title === "A", "undo continues to older snapshot");
+  assert(!history.canUndo(), "undo stack drained");
+  const r2 = history.redo({ code: "a", cues: [] });
+  const r3 = history.redo({ code: "b", cues: [] });
+  assert(r2?.code === "b" && r3?.code === "c", "redo walks forward in order");
+  assert(!history.canRedo() && history.redo() === null, "redo drained");
+
+  // push 新快照清空 redo
+  history.undo({ code: "c", cues: [] });
+  assert(history.canRedo(), "redo available before push");
+  history.push({ code: "d", cues: [] });
+  assert(!history.canRedo() && history.redo() === null, "push clears redo");
+
+  // clear 两栈都清
+  history.undo({ code: "e", cues: [] });
+  assert(history.canUndo() === false || history.canRedo(), "state before clear");
+  history.clear();
+  assert(!history.canUndo() && !history.canRedo(), "clear clears both stacks");
+}
+
+{
+  // 超限：undo 侧最多 10 步；全部撤销后再全部重做，可回到最新状态，且 undo 侧仍 ≤ 10。
+  const history = createCodeHistory();
+  for (let i = 0; i <= 11; i += 1) history.push({ code: `s${i}`, cues: [] });
+  // 当前状态 s12；undo 栈 s2..s11（s0、s1 已被挤掉）。
+  let current = "s12";
+  const undone: string[] = [];
+  for (let snapshot = history.undo({ code: current, cues: [] }); snapshot; snapshot = history.undo({ code: current, cues: [] })) {
+    current = snapshot.code;
+    undone.push(snapshot.code);
+  }
+  assert(undone.length === 10 && undone[0] === "s11" && undone[9] === "s2", "undo depth stays 10");
+  assert(current === "s2", "fully undone state");
+  const redone: string[] = [];
+  for (let snapshot = history.redo({ code: current, cues: [] }); snapshot; snapshot = history.redo({ code: current, cues: [] })) {
+    current = snapshot.code;
+    redone.push(snapshot.code);
+  }
+  assert(redone.length === 10 && redone[0] === "s3" && redone[9] === "s12", "redo walks forward back to s12");
+  assert(!history.canRedo(), "redo drained after full redo");
+  let undoCount = 0;
+  while (history.undo()) undoCount += 1;
+  assert(undoCount === 10, "undo side limit 10 after redo");
+}
+
+{
   const state = createSaveState();
   assert(state.label() === "", "save state starts hidden");
   const first = state.touch();
