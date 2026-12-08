@@ -622,11 +622,22 @@ pub fn load_autosave(app: tauri::AppHandle) -> Result<Option<String>, CommandErr
 }
 
 #[tauri::command]
-pub fn autosave_project(app: tauri::AppHandle, content: String) -> Result<(), CommandError> {
+pub fn autosave_project(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    content: String,
+) -> Result<(), CommandError> {
     ensure_json(&content)?;
     let path = autosave_path(&app_dir(&app)?);
     project_store::write_json_atomic(&path, &content)
-        .map_err(|_| CommandError::new("无法保存", "io"))
+        .map_err(|_| CommandError::new("无法保存", "io"))?;
+    // 已打开工作区时同步写入目录内 project.json，启动恢复才能读到最新改动。
+    if let Some(dir) = lock(&session.workspace_dir).clone() {
+        project_store::write_json_atomic(&project_path_in(&dir), &content)
+            .map_err(|_| CommandError::new("无法保存到工作区", "io"))?;
+        remember_workspace(&app, &dir);
+    }
+    Ok(())
 }
 
 #[tauri::command]
