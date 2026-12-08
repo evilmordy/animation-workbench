@@ -11,6 +11,13 @@ export type WorkspaceFile = {
   mime?: string | null;
 };
 
+export type WorkspaceEntry = {
+  path: string;
+  name: string;
+  kind: "dir" | "file" | string;
+  fileKind?: string | null;
+};
+
 export function loadProject(): Project {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -132,3 +139,14 @@ export async function readWorkspaceFile(relativePath: string): Promise<Workspace
     throw commandError(error, "无法读取");
   }
 }
+
+export async function listWorkspaceFiles(relativeDir = ""): Promise<WorkspaceEntry[]> {
+  try {
+    return await invokeCommand<WorkspaceEntry[]>("list_workspace_files", {
+      relativeDir: relativeDir || null,
+    });
+  } catch (error) {
+    throw commandError(error, "无法读取");
+  }
+}
+

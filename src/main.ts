@@ -31,12 +31,14 @@ import {
   clearStoredProject,
   exportDesktopFilm,
   getWorkspacePath,
+  listWorkspaceFiles,
   loadDesktopProject,
   loadProject,
   openDesktopFile,
   saveDesktopFile,
   saveDesktopProject,
   saveProject,
+  type WorkspaceEntry,
 } from "./storage";
 import { isDesktop } from "./tauri";
 import { formatTime } from "./time";
@@ -122,6 +124,12 @@ const openButton = byId<HTMLButtonElement>("open-project");
 const saveButton = byId<HTMLButtonElement>("save-project");
 const saveAsButton = byId<HTMLButtonElement>("save-project-as");
 const exportButton = byId<HTMLButtonElement>("export-film");
+const workspaceSettings = byId<HTMLElement>("workspace-settings");
+const workspacePathEl = byId<HTMLParagraphElement>("workspace-path");
+const workspaceFiles = byId<HTMLDivElement>("workspace-files");
+const workspaceNote = byId<HTMLParagraphElement>("workspace-note");
+const workspaceRefresh = byId<HTMLButtonElement>("workspace-refresh");
+const workspaceUp = byId<HTMLButtonElement>("workspace-up");
 const skillList = byId<HTMLDivElement>("skill-list");
 const skillsRefresh = byId<HTMLButtonElement>("skills-refresh");
 const skillsPath = byId<HTMLParagraphElement>("skills-path");
@@ -129,6 +137,7 @@ const skillsPath = byId<HTMLParagraphElement>("skills-path");
 const desktop = isDesktop();
 let desktopReady = !desktop;
 let workspacePath: string | null = null;
+let workspaceRelDir = "";
 let project: Project = desktop ? createDefaultProject() : loadProject();
 let panel: "film" | "point" | "clip" = "film";
 let breakpointId: string | null = null;
@@ -198,6 +207,7 @@ function closeApiPop() {
 function openApiPop() {
   if (apiChip.hidden) return;
   modelPanel.open();
+  void refreshWorkspaceBrowser();
 }
 
 let desktopTimer = 0;
@@ -1487,6 +1497,7 @@ resetButton.addEventListener("click", () => {
         return;
       }
       workspacePath = null;
+      workspaceRelDir = "";
       adoptProject(createDefaultProject());
       return;
     }
@@ -1495,12 +1506,83 @@ resetButton.addEventListener("click", () => {
   })();
 });
 
+function setWorkspaceNote(message: string, tone: "info" | "ok" | "error" | "" = "") {
+  workspaceNote.textContent = message;
+  if (tone) workspaceNote.dataset.tone = tone;
+  else delete workspaceNote.dataset.tone;
+}
+
+function parentWorkspaceDir(dir: string): string {
+  const parts = dir.split('/').filter(Boolean);
+  parts.pop();
+  return parts.join('/');
+}
+
+function paintWorkspaceEntries(entries: WorkspaceEntry[]) {
+  workspaceFiles.replaceChildren();
+  for (const entry of entries) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "workspace-file";
+    row.setAttribute("role", "listitem");
+    const kind = document.createElement("span");
+    kind.className = "workspace-file-kind";
+    kind.textContent = entry.kind === "dir" ? "目录" : entry.fileKind || "文件";
+    const name = document.createElement("span");
+    name.className = "workspace-file-name";
+    name.textContent = entry.name;
+    row.title = entry.path;
+    row.append(kind, name);
+    row.addEventListener("click", () => {
+      if (entry.kind === "dir") {
+        workspaceRelDir = entry.path;
+        void refreshWorkspaceBrowser();
+        return;
+      }
+      void navigator.clipboard.writeText(entry.path).then(
+        () => setWorkspaceNote(`已复制 ${entry.path}`, "ok"),
+        () => setWorkspaceNote(entry.path, "info"),
+      );
+    });
+    workspaceFiles.append(row);
+  }
+}
+
+async function refreshWorkspaceBrowser() {
+  if (!desktop) {
+    workspaceSettings.hidden = true;
+    return;
+  }
+  workspaceSettings.hidden = false;
+  if (!workspacePath) {
+    workspacePathEl.textContent = "未打开工作区";
+    workspaceRelDir = "";
+    workspaceUp.hidden = true;
+    workspaceFiles.replaceChildren();
+    setWorkspaceNote("打开工作区后可浏览本地文件", "info");
+    return;
+  }
+  const suffix = workspaceRelDir ? ` / ${workspaceRelDir}` : "";
+  workspacePathEl.textContent = `${workspacePath}${suffix}`;
+  workspaceUp.hidden = workspaceRelDir.length === 0;
+  try {
+    const entries = await listWorkspaceFiles(workspaceRelDir);
+    paintWorkspaceEntries(entries);
+    setWorkspaceNote(entries.length ? "点击文件复制相对路径" : "", entries.length ? "info" : "");
+  } catch (error) {
+    workspaceFiles.replaceChildren();
+    setWorkspaceNote(error instanceof Error ? error.message : "无法读取", "error");
+  }
+}
+
 async function refreshWorkspacePath() {
   if (!desktop) {
     workspacePath = null;
+    workspaceRelDir = "";
     return;
   }
   workspacePath = await getWorkspacePath();
+  if (!workspacePath) workspaceRelDir = "";
 }
 
 async function onOpenProject() {
@@ -1559,6 +1641,13 @@ saveAsButton.addEventListener("click", () => {
 });
 exportButton.addEventListener("click", () => {
   void onExportFilm();
+});
+workspaceRefresh.addEventListener("click", () => {
+  void refreshWorkspaceBrowser();
+});
+workspaceUp.addEventListener("click", () => {
+  workspaceRelDir = parentWorkspaceDir(workspaceRelDir);
+  void refreshWorkspaceBrowser();
 });
 
 window.addEventListener("keydown", (event) => {

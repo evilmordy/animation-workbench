@@ -179,6 +179,16 @@
           <button id="settings-close" type="button" class="btn btn-ghost">关闭</button>
         </div>
         <div class="settings-body">
+          <section id="workspace-settings" class="workspace-settings" hidden>
+            <h2 class="settings-section-title">工作区</h2>
+            <p id="workspace-path" class="workspace-path-line">未打开工作区</p>
+            <div class="workspace-file-toolbar">
+              <button id="workspace-up" type="button" class="btn btn-ghost" hidden>上级</button>
+              <button id="workspace-refresh" type="button" class="btn btn-ghost">刷新</button>
+            </div>
+            <div id="workspace-files" class="workspace-files" role="list"></div>
+            <p id="workspace-note" class="provider-note" role="status"></p>
+          </section>
           <h2 class="settings-section-title">模型</h2>
           <div id="provider-list" class="provider-list"></div>
           <form id="provider-form" class="provider-form">

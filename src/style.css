@@ -1191,3 +1191,73 @@ textarea:focus-visible {
 
   .stage-view { height: 42vh; }
 }
+
+
+.workspace-settings {
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.workspace-path-line {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", "Source Code Pro", monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.workspace-file-toolbar {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.workspace-files {
+  max-height: 160px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.workspace-files:empty::before {
+  content: "没有可见文件";
+  display: block;
+  padding: 6px 2px;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.workspace-file {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.workspace-file:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.workspace-file-kind {
+  color: var(--faint);
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.workspace-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
