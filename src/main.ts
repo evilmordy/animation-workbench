@@ -23,6 +23,7 @@ import {
   setPrompt,
   setSkills,
 } from "./model";
+import { buildQueueJobs, jobKey, jobLabel, selectedQueueJobs } from "./queue";
 import type { SkillInfo } from "./skills";
 import { buildFilmHtml } from "./export";
 import {
@@ -89,6 +90,10 @@ const clipStartInput = byId<HTMLInputElement>("clip-start");
 const clipEndInput = byId<HTMLInputElement>("clip-end");
 const generateButton = byId<HTMLButtonElement>("generate");
 const reviseButton = byId<HTMLButtonElement>("revise");
+const runQueueButton = byId<HTMLButtonElement>("run-queue");
+const jobPanel = byId<HTMLDivElement>("job-panel");
+const jobList = byId<HTMLDivElement>("job-list");
+const jobSelectReady = byId<HTMLButtonElement>("job-select-ready");
 const playButton = byId<HTMLButtonElement>("play");
 const playIcon = playButton.querySelector<Element>(".icon-play");
 const pauseIcon = playButton.querySelector<Element>(".icon-pause");
@@ -132,8 +137,10 @@ let cueId: string | null = null;
 let playheadMs = 0;
 let playing = false;
 let looping = false;
-let pendingKind: "create" | "revise" | "revise-clip" | null = null;
+let pendingKind: "create" | "revise" | "revise-clip" | "queue" | null = null;
 let requestToken = 0;
+const selectedJobs = new Set<string>();
+let runningJobKey = "";
 let hasApiKey: boolean | null = null;
 let modelLabel = "";
 let apiUnreachable = false;
@@ -241,6 +248,8 @@ function adoptProject(next: Project) {
   playing = false;
   pendingKind = null;
   requestToken += 1;
+  selectedJobs.clear();
+  runningJobKey = "";
   syncProject();
 }
 
@@ -377,7 +386,9 @@ function paintInspector() {
   modeClipButton.setAttribute("aria-selected", panel === "clip" ? "true" : "false");
   generateButton.hidden = panel !== "film";
   reviseButton.hidden = panel === "film";
+  runQueueButton.hidden = panel === "film";
   deleteButton.hidden = panel === "film";
+  jobPanel.hidden = panel === "film";
   loopButton.hidden = !clip;
   loopButton.setAttribute("aria-pressed", looping ? "true" : "false");
   if (!filmPromptReady) {
@@ -413,8 +424,17 @@ function paintInspector() {
   generateButton.textContent = pendingKind === "create" ? "生成中" : project.code.trim() ? "重新生成" : "生成";
   const clipEdit = panel === "clip";
   reviseButton.disabled = pending || (clipEdit ? !clip || clip.prompt.trim().length === 0 : !point || point.prompt.trim().length === 0);
-  reviseButton.textContent = pendingKind === "revise" || pendingKind === "revise-clip" ? "修改中" : clipEdit ? "修改片段" : "修改";
-  deleteButton.disabled = clipEdit ? !clip : !point;
+  reviseButton.textContent =
+    pendingKind === "revise" || pendingKind === "revise-clip" || pendingKind === "queue"
+      ? "修改中"
+      : clipEdit
+        ? "修改片段"
+        : "修改";
+  const queueable = selectedQueueJobs(buildQueueJobs(project), selectedJobs);
+  runQueueButton.disabled = pending || queueable.length === 0;
+  runQueueButton.textContent = pendingKind === "queue" ? "排队中" : "一并发";
+  deleteButton.disabled = pending || (clipEdit ? !clip : !point);
+  if (panel !== "film") paintJobList();
 }
 
 function syncPlayhead() {
@@ -1041,6 +1061,128 @@ async function onGenerate() {
   }
 }
 
+function flushSelectedPrompts() {
+  if (breakpointId) project = setBreakpointPrompt(project, breakpointId, pointPrompt.value);
+  if (clipId) project = setClipPrompt(project, clipId, clipPrompt.value);
+}
+
+function pruneSelectedJobs() {
+  const alive = new Set(buildQueueJobs(project).map(jobKey));
+  for (const key of [...selectedJobs]) {
+    if (!alive.has(key)) selectedJobs.delete(key);
+  }
+}
+
+function paintJobList() {
+  pruneSelectedJobs();
+  const jobs = buildQueueJobs(project);
+  jobList.replaceChildren();
+  for (const job of jobs) {
+    const key = jobKey(job);
+    const row = document.createElement("div");
+    row.className = "job-row";
+    row.setAttribute("role", "listitem");
+    if ((job.kind === "point" && job.id === breakpointId) || (job.kind === "clip" && job.id === clipId)) {
+      row.classList.add("is-selected");
+    }
+    if (key === runningJobKey) row.classList.add("is-running");
+
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.className = "job-check";
+    check.checked = selectedJobs.has(key);
+    check.disabled = job.prompt.trim().length === 0 || pendingKind !== null;
+    check.title = job.prompt.trim() ? "加入一并发" : "需要 Prompt";
+    check.addEventListener("click", (event) => event.stopPropagation());
+    check.addEventListener("change", () => {
+      if (check.checked) selectedJobs.add(key);
+      else selectedJobs.delete(key);
+      paintInspector();
+    });
+
+    const meta = document.createElement("button");
+    meta.type = "button";
+    meta.className = "job-meta";
+    const title = document.createElement("span");
+    title.className = "job-title";
+    const kind = document.createElement("span");
+    kind.className = "job-kind";
+    kind.textContent = job.kind === "point" ? "断点" : "片段";
+    const time = document.createElement("span");
+    time.className = "job-time";
+    time.textContent =
+      job.kind === "point"
+        ? formatTime(job.timeMs)
+        : `${formatTime(job.startMs)}–${formatTime(job.endMs)}`;
+    title.append(kind, time);
+    const prompt = document.createElement("span");
+    prompt.className = job.prompt.trim() ? "job-prompt" : "job-prompt is-empty";
+    prompt.textContent = job.prompt.trim() || "空 Prompt";
+    meta.append(title, prompt);
+    meta.addEventListener("click", () => {
+      if (job.kind === "point") selectBreakpoint(job.id);
+      else focusClip(job.id, job.startMs);
+    });
+
+    row.append(check, meta);
+    jobList.append(row);
+  }
+}
+
+function requireApiReady(): boolean {
+  if (hasApiKey === false) {
+    setStatus(modelLabel ? "未配置 API" : "未配置模型", "error");
+    openApiPop();
+    return false;
+  }
+  return true;
+}
+
+function handleApiFailure(error: unknown): boolean {
+  if (error instanceof ApiError && error.errorCode === "missing_api_key") {
+    hasApiKey = false;
+    apiUnreachable = false;
+    paintApiState();
+    setStatus("未配置 API", "error");
+    openApiPop();
+    return true;
+  }
+  return false;
+}
+
+async function runPointJob(id: string): Promise<string> {
+  const current = project.breakpoints.find((item) => item.id === id);
+  if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
+  const result = await requestFilm({
+    mode: "revise",
+    prompt: current.prompt.trim(),
+    timeMs: current.timeMs,
+    durationMs: project.durationMs,
+    code: project.code,
+    cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
+    skills: project.skills,
+  });
+  applyFilmResult(result.code, result.cues);
+  return finishedStatus(result.mode, result.steps);
+}
+
+async function runClipJob(id: string): Promise<string> {
+  const current = project.clips.find((item) => item.id === id);
+  if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
+  const result = await requestFilm({
+    mode: "revise-clip",
+    prompt: current.prompt.trim(),
+    startMs: current.startMs,
+    endMs: current.endMs,
+    durationMs: project.durationMs,
+    code: project.code,
+    cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
+    skills: project.skills,
+  });
+  applyFilmResult(result.code, result.cues);
+  return finishedStatus(result.mode, result.steps);
+}
+
 async function onRevise() {
   const id = breakpointId;
   const point = project.breakpoints.find((item) => item.id === id);
@@ -1054,42 +1196,24 @@ async function onRevise() {
     return;
   }
   if (pendingKind) return;
-  if (hasApiKey === false) {
-    setStatus(modelLabel ? "未配置 API" : "未配置模型", "error");
-    openApiPop();
-    return;
-  }
+  if (!requireApiReady()) return;
   pendingKind = "revise";
+  runningJobKey = `point:${current.id}`;
   const token = ++requestToken;
   setStatus("修改中", "info");
   paintInspector();
   try {
-    const result = await requestFilm({
-      mode: "revise",
-      prompt: current.prompt.trim(),
-      timeMs: current.timeMs,
-      durationMs: project.durationMs,
-      code: project.code,
-      cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
-      skills: project.skills,
-    });
+    const message = await runPointJob(current.id);
     if (token !== requestToken) return;
-    applyFilmResult(result.code, result.cues);
-    setStatus(finishedStatus(result.mode, result.steps), "ok");
+    setStatus(message, "ok");
   } catch (error) {
     if (token !== requestToken) return;
-    if (error instanceof ApiError && error.errorCode === "missing_api_key") {
-      hasApiKey = false;
-      apiUnreachable = false;
-      paintApiState();
-      setStatus("未配置 API", "error");
-      openApiPop();
-      return;
-    }
+    if (handleApiFailure(error)) return;
     setStatus(error instanceof Error ? error.message : "修改失败", "error");
   } finally {
     if (token === requestToken) {
       pendingKind = null;
+      runningJobKey = "";
       paintInspector();
     }
   }
@@ -1184,43 +1308,69 @@ async function onReviseClip() {
     return;
   }
   if (pendingKind) return;
-  if (hasApiKey === false) {
-    setStatus(modelLabel ? "未配置 API" : "未配置模型", "error");
-    openApiPop();
-    return;
-  }
+  if (!requireApiReady()) return;
   pendingKind = "revise-clip";
+  runningJobKey = `clip:${current.id}`;
   const token = ++requestToken;
   setStatus("修改中", "info");
   paintInspector();
   try {
-    const result = await requestFilm({
-      mode: "revise-clip",
-      prompt: current.prompt.trim(),
-      startMs: current.startMs,
-      endMs: current.endMs,
-      durationMs: project.durationMs,
-      code: project.code,
-      cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
-      skills: project.skills,
-    });
+    const message = await runClipJob(current.id);
     if (token !== requestToken) return;
-    applyFilmResult(result.code, result.cues);
-    setStatus(finishedStatus(result.mode, result.steps), "ok");
+    setStatus(message, "ok");
   } catch (error) {
     if (token !== requestToken) return;
-    if (error instanceof ApiError && error.errorCode === "missing_api_key") {
-      hasApiKey = false;
-      apiUnreachable = false;
-      paintApiState();
-      setStatus("未配置 API", "error");
-      openApiPop();
-      return;
-    }
+    if (handleApiFailure(error)) return;
     setStatus(error instanceof Error ? error.message : "修改失败", "error");
   } finally {
     if (token === requestToken) {
       pendingKind = null;
+      runningJobKey = "";
+      paintInspector();
+    }
+  }
+}
+
+async function onRunQueue() {
+  flushSelectedPrompts();
+  persist();
+  const jobs = selectedQueueJobs(buildQueueJobs(project), selectedJobs);
+  if (!jobs.length) {
+    setStatus("请勾选有 Prompt 的断点或片段", "error");
+    paintInspector();
+    return;
+  }
+  if (pendingKind) return;
+  if (!requireApiReady()) return;
+  pendingKind = "queue";
+  const token = ++requestToken;
+  let done = 0;
+  paintInspector();
+  try {
+    for (const job of jobs) {
+      if (token !== requestToken) return;
+      runningJobKey = jobKey(job);
+      const label = jobLabel(job, formatTime);
+      setStatus(`一并发 ${done + 1}/${jobs.length}：${label}`, "info");
+      paintInspector();
+      try {
+        if (job.kind === "point") await runPointJob(job.id);
+        else await runClipJob(job.id);
+      } catch (error) {
+        if (token !== requestToken) return;
+        if (handleApiFailure(error)) return;
+        setStatus(`停在 ${label}：${error instanceof Error ? error.message : "修改失败"}`, "error");
+        return;
+      }
+      done += 1;
+      selectedJobs.delete(jobKey(job));
+    }
+    if (token !== requestToken) return;
+    setStatus(done === 1 ? "一并发完成" : `一并发完成（${done}）`, "ok");
+  } finally {
+    if (token === requestToken) {
+      pendingKind = null;
+      runningJobKey = "";
       paintInspector();
     }
   }
@@ -1413,7 +1563,9 @@ exportButton.addEventListener("click", () => {
 
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
+    const settingsOpen = !document.getElementById("settings-layer")?.hasAttribute("hidden");
     closeApiPop();
+    if (settingsOpen) return;
     if (breakpointId || clipId || cueId || panel !== "film") {
       cueId = null;
       showFilm();
@@ -1516,4 +1668,13 @@ generateButton.addEventListener("click", () => {
 reviseButton.addEventListener("click", () => {
   if (panel === "clip") void onReviseClip();
   else void onRevise();
+});
+runQueueButton.addEventListener("click", () => {
+  void onRunQueue();
+});
+jobSelectReady.addEventListener("click", () => {
+  for (const job of buildQueueJobs(project)) {
+    if (job.prompt.trim()) selectedJobs.add(jobKey(job));
+  }
+  paintInspector();
 });

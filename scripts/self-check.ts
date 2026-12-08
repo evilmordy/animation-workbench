@@ -38,6 +38,7 @@ import { listSkills, loadSkillTexts } from "../server/skills";
 import { DEEPSEEK_MODEL, DEEPSEEK_URL, extractMessageContent, parseGenerateRequest, resolveApiKey } from "../server/deepseek";
 import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
+import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -595,6 +596,42 @@ assert(
   capability.permissions.every((name) => !name.includes("fs") && !name.includes("shell")),
   "no broad permissions",
 );
+
+
+{
+  let queued = createDefaultProject();
+  queued = setCode(queued, "return root;");
+  const first = addBreakpoint(queued, 1000);
+  assert(first.ok, "queue breakpoint");
+  if (!first.ok) throw new Error("unreachable");
+  queued = first.project;
+  const firstId = first.id;
+  const second = addBreakpoint(queued, 4000);
+  assert(second.ok, "queue second breakpoint");
+  if (!second.ok) throw new Error("unreachable");
+  queued = second.project;
+  const secondId = second.id;
+  const clip = addClip(queued, 2000, 5000);
+  assert(clip.ok, "queue clip");
+  if (!clip.ok) throw new Error("unreachable");
+  queued = setClipPrompt(clip.project, clip.id, "改片段");
+  const clipId = clip.id;
+  queued = {
+    ...queued,
+    breakpoints: queued.breakpoints.map((point) =>
+      point.id === firstId ? { ...point, prompt: "改断点一" } : point.id === secondId ? { ...point, prompt: "改断点二" } : point,
+    ),
+  };
+  const jobs = buildQueueJobs(queued);
+  assert(jobs.length === 3, "queue jobs include points and clips");
+  assert(jobs[0]?.kind === "point" && jobs[0].id === firstId, "queue sorts by time");
+  assert(jobs[1]?.kind === "clip" && jobs[1].id === clipId, "clip between points");
+  assert(jobs[2]?.kind === "point" && jobs[2].id === secondId, "later point last");
+  const picked = selectedQueueJobs(jobs, new Set([jobKey(jobs[0]!), jobKey(jobs[2]!)]));
+  assert(picked.length === 2 && picked[0]?.id === firstId && picked[1]?.id === secondId, "selected queue preserves order");
+  const emptyPick = selectedQueueJobs(jobs, new Set([jobKey({ kind: "point", id: "missing", timeMs: 0, prompt: "x" })]));
+  assert(emptyPick.length === 0, "missing selection ignored");
+}
 
 console.log("self-check ok");
 
