@@ -37,6 +37,7 @@ import { selectReadyJobs } from "./prompt-queue";
 import { createRunState } from "./run-state";
 import { createTimelineUi, type TimelineUi } from "./timeline-ui";
 import { byId, blocksShortcut, surfaceMessage } from "./dom";
+import { SHORTCUT_HELP_ROWS, helpKeyAction } from "./shortcuts";
 import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
 import { isDesktop } from "./tauri";
 import { formatTime } from "./time";
@@ -91,6 +92,7 @@ const loopButton = byId<HTMLButtonElement>("loop-clip");
 const deleteButton = byId<HTMLButtonElement>("delete-breakpoint");
 const durationInput = byId<HTMLInputElement>("duration");
 const resetButton = byId<HTMLButtonElement>("reset");
+const helpToggleButton = byId<HTMLButtonElement>("help-toggle");
 const statusEl = byId<HTMLParagraphElement>("status");
 const saveStateEl = byId<HTMLSpanElement>("save-state");
 const apiChip = byId<HTMLButtonElement>("api-chip");
@@ -1024,7 +1026,88 @@ window.addEventListener("beforeunload", (event) => {
   event.returnValue = "";
 });
 
+// 快捷键帮助浮层：? 或顶栏「?」打开；再按 ? / Esc / 点遮罩 / 点「关闭」关掉。
+const helpLayer = byId<HTMLDivElement>("help-layer");
+const helpPanel = byId<HTMLDivElement>("help-panel");
+const helpList = byId<HTMLDListElement>("help-list");
+const helpCloseButton = byId<HTMLButtonElement>("help-close");
+let helpReturnFocus: HTMLElement | null = null;
+
+for (const row of SHORTCUT_HELP_ROWS) {
+  const keys = document.createElement("dt");
+  keys.className = "help-keys";
+  for (const key of row.keys) {
+    const kbd = document.createElement("kbd");
+    kbd.textContent = key;
+    keys.append(kbd);
+  }
+  const desc = document.createElement("dd");
+  desc.className = "help-desc";
+  desc.textContent = row.label;
+  helpList.append(keys, desc);
+}
+
+function helpLayerOpen(): boolean {
+  return !helpLayer.hidden;
+}
+
+function openHelp() {
+  if (helpLayerOpen() || settingsLayerOpen()) return;
+  const active = document.activeElement;
+  helpReturnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
+  helpLayer.hidden = false;
+  helpToggleButton.setAttribute("aria-expanded", "true");
+  helpPanel.focus({ preventScroll: true });
+}
+
+function closeHelp() {
+  if (!helpLayerOpen()) return;
+  helpLayer.hidden = true;
+  helpToggleButton.setAttribute("aria-expanded", "false");
+  const back = helpReturnFocus;
+  helpReturnFocus = null;
+  if (back && back.isConnected && !helpLayer.contains(back)) back.focus({ preventScroll: true });
+}
+
+function toggleHelp() {
+  if (helpLayerOpen()) closeHelp();
+  else openHelp();
+}
+
+helpToggleButton.addEventListener("click", () => toggleHelp());
+helpCloseButton.addEventListener("click", () => closeHelp());
+helpLayer.addEventListener("click", (event) => {
+  if (event.target === helpLayer) closeHelp();
+});
+
 window.addEventListener("keydown", (event) => {
+  const helpAction = helpKeyAction({
+    key: event.key,
+    helpOpen: helpLayerOpen(),
+    settingsOpen: settingsLayerOpen(),
+    typing: isTypingTarget(event.target),
+    ctrlKey: event.ctrlKey,
+    metaKey: event.metaKey,
+    altKey: event.altKey,
+    composing: event.isComposing,
+  });
+  if (helpAction === "close") {
+    // 帮助开着时 Esc 只关帮助，不顺带取消生成或回整片。
+    event.preventDefault();
+    closeHelp();
+    return;
+  }
+  if (helpAction === "open") {
+    event.preventDefault();
+    openHelp();
+    return;
+  }
+  if (helpLayerOpen()) {
+    // 帮助开着时不让空格、Delete 等落到背后的工作台；只放行保存 / 打开。
+    const mod = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+    if (!(mod && (key === "s" || key === "o"))) return;
+  }
   if (event.key === "Escape") {
     const settingsOpen = !document.getElementById("settings-layer")?.hasAttribute("hidden");
     closeApiPop();

@@ -1343,3 +1343,106 @@ textarea:focus-visible {
   overflow: auto;
 }
 
+
+/* 快捷键帮助浮层：沿用设置层的深色样式，面板更窄、靠右下。 */
+.help-btn {
+  min-width: 26px;
+  padding: 0 6px;
+  font-weight: 650;
+}
+
+.help-btn[aria-expanded="true"] {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.help-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 78;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.help-layer[hidden] {
+  display: none !important;
+}
+
+.help-panel {
+  width: min(400px, 100%);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--well);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.35;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.help-panel:focus {
+  outline: none;
+}
+
+.help-head {
+  flex: 0 0 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.help-list {
+  margin: 0;
+  padding: 10px 14px 4px;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  column-gap: 14px;
+  row-gap: 8px;
+  align-items: baseline;
+}
+
+.help-keys {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+.help-desc {
+  margin: 0;
+  color: var(--muted);
+}
+
+.help-panel kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--ink);
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", "Source Code Pro", monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.help-foot {
+  margin: 0;
+  padding: 8px 14px 12px;
+  color: var(--faint);
+  font-size: 11px;
+}

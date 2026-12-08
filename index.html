@@ -28,6 +28,7 @@
           <button id="export-film" type="button" class="btn btn-ghost" disabled title="导出可拖进度的成片 HTML">导出成片</button>
         </div>
         <button id="reset" type="button" class="btn btn-ghost" data-tip="清空项目">清空</button>
+        <button id="help-toggle" type="button" class="btn btn-ghost help-btn" title="快捷键帮助（?）" aria-label="快捷键帮助" aria-haspopup="dialog" aria-controls="help-layer" aria-expanded="false">?</button>
       </header>
 
       <div class="workspace">
@@ -189,6 +190,16 @@
           </div>
         </div>
       </section>
+    </div>
+    <div id="help-layer" class="help-layer" hidden>
+      <div id="help-panel" class="help-panel" role="dialog" aria-modal="true" aria-labelledby="help-title" tabindex="-1">
+        <div class="help-head">
+          <span id="help-title">快捷键</span>
+          <button id="help-close" type="button" class="btn btn-ghost">关闭</button>
+        </div>
+        <dl id="help-list" class="help-list"></dl>
+        <p class="help-foot">再按 <kbd>?</kbd> 或 <kbd>Esc</kbd> 关闭；点面板外也可关闭。</p>
+      </div>
     </div>
     <div id="settings-layer" class="settings-layer" hidden>
       <div id="settings-panel" class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
