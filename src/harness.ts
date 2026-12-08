@@ -1,7 +1,7 @@
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
 import { finalizeModelCode } from "./code";
 import { AppError } from "./errors";
-import { extractCues, parseFilmResponse } from "./film";
+import { extractCues, extractFilmJson, parseFilmResponse } from "./film";
 import { applyPatches, hasPatchMarker, parsePatches, scopeProblem, shellProblem } from "./patch";
 import { composeSystemPrompt, type SkillText } from "./skills";
 import {
@@ -27,6 +27,7 @@ export type HarnessResult =
       cues: CueDraft[] | null;
       steps: number;
       mode: GenerateRequest["mode"];
+      durationMs?: number;
     }
   | {
       ok: false;
@@ -36,7 +37,7 @@ export type HarnessResult =
     };
 
 type Interpreted =
-  | { ok: true; code: string; cues: CueDraft[] | null }
+  | { ok: true; code: string; cues: CueDraft[] | null; durationMs?: number }
   | { ok: false; problem: string };
 
 
@@ -61,10 +62,28 @@ function problemOf(error: unknown): string {
   return "没有返回代码";
 }
 
+function createDurationAuto(input: GenerateRequest): boolean {
+  return input.mode === "create" && input.durationAuto === true;
+}
+
+function resolveCoverageDuration(
+  input: GenerateRequest,
+  modelDurationMs: number | null,
+): { ok: true; durationMs: number; reportDuration: boolean } | { ok: false; problem: string } {
+  if (createDurationAuto(input)) {
+    if (modelDurationMs === null) {
+      return { ok: false, problem: "请在 json 中给出 2000–180000 的 durationMs" };
+    }
+    return { ok: true, durationMs: modelDurationMs, reportDuration: true };
+  }
+  // 手填 / revise：以用户（或当前项目）时长为准，忽略模型乱写的 durationMs。
+  return { ok: true, durationMs: input.durationMs, reportDuration: false };
+}
+
 function interpretFull(
   raw: string,
   original: string | null,
-  durationMs: number,
+  input: GenerateRequest,
   window: ReviseWindow | null,
 ): Interpreted {
   try {
@@ -82,9 +101,16 @@ function interpretFull(
         if (outside) return { ok: false, problem: outside };
       }
     }
-    const coverage = timelineCoverageProblem(durationMs, film.code, film.cues);
+    const resolved = resolveCoverageDuration(input, film.durationMs);
+    if (!resolved.ok) return { ok: false, problem: resolved.problem };
+    const coverage = timelineCoverageProblem(resolved.durationMs, film.code, film.cues);
     if (coverage) return { ok: false, problem: coverage };
-    return { ok: true, code: film.code, cues: film.cues };
+    return {
+      ok: true,
+      code: film.code,
+      cues: film.cues,
+      durationMs: resolved.reportDuration ? resolved.durationMs : undefined,
+    };
   } catch (error) {
     return { ok: false, problem: problemOf(error) };
   }
@@ -93,7 +119,7 @@ function interpretFull(
 function interpretPatch(
   original: string,
   raw: string,
-  durationMs: number,
+  input: GenerateRequest,
   window: ReviseWindow | null,
 ): Interpreted {
   const parsed = parsePatches(raw);
@@ -110,10 +136,18 @@ function interpretPatch(
       const outside = outsideWindowTimelineProblem(original, code, window.startMs, window.endMs);
       if (outside) return { ok: false, problem: outside };
     }
-    const cues = extractCues(raw);
-    const coverage = timelineCoverageProblem(durationMs, code, cues);
+    const meta = extractFilmJson(raw);
+    const resolved = resolveCoverageDuration(input, meta.durationMs);
+    if (!resolved.ok) return { ok: false, problem: resolved.problem };
+    const cues = meta.cues ?? extractCues(raw);
+    const coverage = timelineCoverageProblem(resolved.durationMs, code, cues);
     if (coverage) return { ok: false, problem: coverage };
-    return { ok: true, code, cues };
+    return {
+      ok: true,
+      code,
+      cues,
+      durationMs: resolved.reportDuration ? resolved.durationMs : undefined,
+    };
   } catch (error) {
     return { ok: false, problem: problemOf(error) };
   }
@@ -121,22 +155,21 @@ function interpretPatch(
 
 export function interpret(input: GenerateRequest, raw: string): Interpreted {
   const text = raw.replace(/^\uFEFF/, "");
-  const durationMs = input.durationMs;
   const window = reviseWindowOf(input);
   if (input.mode === "create") {
     if (hasPatchMarker(text)) {
       return { ok: false, problem: "请输出完整的 js 代码块，不要使用 SEARCH/REPLACE。" };
     }
-    return interpretFull(text, null, durationMs, null);
+    return interpretFull(text, null, input, null);
   }
   if (!input.code.trim()) {
     if (hasPatchMarker(text)) {
       return { ok: false, problem: "当前还没有代码，请输出完整的 js 代码块。" };
     }
-    return interpretFull(text, input.code, durationMs, window);
+    return interpretFull(text, input.code, input, window);
   }
-  if (hasPatchMarker(text)) return interpretPatch(input.code, text, durationMs, window);
-  return interpretFull(text, input.code, durationMs, window);
+  if (hasPatchMarker(text)) return interpretPatch(input.code, text, input, window);
+  return interpretFull(text, input.code, input, window);
 }
 
 function observation(problem: string): string {
@@ -154,6 +187,7 @@ function failureKind(problem: string): string {
   if (/没有命中|命中了|SEARCH 是空的|补丁不完整/.test(problem)) return "补丁仍未命中";
   if (/收窄|几乎是整片|覆盖了整片|删掉了|补丁太多|圈定范围外|范围外仍应存在/.test(problem)) return "改动仍超出局部";
   if (/禁止的库|旧版 anime/.test(problem)) return "仍含禁止的写法";
+  if (/请在 json 中给出.*durationMs/.test(problem)) return "仍未给出时长";
   if (/参考分割|时间轴|后半段留空|铺开到至少|createTimeline|单段 duration|瞬时铺满|过稀/.test(problem)) return "时间轴仍未铺满";
   if (/无法解析|不完整|空函数|空壳|截断/.test(problem)) return "语法仍有错";
   return "仍未通过校验";
@@ -188,7 +222,14 @@ export async function runHarness(
     }
     const outcome = interpret(input, raw);
     if (outcome.ok) {
-      return { ok: true, code: outcome.code, cues: outcome.cues, steps: step, mode: input.mode };
+      return {
+        ok: true,
+        code: outcome.code,
+        cues: outcome.cues,
+        steps: step,
+        mode: input.mode,
+        durationMs: outcome.durationMs,
+      };
     }
     lastProblem = outcome.problem;
     messages.push({ role: "assistant", content: raw });

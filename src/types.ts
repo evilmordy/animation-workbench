@@ -25,6 +25,8 @@ export type Clip = {
 export type Project = {
   version: 2;
   durationMs: number;
+  /** 整片时长是否由模型自定；缺省/false 为手填。 */
+  durationAuto: boolean;
   prompt: string;
   code: string;
   cues: Cue[];
@@ -37,7 +39,9 @@ export type GenerateRequest =
   | {
       mode: "create";
       prompt: string;
+      /** 手填目标，或 Auto 时的脚手架毫秒（不作为硬目标）。 */
       durationMs: number;
+      durationAuto?: boolean;
       skills?: string[];
     }
   | {

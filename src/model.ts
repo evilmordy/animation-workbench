@@ -32,6 +32,7 @@ export function createDefaultProject(): Project {
   return {
     version: 2,
     durationMs: DEFAULT_DURATION_MS,
+    durationAuto: false,
     prompt: "",
     code: "",
     cues: [],
@@ -39,6 +40,11 @@ export function createDefaultProject(): Project {
     clips: [],
     skills: [],
   };
+}
+
+export function setDurationAuto(project: Project, durationAuto: boolean): Project {
+  if (project.durationAuto === durationAuto) return project;
+  return { ...project, durationAuto };
 }
 
 export function setSkills(project: Project, skills: readonly string[]): Project {
@@ -433,9 +439,11 @@ export function parseProject(value: unknown): Project | null {
     clipIds.add(clips[index].id);
     if (index > 0 && clips[index].startMs < clips[index - 1].startMs) return null;
   }
+  const durationAuto = (value as { durationAuto?: unknown }).durationAuto === true;
   return {
     version: 2,
     durationMs: project.durationMs,
+    durationAuto,
     prompt: project.prompt,
     code: project.code,
     cues,
