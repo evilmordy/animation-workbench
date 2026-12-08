@@ -152,10 +152,6 @@ button { cursor: pointer; }
   background: rgba(0, 0, 0, 0.55);
 }
 
-.settings-layer[hidden] {
-  display: none !important;
-}
-
 .settings-panel {
   width: min(440px, 100%);
   max-height: min(720px, calc(100vh - 48px));
@@ -1240,10 +1236,6 @@ textarea:focus-visible {
   margin: 0 0 8px;
 }
 
-.recent-workspaces[hidden] {
-  display: none;
-}
-
 .recent-workspace {
   max-width: 100%;
   padding: 2px 8px;
@@ -1367,10 +1359,6 @@ textarea:focus-visible {
   justify-content: flex-end;
   padding: 24px;
   background: rgba(0, 0, 0, 0.35);
-}
-
-.help-layer[hidden] {
-  display: none !important;
 }
 
 .help-panel {

@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import path from "node:path";
 
 /** Allow `import x from "...?raw"` the same way Vite does. */
 export function rawPlugin() {
@@ -22,12 +21,5 @@ export function rawPlugin() {
         watchFiles: [args.path],
       }));
     },
-  };
-}
-
-export function withRaw(buildOptions) {
-  return {
-    ...buildOptions,
-    plugins: [...(buildOptions.plugins ?? []), rawPlugin()],
   };
 }
