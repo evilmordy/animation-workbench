@@ -411,12 +411,93 @@ await check("short relative chain is rejected then repaired", async () => {
   ].join("\n");
   const model = scripted([
     fenced(short, "[]"),
-    fenced(spread, '[{"timeMs":0,"title":"开场"},{"timeMs":100000,"title":"收尾"}]'),
+    fenced(
+      spread,
+      '[{"timeMs":0,"title":"开场"},{"timeMs":30000,"title":"展开"},{"timeMs":60000,"title":"深入"},{"timeMs":100000,"title":"收尾"}]',
+    ),
   ]);
   const result = await runHarness({ mode: "create", prompt: "铺开", durationMs: 120_000 }, model.complete);
   assert(result.ok && result.steps === 2, "relative short repaired");
   const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
   assert(feedback.includes("时间轴"), "relative observation");
+});
+
+await check("missing createTimeline is rejected then repaired", async () => {
+  const bare = [
+    'const box = document.createElement("div");',
+    "root.appendChild(box);",
+    "return box;",
+  ].join("\n");
+  const fixed = [
+    'const box = document.createElement("div");',
+    "root.appendChild(box);",
+    "const tl = createTimeline({ autoplay: false });",
+    'tl.add(box, { x: 10, duration: 400 }, 200);',
+    'tl.add(box, { x: 20, duration: 800 }, 10000);',
+    "return tl;",
+  ].join("\n");
+  const model = scripted([fenced(bare, "[]"), fenced(fixed, "[]")]);
+  const result = await runHarness(createInput(), model.complete);
+  assert(result.ok && result.steps === 2, "createTimeline repaired");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("createTimeline"), "createTimeline observation");
+});
+
+await check("single duration blanket is rejected then repaired", async () => {
+  const blanket = [
+    'const box = document.createElement("div");',
+    "root.appendChild(box);",
+    "const tl = createTimeline({ autoplay: false });",
+    'tl.add(box, { opacity: 1, duration: 110000 }, 0);',
+    "return tl;",
+  ].join("\n");
+  const fixed = [
+    'const box = document.createElement("div");',
+    "root.appendChild(box);",
+    "const tl = createTimeline({ autoplay: false });",
+    'tl.add(box, { opacity: [0, 1], duration: 800 }, 400);',
+    'tl.add(box, { x: 40, duration: 900 }, 100000);',
+    "return tl;",
+  ].join("\n");
+  const cues =
+    '[{"timeMs":0,"title":"开场"},{"timeMs":30000,"title":"展开"},{"timeMs":60000,"title":"深入"},{"timeMs":100000,"title":"收尾"}]';
+  const model = scripted([fenced(blanket, cues), fenced(fixed, cues)]);
+  const result = await runHarness({ mode: "create", prompt: "铺开", durationMs: 120_000 }, model.complete);
+  assert(result.ok && result.steps === 2, "blanket repaired");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("单段 duration"), "blanket observation has number");
+  assert(feedback.includes("110000"), "blanket observation literal");
+});
+
+await check("sparse cues on long film are rejected then repaired", async () => {
+  const code = [
+    'const box = document.createElement("div");',
+    "root.appendChild(box);",
+    "const tl = createTimeline({ autoplay: false });",
+    'tl.add(box, { x: 10, duration: 400 }, 200);',
+    'tl.add(box, { x: 20, duration: 800 }, 100000);',
+    "return tl;",
+  ].join("\n");
+  const sparse = '[{"timeMs":0,"title":"开场"},{"timeMs":100000,"title":"收尾"}]';
+  const dense =
+    '[{"timeMs":0,"title":"开场"},{"timeMs":30000,"title":"展开"},{"timeMs":60000,"title":"深入"},{"timeMs":100000,"title":"收尾"}]';
+  const model = scripted([fenced(code, sparse), fenced(code, dense)]);
+  const result = await runHarness({ mode: "create", prompt: "铺开", durationMs: 120_000 }, model.complete);
+  assert(result.ok && result.steps === 2, "sparse cues repaired");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("参考分割只有"), "sparse observation");
+  assert(feedback.includes("至少需要 4"), "sparse need count");
+});
+
+await check("create prompt asks to spread near the end", () => {
+  const messages = openingMessages({ mode: "create", prompt: "祖暅", durationMs: 120_000 });
+  const user = messages.find((message) => message.role === "user")?.content ?? "";
+  const system = messages.find((message) => message.role === "system")?.content ?? "";
+  assert(user.includes("接近片尾"), "user near end");
+  assert(user.includes("96000"), "user floor number");
+  assert(system.includes("已知"), "system multi-step example");
+  assert(system.includes("结论"), "system conclusion step");
+  assert(!system.includes("方块向右"), "old short demo gone");
 });
 
 await check("unscannable relative marker is not false-rejected", () => {

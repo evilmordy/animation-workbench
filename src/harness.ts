@@ -96,7 +96,7 @@ export function interpret(input: GenerateRequest, raw: string): Interpreted {
 }
 
 function observation(problem: string): string {
-  return `校验没有通过，代码没有写入。请对照最初给出的当前代码重新输出，不要解释。\n\n问题：${problem}`;
+  return `校验没有通过，代码没有写入。请对照最初给出的当前代码重新输出，不要解释。按问题里的具体数字改（可用 SEARCH/REPLACE）。\n\n问题：${problem}`;
 }
 
 export function summarizeFailure(problem: string, steps: number): string {
@@ -108,7 +108,7 @@ function failureKind(problem: string): string {
   if (/没有命中|命中了|SEARCH 是空的|补丁不完整/.test(problem)) return "补丁仍未命中";
   if (/收窄|几乎是整片|覆盖了整片|删掉了|补丁太多/.test(problem)) return "改动仍超出局部";
   if (/禁止的库|旧版 anime/.test(problem)) return "仍含禁止的写法";
-  if (/参考分割|时间轴|后半段留空|铺开到至少/.test(problem)) return "时间轴仍未铺满";
+  if (/参考分割|时间轴|后半段留空|铺开到至少|createTimeline|单段 duration|瞬时铺满|过稀/.test(problem)) return "时间轴仍未铺满";
   if (/无法解析|不完整|空函数|空壳|截断/.test(problem)) return "语法仍有错";
   return "仍未通过校验";
 }

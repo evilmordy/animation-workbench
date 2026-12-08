@@ -260,7 +260,7 @@ fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
 
 
 fn observation(problem: &str) -> String {
-    format!("校验没有通过，代码没有写入。请对照最初给出的当前代码重新输出，不要解释。\n\n问题：{problem}")
+    format!("校验没有通过，代码没有写入。请对照最初给出的当前代码重新输出，不要解释。按问题里的具体数字改（可用 SEARCH/REPLACE）。\n\n问题：{problem}")
 }
 
 fn failure_kind(problem: &str) -> &'static str {
@@ -286,6 +286,10 @@ fn failure_kind(problem: &str) -> &'static str {
         || problem.contains("时间轴")
         || problem.contains("后半段留空")
         || problem.contains("铺开到至少")
+        || problem.contains("createTimeline")
+        || problem.contains("单段 duration")
+        || problem.contains("瞬时铺满")
+        || problem.contains("过稀")
     {
         return "时间轴仍未铺满";
     }

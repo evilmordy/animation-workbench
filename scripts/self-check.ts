@@ -91,6 +91,9 @@ assert(SYSTEM_PROMPT.includes("<<<<<<< SEARCH"), "prompt patch");
 
 const userMessage = buildUserMessage({ mode: "create", prompt: "方块向右移动", durationMs: 12_000 });
 assert(userMessage.includes("方块向右移动") && userMessage.includes("参考分割"), "user message");
+assert(userMessage.includes("接近片尾") && userMessage.includes("9600"), "user message near end");
+assert(SYSTEM_PROMPT.includes("已知") && SYSTEM_PROMPT.includes("结论"), "system multi-step example");
+assert(SYSTEM_PROMPT.includes("单段 duration"), "system bans blanket duration");
 assert(!userMessage.includes("segmentCode"), "user message has no code field");
 const reviseMessage = buildUserMessage({
   mode: "revise",
@@ -649,8 +652,27 @@ assert(
   assert(early && early.includes("参考分割"), "timeline cues reject");
   const short = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\nreturn tl;", []);
   assert(short && short.includes("时间轴"), "timeline code reject");
+  const missing = timelineCoverageProblem(12000, "root.appendChild(document.createElement(\"div\"));\nreturn root;", []);
+  assert(missing && missing.includes("createTimeline"), "timeline requires createTimeline");
+  const blanket = timelineCoverageProblem(
+    120000,
+    "const tl = createTimeline({ autoplay: false });\ntl.add(box, { opacity: 1, duration: 100000 }, 0);\nreturn tl;",
+    [],
+  );
+  assert(blanket && blanket.includes("单段 duration") && blanket.includes("100000"), "timeline rejects blanket duration");
+  const sparse = timelineCoverageProblem(
+    120000,
+    "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\ntl.add(box, { x: 2, duration: 800 }, 100000);\nreturn tl;",
+    [
+      { timeMs: 0, title: "开场" },
+      { timeMs: 100000, title: "收尾" },
+    ],
+  );
+  assert(sparse && sparse.includes("参考分割只有") && sparse.includes("至少需要 4"), "timeline rejects sparse cues");
   const ok = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\ntl.add(box, { x: 2, duration: 800 }, 100000);\nreturn tl;", [
     { timeMs: 0, title: "开场" },
+    { timeMs: 30000, title: "展开" },
+    { timeMs: 60000, title: "深入" },
     { timeMs: 100000, title: "收尾" },
   ]);
   assert(!ok, "timeline accepts spread");
