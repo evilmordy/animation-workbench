@@ -1261,3 +1261,10 @@ textarea:focus-visible {
   white-space: nowrap;
   font-size: 12px;
 }
+
+#workspace-note {
+  white-space: pre-wrap;
+  max-height: 12em;
+  overflow: auto;
+}
+

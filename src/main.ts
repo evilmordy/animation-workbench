@@ -35,6 +35,7 @@ import {
   loadDesktopProject,
   loadProject,
   openDesktopFile,
+  readWorkspaceFile,
   saveDesktopFile,
   saveDesktopProject,
   saveProject,
@@ -1518,6 +1519,31 @@ function parentWorkspaceDir(dir: string): string {
   return parts.join('/');
 }
 
+
+async function peekWorkspaceFile(entry: WorkspaceEntry) {
+  try {
+    const file = await readWorkspaceFile(entry.path);
+    void navigator.clipboard.writeText(entry.path).catch(() => undefined);
+    if (typeof file.text === "string") {
+      const raw = file.text.replace(/\r\n/g, "\n");
+      const lines = raw.split("\n").slice(0, 8).join("\n");
+      const clipped = lines.length > 480 ? `${lines.slice(0, 480)}…` : lines;
+      const more = raw.length > clipped.length ? "\n…" : "";
+      setWorkspaceNote(`${entry.path}（${file.kind}）\n${clipped}${more}`, "info");
+      return;
+    }
+    if (file.base64) {
+      const bytes = Math.floor((file.base64.length * 3) / 4);
+      const kb = Math.max(1, Math.round(bytes / 1024));
+      setWorkspaceNote(`${entry.path}（${file.mime || file.kind}，约 ${kb} KB，路径已复制）`, "ok");
+      return;
+    }
+    setWorkspaceNote(`${entry.path}（已复制路径）`, "ok");
+  } catch (error) {
+    setWorkspaceNote(error instanceof Error ? error.message : "无法读取", "error");
+  }
+}
+
 function paintWorkspaceEntries(entries: WorkspaceEntry[]) {
   workspaceFiles.replaceChildren();
   for (const entry of entries) {
@@ -1539,10 +1565,7 @@ function paintWorkspaceEntries(entries: WorkspaceEntry[]) {
         void refreshWorkspaceBrowser();
         return;
       }
-      void navigator.clipboard.writeText(entry.path).then(
-        () => setWorkspaceNote(`已复制 ${entry.path}`, "ok"),
-        () => setWorkspaceNote(entry.path, "info"),
-      );
+      void peekWorkspaceFile(entry);
     });
     workspaceFiles.append(row);
   }
@@ -1568,7 +1591,7 @@ async function refreshWorkspaceBrowser() {
   try {
     const entries = await listWorkspaceFiles(workspaceRelDir);
     paintWorkspaceEntries(entries);
-    setWorkspaceNote(entries.length ? "点击文件复制相对路径" : "", entries.length ? "info" : "");
+    setWorkspaceNote(entries.length ? "点击文件可预览文本或查看图片信息；路径会复制" : "", entries.length ? "info" : "");
   } catch (error) {
     workspaceFiles.replaceChildren();
     setWorkspaceNote(error instanceof Error ? error.message : "无法读取", "error");
@@ -1608,7 +1631,7 @@ async function onSaveProject(saveAs: boolean) {
     const saved = await saveDesktopFile(project, saveAs);
     if (saved) {
       await refreshWorkspacePath();
-      setStatus("已保存", "ok");
+      setStatus(workspacePath ? `已保存：${workspacePath}` : "已保存", "ok");
     }
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法保存", "error");
