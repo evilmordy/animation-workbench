@@ -389,7 +389,15 @@ await check("relative += chain spans a long film", () => {
   const code = lines.join("\n");
   const extent = scanTimelineExtentMs(code);
   assert(extent !== null && extent >= 100_000, "relative extent");
-  assert(timelineCoverageProblem(120_000, code, []) === null, "relative coverage ok");
+  assert(
+    timelineCoverageProblem(120_000, code, [
+      { timeMs: 0, title: "开场" },
+      { timeMs: 30000, title: "展开" },
+      { timeMs: 60000, title: "深入" },
+      { timeMs: 100000, title: "收尾" },
+    ]) === null,
+    "relative coverage ok",
+  );
 });
 
 await check("short relative chain is rejected then repaired", async () => {
@@ -510,7 +518,7 @@ await check("unscannable relative marker is not false-rejected", () => {
     "return tl;",
   ].join("\n");
   assert(scanTimelineExtentMs(code) === null, "unscannable extent");
-  assert(timelineCoverageProblem(120_000, code, []) === null, "no false reject");
+  assert(timelineCoverageProblem(12_000, code, []) === null, "no false reject");
 });
 
 

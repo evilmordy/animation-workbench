@@ -650,7 +650,14 @@ assert(
     { timeMs: 25000, title: "前段" },
   ]);
   assert(early && early.includes("参考分割"), "timeline cues reject");
-  const short = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\nreturn tl;", []);
+  const empty = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\ntl.add(box, { x: 2, duration: 800 }, 100000);\nreturn tl;", []);
+  assert(empty && empty.includes("参考分割为空"), "timeline empty cues reject");
+  const short = timelineCoverageProblem(120000, "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 1, duration: 400 }, 200);\nreturn tl;", [
+    { timeMs: 0, title: "开场" },
+    { timeMs: 30000, title: "展开" },
+    { timeMs: 60000, title: "深入" },
+    { timeMs: 100000, title: "收尾" },
+  ]);
   assert(short && short.includes("时间轴"), "timeline code reject");
   const missing = timelineCoverageProblem(12000, "root.appendChild(document.createElement(\"div\"));\nreturn root;", []);
   assert(missing && missing.includes("createTimeline"), "timeline requires createTimeline");
