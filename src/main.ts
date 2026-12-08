@@ -1,4 +1,4 @@
-import { ApiError, abortFilmRequest, fetchSkills, fetchSkillsDir, requestFilm } from "./api";
+import { ApiError, fetchSkills, fetchSkillsDir, requestFilm } from "./api";
 import { finalizeModelCode } from "./code";
 import { MAX_CUE_TITLE, MAX_PROMPT_CHARS, MAX_SKILLS, MIN_CLIP_MS, STAGE_WIDTH } from "./constants";
 import { finishedStatus } from "./messages";
@@ -30,28 +30,18 @@ import {
   clearDesktopProject,
   clearStoredProject,
   exportDesktopFilm,
-  formatByteSize,
-  getWorkspaceInfo,
-  importWorkspaceBytes,
-  importWorkspaceFile,
-  listRecentWorkspaces,
-  listWorkspaceFiles,
   loadDesktopProject,
   loadProject,
   openDesktopFile,
   openRecentWorkspace,
-  openWorkspaceFile,
-  openWorkspaceRoot,
-  parentWorkspaceDir,
-  readWorkspaceFile,
   restoreLastWorkspace,
   saveDesktopFile,
   saveDesktopProject,
   saveProject,
-  workspaceKindLabel,
-  type RecentWorkspace,
-  type WorkspaceEntry,
 } from "./storage";
+import { mountDesktopWorkspace, type DesktopWorkspace } from "./desktop-workspace";
+import { paintJobList, selectReadyJobs } from "./prompt-queue";
+import { createRunState } from "./run-state";
 import { byId, blocksShortcut, idKey, surfaceMessage } from "./dom";
 import { advancePlayhead, playheadForStart } from "./playback";
 import { isDesktop } from "./tauri";
@@ -110,27 +100,12 @@ const openButton = byId<HTMLButtonElement>("open-project");
 const saveButton = byId<HTMLButtonElement>("save-project");
 const saveAsButton = byId<HTMLButtonElement>("save-project-as");
 const exportButton = byId<HTMLButtonElement>("export-film");
-const workspaceSettings = byId<HTMLElement>("workspace-settings");
-const workspacePathEl = byId<HTMLParagraphElement>("workspace-path");
-const recentWorkspacesEl = byId<HTMLDivElement>("recent-workspaces");
-const workspaceFiles = byId<HTMLDivElement>("workspace-files");
-const workspaceNote = byId<HTMLParagraphElement>("workspace-note");
-const workspaceRefresh = byId<HTMLButtonElement>("workspace-refresh");
-const workspaceUp = byId<HTMLButtonElement>("workspace-up");
-const workspaceImport = byId<HTMLButtonElement>("workspace-import");
-const workspaceOpenFolder = byId<HTMLButtonElement>("workspace-open-folder");
-const workspaceOpenFilm = byId<HTMLButtonElement>("workspace-open-film");
 const skillList = byId<HTMLDivElement>("skill-list");
 const skillsRefresh = byId<HTMLButtonElement>("skills-refresh");
 const skillsPath = byId<HTMLParagraphElement>("skills-path");
 
-const workspaceChip = byId<HTMLSpanElement>("workspace-chip");
-
 const desktop = isDesktop();
 let desktopReady = !desktop;
-let workspacePath: string | null = null;
-let workspaceName: string | null = null;
-let workspaceRelDir = "";
 let project: Project = desktop ? createDefaultProject() : loadProject();
 let panel: "film" | "point" | "clip" = "film";
 let breakpointId: string | null = null;
@@ -139,53 +114,28 @@ let cueId: string | null = null;
 let playheadMs = 0;
 let playing = false;
 let looping = false;
-let pendingKind: "create" | "revise" | "revise-clip" | "queue" | null = null;
-let requestToken = 0;
 let clearing = false;
 const selectedJobs = new Set<string>();
-let runningJobKey = "";
-let pendingLabel = "";
-let pendingStartedAt = 0;
-let pendingTimer = 0;
-
-function stopPendingWatch() {
-  window.clearInterval(pendingTimer);
-  pendingTimer = 0;
-  pendingLabel = "";
-  pendingStartedAt = 0;
-}
+const runState = createRunState();
 
 function startPendingWatch(label: string) {
-  pendingLabel = label;
-  pendingStartedAt = Date.now();
-  setStatus(label, "info");
-  window.clearInterval(pendingTimer);
-  pendingTimer = window.setInterval(() => {
-    if (!pendingKind || !pendingLabel) return;
-    const sec = Math.max(1, Math.round((Date.now() - pendingStartedAt) / 1000));
-    setStatus(`${pendingLabel}（已 ${sec} 秒，模型可能在思考）`, "info");
-  }, 15000);
+  runState.startWatch(label, setStatus);
+}
+
+function stopPendingWatch() {
+  runState.stopWatch();
 }
 
 function invalidateRequests() {
-  requestToken += 1;
-  pendingKind = null;
-  runningJobKey = "";
-  stopPendingWatch();
+  runState.invalidate();
 }
 
 function cancelPendingWork() {
-  if (!pendingKind) return;
-  const kind = pendingKind;
-  const label = pendingLabel;
-  abortFilmRequest();
-  invalidateRequests();
-  // 桌面端会尽量中止 HTTP；掐不断时上游可能仍跑完，结果已被 requestToken 作废。
-  const tail = desktop ? "；上游请求可能仍在跑完" : "";
-  if (kind === "queue" && label) setStatus(`已取消（${label}${tail}）`, "info");
-  else setStatus(`已取消${tail}`, "info");
-  paintInspector();
+  runState.cancel({ desktop, setStatus, onPaint: paintInspector });
 }
+
+let workspace: DesktopWorkspace;
+
 let hasApiKey: boolean | null = null;
 let modelLabel = "";
 let apiUnreachable = false;
@@ -243,7 +193,7 @@ function closeApiPop() {
 function openApiPop() {
   if (apiChip.hidden) return;
   modelPanel.open();
-  void refreshWorkspaceBrowser();
+  void workspace.refreshBrowser();
 }
 
 let desktopTimer = 0;
@@ -452,6 +402,7 @@ function paintInspector() {
     clipStartInput.value = "";
     clipEndInput.value = "";
   }
+  const pendingKind = runState.kind();
   const pending = pendingKind !== null;
   generateButton.disabled = pending || project.prompt.trim().length === 0;
   generateButton.textContent = pendingKind === "create" ? "生成中" : project.code.trim() ? "重新生成" : "生成";
@@ -469,7 +420,19 @@ function paintInspector() {
   cancelRunButton.hidden = !pending;
   cancelRunButton.disabled = !pending;
   deleteButton.disabled = pending || (clipEdit ? !clip : !point);
-  if (panel !== "film") paintJobList();
+  if (panel !== "film") {
+    paintJobList(jobList, {
+      project,
+      selectedJobs,
+      pending,
+      runningJobKey: runState.runningJobKey(),
+      breakpointId,
+      clipId,
+      onSelectPoint: selectBreakpoint,
+      onSelectClip: focusClip,
+      onSelectionChange: paintInspector,
+    });
+  }
 }
 
 function syncPlayhead() {
@@ -967,7 +930,7 @@ function deleteBreakpoint(id: string) {
     setStatus(result.message, "error");
     return;
   }
-  if (pendingKind === "revise" || pendingKind === "revise-clip" || pendingKind === "queue") {
+  if (runState.kind() === "revise" || runState.kind() === "revise-clip" || runState.kind() === "queue") {
     invalidateRequests();
     setStatus("已取消进行中的修改（断点已变）", "info");
   }
@@ -983,7 +946,7 @@ function deleteClip(id: string) {
     setStatus(result.message, "error");
     return;
   }
-  if (pendingKind === "revise" || pendingKind === "revise-clip" || pendingKind === "queue") {
+  if (runState.kind() === "revise" || runState.kind() === "revise-clip" || runState.kind() === "queue") {
     invalidateRequests();
     setStatus("已取消进行中的修改（片段已变）", "info");
   }
@@ -1049,14 +1012,13 @@ async function onGenerate() {
     paintInspector();
     return;
   }
-  if (pendingKind) return;
+  if (runState.kind()) return;
   if (hasApiKey === false) {
     setStatus(modelLabel ? "未配置 API" : "未配置模型", "error");
     openApiPop();
     return;
   }
-  pendingKind = "create";
-  const token = ++requestToken;
+  const token = runState.begin("create");
   startPendingWatch("整片生成中");
   paintInspector();
   try {
@@ -1066,88 +1028,21 @@ async function onGenerate() {
       durationMs: project.durationMs,
       skills: project.skills,
     });
-    if (token !== requestToken) return;
+    if (!runState.isCurrent(token)) return;
     applyFilmResult(result.code, result.cues);
     setStatus(finishedStatus(result.mode, result.steps), "ok");
   } catch (error) {
-    if (token !== requestToken) return;
+    if (!runState.isCurrent(token)) return;
     if (handleApiFailure(error)) return;
     setStatus(error instanceof Error ? error.message : "生成失败", "error");
   } finally {
-    if (token === requestToken) {
-      pendingKind = null;
-      stopPendingWatch();
-      paintInspector();
-    }
+    if (runState.finish(token)) paintInspector();
   }
 }
 
 function flushSelectedPrompts() {
   if (breakpointId) project = setBreakpointPrompt(project, breakpointId, pointPrompt.value);
   if (clipId) project = setClipPrompt(project, clipId, clipPrompt.value);
-}
-
-function pruneSelectedJobs() {
-  const alive = new Set(buildQueueJobs(project).map(jobKey));
-  for (const key of [...selectedJobs]) {
-    if (!alive.has(key)) selectedJobs.delete(key);
-  }
-}
-
-function paintJobList() {
-  pruneSelectedJobs();
-  const jobs = buildQueueJobs(project);
-  jobList.replaceChildren();
-  for (const job of jobs) {
-    const key = jobKey(job);
-    const row = document.createElement("div");
-    row.className = "job-row";
-    row.setAttribute("role", "listitem");
-    if ((job.kind === "point" && job.id === breakpointId) || (job.kind === "clip" && job.id === clipId)) {
-      row.classList.add("is-selected");
-    }
-    if (key === runningJobKey) row.classList.add("is-running");
-
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.className = "job-check";
-    check.checked = selectedJobs.has(key);
-    check.disabled = job.prompt.trim().length === 0 || pendingKind !== null;
-    check.title = job.prompt.trim() ? "加入一并发" : "需要 Prompt";
-    check.addEventListener("click", (event) => event.stopPropagation());
-    check.addEventListener("change", () => {
-      if (check.checked) selectedJobs.add(key);
-      else selectedJobs.delete(key);
-      paintInspector();
-    });
-
-    const meta = document.createElement("button");
-    meta.type = "button";
-    meta.className = "job-meta";
-    const title = document.createElement("span");
-    title.className = "job-title";
-    const kind = document.createElement("span");
-    kind.className = "job-kind";
-    kind.textContent = job.kind === "point" ? "断点" : "片段";
-    const time = document.createElement("span");
-    time.className = "job-time";
-    time.textContent =
-      job.kind === "point"
-        ? formatTime(job.timeMs)
-        : `${formatTime(job.startMs)}–${formatTime(job.endMs)}`;
-    title.append(kind, time);
-    const prompt = document.createElement("span");
-    prompt.className = job.prompt.trim() ? "job-prompt" : "job-prompt is-empty";
-    prompt.textContent = job.prompt.trim() || "空 Prompt";
-    meta.append(title, prompt);
-    meta.addEventListener("click", () => {
-      if (job.kind === "point") selectBreakpoint(job.id);
-      else focusClip(job.id, job.startMs);
-    });
-
-    row.append(check, meta);
-    jobList.append(row);
-  }
 }
 
 function requireApiReady(): boolean {
@@ -1220,28 +1115,22 @@ async function onRevise() {
     paintInspector();
     return;
   }
-  if (pendingKind) return;
+  if (runState.kind()) return;
   if (!requireApiReady()) return;
-  pendingKind = "revise";
-  runningJobKey = `point:${current.id}`;
-  const token = ++requestToken;
+  const token = runState.begin("revise");
+  runState.setRunningJobKey(`point:${current.id}`);
   startPendingWatch(`修改断点 ${formatTime(current.timeMs)}`);
   paintInspector();
   try {
     const message = await runPointJob(current.id);
-    if (token !== requestToken) return;
+    if (!runState.isCurrent(token)) return;
     setStatus(message, "ok");
   } catch (error) {
-    if (token !== requestToken) return;
+    if (!runState.isCurrent(token)) return;
     if (handleApiFailure(error)) return;
     setStatus(error instanceof Error ? error.message : "修改失败", "error");
   } finally {
-    if (token === requestToken) {
-      pendingKind = null;
-      runningJobKey = "";
-      stopPendingWatch();
-      paintInspector();
-    }
+    if (runState.finish(token)) paintInspector();
   }
 }
 
@@ -1339,28 +1228,22 @@ async function onReviseClip() {
     paintInspector();
     return;
   }
-  if (pendingKind) return;
+  if (runState.kind()) return;
   if (!requireApiReady()) return;
-  pendingKind = "revise-clip";
-  runningJobKey = `clip:${current.id}`;
-  const token = ++requestToken;
+  const token = runState.begin("revise-clip");
+  runState.setRunningJobKey(`clip:${current.id}`);
   startPendingWatch(`修改片段 ${formatTime(current.startMs)}–${formatTime(current.endMs)}`);
   paintInspector();
   try {
     const message = await runClipJob(current.id);
-    if (token !== requestToken) return;
+    if (!runState.isCurrent(token)) return;
     setStatus(message, "ok");
   } catch (error) {
-    if (token !== requestToken) return;
+    if (!runState.isCurrent(token)) return;
     if (handleApiFailure(error)) return;
     setStatus(error instanceof Error ? error.message : "修改失败", "error");
   } finally {
-    if (token === requestToken) {
-      pendingKind = null;
-      runningJobKey = "";
-      stopPendingWatch();
-      paintInspector();
-    }
+    if (runState.finish(token)) paintInspector();
   }
 }
 
@@ -1373,16 +1256,15 @@ async function onRunQueue() {
     paintInspector();
     return;
   }
-  if (pendingKind) return;
+  if (runState.kind()) return;
   if (!requireApiReady()) return;
-  pendingKind = "queue";
-  const token = ++requestToken;
+  const token = runState.begin("queue");
   let done = 0;
   paintInspector();
   try {
     for (const job of jobs) {
-      if (token !== requestToken) return;
-      runningJobKey = jobKey(job);
+      if (!runState.isCurrent(token)) return;
+      runState.setRunningJobKey(jobKey(job));
       const label = jobLabel(job, formatTime);
       startPendingWatch(`队列 ${done + 1}/${jobs.length}：${label}`);
       paintInspector();
@@ -1390,7 +1272,7 @@ async function onRunQueue() {
         if (job.kind === "point") await runPointJob(job.id);
         else await runClipJob(job.id);
       } catch (error) {
-        if (token !== requestToken) return;
+        if (!runState.isCurrent(token)) return;
         if (handleApiFailure(error)) return;
         stopPendingWatch();
         if (job.kind === "point") selectBreakpoint(job.id);
@@ -1401,16 +1283,11 @@ async function onRunQueue() {
       done += 1;
       selectedJobs.delete(jobKey(job));
     }
-    if (token !== requestToken) return;
+    if (!runState.isCurrent(token)) return;
     stopPendingWatch();
     setStatus(done === 1 ? "一并发完成" : `一并发完成（${done}）`, "ok");
   } finally {
-    if (token === requestToken) {
-      pendingKind = null;
-      runningJobKey = "";
-      stopPendingWatch();
-      paintInspector();
-    }
+    if (runState.finish(token)) paintInspector();
   }
 }
 
@@ -1485,7 +1362,7 @@ clipPrompt.addEventListener("input", () => {
 function commitClipEdge(edge: "start" | "end", input: HTMLInputElement) {
   if (!clipId) return;
   const timeMs = Math.round(Number(input.value) * 1000);
-  if (pendingKind === "revise-clip" || pendingKind === "queue") {
+  if (runState.kind() === "revise-clip" || runState.kind() === "queue") {
     invalidateRequests();
     setStatus("已取消进行中的修改（片段区间已变）", "info");
   }
@@ -1509,7 +1386,7 @@ durationInput.addEventListener("change", () => {
     setStatus(result.message, "error");
     return;
   }
-  if (pendingKind) {
+  if (runState.kind()) {
     invalidateRequests();
     setStatus("已取消进行中的修改（时长已变）", "info");
   }
@@ -1536,10 +1413,7 @@ resetButton.addEventListener("click", () => {
           setStatus("无法保存", "error");
           return;
         }
-        workspacePath = null;
-        workspaceName = null;
-        workspaceRelDir = "";
-        paintWorkspaceChip();
+        workspace.clear();
         adoptProject(createDefaultProject());
         return;
       }
@@ -1552,164 +1426,20 @@ resetButton.addEventListener("click", () => {
   })();
 });
 
-function setWorkspaceNote(message: string, tone: "info" | "ok" | "error" | "" = "") {
-  workspaceNote.textContent = message;
-  if (tone) workspaceNote.dataset.tone = tone;
-  else delete workspaceNote.dataset.tone;
-}
-
 function activePromptField(): HTMLTextAreaElement {
   if (panel === "point") return pointPrompt;
   if (panel === "clip") return clipPrompt;
   return promptInput;
 }
 
-function insertWorkspacePathIntoPrompt(relativePath: string) {
-  const field = activePromptField();
-  const start = field.selectionStart ?? field.value.length;
-  const end = field.selectionEnd ?? start;
-  const before = field.value.slice(0, start);
-  const after = field.value.slice(end);
-  const snippet = relativePath;
-  field.value = `${before}${snippet}${after}`;
-  const caret = start + snippet.length;
-  field.focus();
-  field.setSelectionRange(caret, caret);
-  field.dispatchEvent(new Event("input", { bubbles: true }));
-  setWorkspaceNote(`已插入到 Prompt：${snippet}`, "ok");
-}
-
-async function openExportedFilm() {
-  if (!desktop || !workspacePath) {
-    setWorkspaceNote("先打开工作区并导出成片", "error");
-    return;
-  }
-  try {
-    const opened = await openWorkspaceFile("film.html");
-    setWorkspaceNote(`已打开成片：${opened}`, "ok");
-    void refreshWorkspaceBrowser();
-  } catch (error) {
-    setWorkspaceNote(error instanceof Error ? error.message : "无法打开成片", "error");
-  }
-}
-
-async function peekWorkspaceFile(entry: WorkspaceEntry) {
-  try {
-    if (entry.name === "film.html" || entry.path === "film.html") {
-      try {
-        const opened = await openWorkspaceFile(entry.path);
-        setWorkspaceNote(`已打开成片：${opened}`, "ok");
-        return;
-      } catch (error) {
-        setWorkspaceNote(
-          `${entry.path}（${formatByteSize(entry.sizeBytes) || "成片"}）\n${error instanceof Error ? error.message : "无法打开"}；路径：${workspacePath ? `${workspacePath}/${entry.path}` : entry.path}`,
-          "error",
-        );
-        return;
-      }
-    }
-    const file = await readWorkspaceFile(entry.path);
-    void navigator.clipboard.writeText(entry.path).catch(() => undefined);
-    const size = formatByteSize(file.sizeBytes ?? entry.sizeBytes);
-    if (typeof file.text === "string") {
-      const raw = file.text.replace(/\r\n/g, "\n");
-      const lines = raw.split("\n").slice(0, 8).join("\n");
-      const clipped = lines.length > 480 ? `${lines.slice(0, 480)}…` : lines;
-      const more = raw.length > clipped.length ? "\n…" : "";
-      const meta = [file.kind, size].filter(Boolean).join(" · ");
-      setWorkspaceNote(`${entry.path}（${meta}）\n${clipped}${more}`, "info");
-      return;
-    }
-    if (file.base64) {
-      const dims =
-        typeof file.width === "number" && typeof file.height === "number" && file.width > 0 && file.height > 0
-          ? `${file.width}×${file.height}`
-          : "";
-      const meta = [file.mime || file.kind, dims, size || undefined].filter(Boolean).join(" · ");
-      setWorkspaceNote(`${entry.path}（${meta}，路径已复制）`, "ok");
-      return;
-    }
-    setWorkspaceNote(`${entry.path}${size ? `（${size}）` : ""}（已复制路径）`, "ok");
-  } catch (error) {
-    setWorkspaceNote(error instanceof Error ? error.message : "无法读取", "error");
-  }
-}
-
-function paintWorkspaceEntries(entries: WorkspaceEntry[]) {
-  workspaceFiles.replaceChildren();
-  let hasFilm = false;
-  for (const entry of entries) {
-    const row = document.createElement("button");
-    row.type = "button";
-    row.className = "workspace-file";
-    row.setAttribute("role", "listitem");
-    if (entry.name === "film.html") {
-      row.classList.add("is-film");
-      hasFilm = true;
-    }
-    const kind = document.createElement("span");
-    kind.className = "workspace-file-kind";
-    kind.textContent = workspaceKindLabel(entry);
-    const name = document.createElement("span");
-    name.className = "workspace-file-name";
-    name.textContent = entry.name;
-    const meta = document.createElement("span");
-    meta.className = "workspace-file-meta";
-    meta.textContent = entry.kind === "dir" ? "" : formatByteSize(entry.sizeBytes);
-    row.title =
-      entry.path === "film.html"
-        ? "点击打开成片；Shift+点击插入路径到 Prompt"
-        : `${entry.path}
-Shift+点击插入路径到 Prompt`;
-    row.append(kind, name, meta);
-    row.addEventListener("click", (event) => {
-      if (entry.kind === "dir") {
-        workspaceRelDir = entry.path;
-        void refreshWorkspaceBrowser();
-        return;
-      }
-      if (event.shiftKey) {
-        insertWorkspacePathIntoPrompt(entry.path);
-        void navigator.clipboard.writeText(entry.path).catch(() => undefined);
-        return;
-      }
-      void peekWorkspaceFile(entry);
-    });
-    workspaceFiles.append(row);
-  }
-  workspaceOpenFilm.hidden = !hasFilm || workspaceRelDir.length > 0;
-}
-
-async function paintRecentWorkspaces() {
-  if (!desktop) {
-    recentWorkspacesEl.hidden = true;
-    recentWorkspacesEl.replaceChildren();
-    return;
-  }
-  let rows: RecentWorkspace[] = [];
-  try {
-    rows = await listRecentWorkspaces();
-  } catch {
-    rows = [];
-  }
-  recentWorkspacesEl.replaceChildren();
-  if (rows.length === 0) {
-    recentWorkspacesEl.hidden = true;
-    return;
-  }
-  recentWorkspacesEl.hidden = false;
-  for (const row of rows) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "recent-workspace";
-    button.textContent = row.name;
-    button.title = row.path;
-    button.addEventListener("click", () => {
-      void onOpenRecentWorkspace(row.path);
-    });
-    recentWorkspacesEl.append(button);
-  }
-}
+workspace = mountDesktopWorkspace({
+  desktop,
+  activePromptField,
+  onOpenRecent: (path) => {
+    void onOpenRecentWorkspace(path);
+  },
+  onStatus: setStatus,
+});
 
 async function onOpenRecentWorkspace(path: string) {
   if (!desktop || openButton.disabled) return;
@@ -1717,92 +1447,14 @@ async function onOpenRecentWorkspace(path: string) {
   try {
     const opened = await openRecentWorkspace(path);
     adoptProject(opened.project);
-    workspacePath = opened.path;
-    workspaceName = opened.name;
-    workspaceRelDir = "";
-    paintWorkspaceChip();
+    workspace.adopt(opened.path, opened.name);
     await flushDesktopSave();
-    await refreshWorkspaceBrowser();
+    await workspace.refreshBrowser();
     setStatus(`已打开工作区：${opened.path}`, "ok");
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法打开最近工作区", "error");
-    void paintRecentWorkspaces();
+    void workspace.refreshBrowser();
   }
-}
-
-async function refreshWorkspaceBrowser() {
-
-  if (!desktop) {
-    workspaceSettings.hidden = true;
-    return;
-  }
-  workspaceSettings.hidden = false;
-  void paintRecentWorkspaces();
-  if (!workspacePath) {
-    workspacePathEl.textContent = "未打开工作区";
-    workspaceRelDir = "";
-    workspaceUp.hidden = true;
-    workspaceImport.hidden = true;
-    workspaceOpenFolder.hidden = true;
-    workspaceOpenFilm.hidden = true;
-    workspaceFiles.replaceChildren();
-    setWorkspaceNote("打开工作区后可浏览本地文件；也可把文件拖进列表导入", "info");
-    return;
-  }
-  workspaceImport.hidden = false;
-  workspaceOpenFolder.hidden = false;
-  const suffix = workspaceRelDir ? ` / ${workspaceRelDir}` : "";
-  workspacePathEl.textContent = `${workspacePath}${suffix}`;
-  workspaceUp.hidden = workspaceRelDir.length === 0;
-  try {
-    const entries = await listWorkspaceFiles(workspaceRelDir);
-    paintWorkspaceEntries(entries);
-    setWorkspaceNote(
-      entries.length
-        ? "显示类型与大小；点击 film.html 可打开成片，图片会尽量显示尺寸"
-        : "",
-      entries.length ? "info" : "",
-    );
-  } catch (error) {
-    workspaceFiles.replaceChildren();
-    setWorkspaceNote(error instanceof Error ? error.message : "无法读取", "error");
-  }
-}
-
-function paintWorkspaceChip() {
-  if (!desktop) {
-    workspaceChip.hidden = true;
-    return;
-  }
-  if (!workspacePath) {
-    workspaceChip.hidden = true;
-    workspaceChip.textContent = "";
-    workspaceChip.title = "";
-    return;
-  }
-  const label = workspaceName || workspacePath.split(/[/\\]/).filter(Boolean).pop() || "工作区";
-  workspaceChip.hidden = false;
-  workspaceChip.textContent = label;
-  workspaceChip.title = `${workspacePath}
-点击复制路径`;
-}
-
-async function refreshWorkspacePath() {
-  if (!desktop) {
-    workspacePath = null;
-    workspaceName = null;
-    workspaceRelDir = "";
-    paintWorkspaceChip();
-    return;
-  }
-  const info = await getWorkspaceInfo();
-  workspacePath = info.path;
-  workspaceName = info.name;
-  if (!workspacePath) {
-    workspaceName = null;
-    workspaceRelDir = "";
-  }
-  paintWorkspaceChip();
 }
 
 async function onOpenProject() {
@@ -1813,9 +1465,9 @@ async function onOpenProject() {
     if (!opened) return;
     adoptProject(opened);
     await flushDesktopSave();
-    await refreshWorkspacePath();
-    await refreshWorkspaceBrowser();
-    setStatus(workspacePath ? `已打开工作区：${workspacePath}` : "已打开", "ok");
+    await workspace.refreshPath();
+    await workspace.refreshBrowser();
+    setStatus(workspace.path() ? `已打开工作区：${workspace.path()}` : "已打开", "ok");
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法打开", "error");
   }
@@ -1828,8 +1480,8 @@ async function onSaveProject(saveAs: boolean) {
   try {
     const saved = await saveDesktopFile(project, saveAs);
     if (saved) {
-      await refreshWorkspacePath();
-      setStatus(workspacePath ? `已保存：${workspacePath}` : "已保存", "ok");
+      await workspace.refreshPath();
+      setStatus(workspace.path() ? `已保存：${workspace.path()}` : "已保存", "ok");
     }
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法保存", "error");
@@ -1846,11 +1498,11 @@ async function onExportFilm() {
   try {
     const path = await exportDesktopFilm(buildFilmHtml(project));
     if (path) {
-      workspaceRelDir = "";
-      await refreshWorkspacePath();
-      await refreshWorkspaceBrowser();
+      workspace.setRelDir("");
+      await workspace.refreshPath();
+      await workspace.refreshBrowser();
       setStatus(`已导出成片：${path}`, "ok");
-      setWorkspaceNote(`已导出：${path}\n设置里可点「打开成片」或点击 film.html`, "ok");
+      workspace.note(`已导出：${path}\n设置里可点「打开成片」或点击 film.html`, "ok");
     }
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法导出", "error");
@@ -1869,104 +1521,14 @@ saveAsButton.addEventListener("click", () => {
 exportButton.addEventListener("click", () => {
   void onExportFilm();
 });
-workspaceRefresh.addEventListener("click", () => {
-  void refreshWorkspaceBrowser();
-});
-workspaceUp.addEventListener("click", () => {
-  workspaceRelDir = parentWorkspaceDir(workspaceRelDir);
-  void refreshWorkspaceBrowser();
-});
-workspaceImport.addEventListener("click", () => {
-  void (async () => {
-    try {
-      const imported = await importWorkspaceFile();
-      if (!imported) return;
-      workspaceRelDir = "";
-      await refreshWorkspaceBrowser();
-      setWorkspaceNote(`已导入：${imported.path}（${formatByteSize(imported.sizeBytes) || "文件"}）`, "ok");
-      void navigator.clipboard.writeText(imported.path).catch(() => undefined);
-    } catch (error) {
-      setWorkspaceNote(error instanceof Error ? error.message : "无法导入", "error");
-    }
-  })();
-});
-
-function readFileAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("无法读取拖入的文件"));
-    reader.onload = () => {
-      const result = typeof reader.result === "string" ? reader.result : "";
-      const comma = result.indexOf(",");
-      resolve(comma >= 0 ? result.slice(comma + 1) : result);
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-async function importDroppedFiles(fileList: FileList | File[]) {
-  const files = [...fileList];
-  if (files.length === 0) return;
-  const importedNames: string[] = [];
-  for (const file of files) {
-    if (file.size > 4 * 1024 * 1024) {
-      throw new Error(`${file.name} 太大（上限 4MB）`);
-    }
-    const base64 = await readFileAsBase64(file);
-    const imported = await importWorkspaceBytes(file.name || "imported.bin", base64);
-    importedNames.push(imported.path);
-  }
-  workspaceRelDir = "";
-  await refreshWorkspaceBrowser();
-  const summary = importedNames.join("、");
-  setWorkspaceNote(`已导入：${summary}`, "ok");
-  if (importedNames[0]) {
-    void navigator.clipboard.writeText(importedNames[0]).catch(() => undefined);
-  }
-}
-
-workspaceFiles.addEventListener("dragover", (event) => {
-  if (!desktop || !workspacePath) return;
-  event.preventDefault();
-  workspaceFiles.dataset.drop = "1";
-});
-workspaceFiles.addEventListener("dragleave", () => {
-  delete workspaceFiles.dataset.drop;
-});
-workspaceFiles.addEventListener("drop", (event) => {
-  if (!desktop || !workspacePath) return;
-  event.preventDefault();
-  delete workspaceFiles.dataset.drop;
-  const files = event.dataTransfer?.files;
-  if (!files || files.length === 0) return;
-  void (async () => {
-    try {
-      await importDroppedFiles(files);
-    } catch (error) {
-      setWorkspaceNote(error instanceof Error ? error.message : "无法导入", "error");
-    }
-  })();
-});
-workspaceOpenFolder.addEventListener("click", () => {
-  void (async () => {
-    try {
-      const opened = await openWorkspaceRoot();
-      setWorkspaceNote(`已打开文件夹：${opened}`, "ok");
-    } catch (error) {
-      setWorkspaceNote(error instanceof Error ? error.message : "无法打开工作区", "error");
-    }
-  })();
-});
-workspaceOpenFilm.addEventListener("click", () => {
-  void openExportedFilm();
-});
+workspace.bind();
 
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     const settingsOpen = !document.getElementById("settings-layer")?.hasAttribute("hidden");
     closeApiPop();
     if (settingsOpen) return;
-    if (pendingKind) {
+    if (runState.kind()) {
       cancelPendingWork();
       return;
     }
@@ -2066,9 +1628,7 @@ if (desktop) {
         const restored = await restoreLastWorkspace();
         if (restored) {
           project = restored.project;
-          workspacePath = restored.path;
-          workspaceName = restored.name;
-          paintWorkspaceChip();
+          workspace.adopt(restored.path, restored.name);
           bootMessage = `已恢复工作区：${restored.name}`;
           bootTone = "ok";
         } else {
@@ -2094,7 +1654,7 @@ if (desktop) {
       desktopReady = true;
       enableFileButtons();
     }
-    await refreshWorkspacePath();
+    await workspace.refreshPath();
     syncProject();
     // 恢复后立刻落盘，空目录也会写出 project.json，并与应用数据备份对齐。
     await flushDesktopSave();
@@ -2121,17 +1681,7 @@ runQueueButton.addEventListener("click", () => {
 cancelRunButton.addEventListener("click", () => {
   cancelPendingWork();
 });
-workspaceChip.addEventListener("click", () => {
-  const path = workspacePath;
-  if (!path) return;
-  void navigator.clipboard.writeText(path).then(
-    () => setStatus(`已复制工作区路径：${path}`, "ok"),
-    () => setStatus(path, "info"),
-  );
-});
 jobSelectReady.addEventListener("click", () => {
-  for (const job of buildQueueJobs(project)) {
-    if (job.prompt.trim()) selectedJobs.add(jobKey(job));
-  }
+  selectReadyJobs(selectedJobs, project);
   paintInspector();
 });
