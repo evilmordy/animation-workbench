@@ -30,11 +30,13 @@ import {
   clearDesktopProject,
   clearStoredProject,
   exportDesktopFilm,
+  formatByteSize,
   getWorkspacePath,
   listWorkspaceFiles,
   loadDesktopProject,
   loadProject,
   openDesktopFile,
+  openWorkspaceFile,
   readWorkspaceFile,
   saveDesktopFile,
   saveDesktopProject,
@@ -94,6 +96,7 @@ const clipEndInput = byId<HTMLInputElement>("clip-end");
 const generateButton = byId<HTMLButtonElement>("generate");
 const reviseButton = byId<HTMLButtonElement>("revise");
 const runQueueButton = byId<HTMLButtonElement>("run-queue");
+const cancelRunButton = byId<HTMLButtonElement>("cancel-run");
 const jobPanel = byId<HTMLDivElement>("job-panel");
 const jobList = byId<HTMLDivElement>("job-list");
 const jobSelectReady = byId<HTMLButtonElement>("job-select-ready");
@@ -131,6 +134,7 @@ const workspaceFiles = byId<HTMLDivElement>("workspace-files");
 const workspaceNote = byId<HTMLParagraphElement>("workspace-note");
 const workspaceRefresh = byId<HTMLButtonElement>("workspace-refresh");
 const workspaceUp = byId<HTMLButtonElement>("workspace-up");
+const workspaceOpenFilm = byId<HTMLButtonElement>("workspace-open-film");
 const skillList = byId<HTMLDivElement>("skill-list");
 const skillsRefresh = byId<HTMLButtonElement>("skills-refresh");
 const skillsPath = byId<HTMLParagraphElement>("skills-path");
@@ -150,14 +154,44 @@ let looping = false;
 let pendingKind: "create" | "revise" | "revise-clip" | "queue" | null = null;
 let requestToken = 0;
 let clearing = false;
+const selectedJobs = new Set<string>();
+let runningJobKey = "";
+let pendingLabel = "";
+let pendingStartedAt = 0;
+let pendingTimer = 0;
+
+function stopPendingWatch() {
+  window.clearInterval(pendingTimer);
+  pendingTimer = 0;
+  pendingLabel = "";
+  pendingStartedAt = 0;
+}
+
+function startPendingWatch(label: string) {
+  pendingLabel = label;
+  pendingStartedAt = Date.now();
+  setStatus(label, "info");
+  window.clearInterval(pendingTimer);
+  pendingTimer = window.setInterval(() => {
+    if (!pendingKind || !pendingLabel) return;
+    const sec = Math.max(1, Math.round((Date.now() - pendingStartedAt) / 1000));
+    setStatus(`${pendingLabel}（已 ${sec} 秒，模型可能在思考）`, "info");
+  }, 15000);
+}
 
 function invalidateRequests() {
   requestToken += 1;
   pendingKind = null;
   runningJobKey = "";
+  stopPendingWatch();
 }
-const selectedJobs = new Set<string>();
-let runningJobKey = "";
+
+function cancelPendingWork() {
+  if (!pendingKind) return;
+  invalidateRequests();
+  setStatus("已取消", "info");
+  paintInspector();
+}
 let hasApiKey: boolean | null = null;
 let modelLabel = "";
 let apiUnreachable = false;
@@ -450,6 +484,8 @@ function paintInspector() {
   const queueable = selectedQueueJobs(buildQueueJobs(project), selectedJobs);
   runQueueButton.disabled = pending || queueable.length === 0;
   runQueueButton.textContent = pendingKind === "queue" ? "排队中" : "一并发";
+  cancelRunButton.hidden = !pending;
+  cancelRunButton.disabled = !pending;
   deleteButton.disabled = pending || (clipEdit ? !clip : !point);
   if (panel !== "film") paintJobList();
 }
@@ -1055,7 +1091,7 @@ async function onGenerate() {
   }
   pendingKind = "create";
   const token = ++requestToken;
-  setStatus("生成中", "info");
+  startPendingWatch("整片生成中");
   paintInspector();
   try {
     const result = await requestFilm({
@@ -1081,6 +1117,7 @@ async function onGenerate() {
   } finally {
     if (token === requestToken) {
       pendingKind = null;
+      stopPendingWatch();
       paintInspector();
     }
   }
@@ -1225,7 +1262,7 @@ async function onRevise() {
   pendingKind = "revise";
   runningJobKey = `point:${current.id}`;
   const token = ++requestToken;
-  setStatus("修改中", "info");
+  startPendingWatch(`修改断点 ${formatTime(current.timeMs)}`);
   paintInspector();
   try {
     const message = await runPointJob(current.id);
@@ -1239,6 +1276,7 @@ async function onRevise() {
     if (token === requestToken) {
       pendingKind = null;
       runningJobKey = "";
+      stopPendingWatch();
       paintInspector();
     }
   }
@@ -1343,7 +1381,7 @@ async function onReviseClip() {
   pendingKind = "revise-clip";
   runningJobKey = `clip:${current.id}`;
   const token = ++requestToken;
-  setStatus("修改中", "info");
+  startPendingWatch(`修改片段 ${formatTime(current.startMs)}–${formatTime(current.endMs)}`);
   paintInspector();
   try {
     const message = await runClipJob(current.id);
@@ -1357,6 +1395,7 @@ async function onReviseClip() {
     if (token === requestToken) {
       pendingKind = null;
       runningJobKey = "";
+      stopPendingWatch();
       paintInspector();
     }
   }
@@ -1382,7 +1421,7 @@ async function onRunQueue() {
       if (token !== requestToken) return;
       runningJobKey = jobKey(job);
       const label = jobLabel(job, formatTime);
-      setStatus(`一并发 ${done + 1}/${jobs.length}：${label}`, "info");
+      startPendingWatch(`队列 ${done + 1}/${jobs.length}：${label}`);
       paintInspector();
       try {
         if (job.kind === "point") await runPointJob(job.id);
@@ -1390,6 +1429,9 @@ async function onRunQueue() {
       } catch (error) {
         if (token !== requestToken) return;
         if (handleApiFailure(error)) return;
+        stopPendingWatch();
+        if (job.kind === "point") selectBreakpoint(job.id);
+        else focusClip(job.id, job.startMs);
         setStatus(`停在 ${label}：${error instanceof Error ? error.message : "修改失败"}`, "error");
         return;
       }
@@ -1397,11 +1439,13 @@ async function onRunQueue() {
       selectedJobs.delete(jobKey(job));
     }
     if (token !== requestToken) return;
+    stopPendingWatch();
     setStatus(done === 1 ? "一并发完成" : `一并发完成（${done}）`, "ok");
   } finally {
     if (token === requestToken) {
       pendingKind = null;
       runningJobKey = "";
+      stopPendingWatch();
       paintInspector();
     }
   }
@@ -1556,25 +1600,68 @@ function parentWorkspaceDir(dir: string): string {
 }
 
 
+function workspaceKindLabel(entry: WorkspaceEntry): string {
+  if (entry.kind === "dir") return "目录";
+  const kind = entry.fileKind || "文件";
+  if (entry.name === "film.html") return "成片";
+  if (entry.name === "project.json") return "项目";
+  if (kind === "image") return "图片";
+  if (kind === "json") return "JSON";
+  if (kind === "text") return "文本";
+  return kind;
+}
+
+async function openExportedFilm() {
+  if (!desktop || !workspacePath) {
+    setWorkspaceNote("先打开工作区并导出成片", "error");
+    return;
+  }
+  try {
+    const opened = await openWorkspaceFile("film.html");
+    setWorkspaceNote(`已打开成片：${opened}`, "ok");
+    void refreshWorkspaceBrowser();
+  } catch (error) {
+    setWorkspaceNote(error instanceof Error ? error.message : "无法打开成片", "error");
+  }
+}
+
 async function peekWorkspaceFile(entry: WorkspaceEntry) {
   try {
+    if (entry.name === "film.html" || entry.path === "film.html") {
+      try {
+        const opened = await openWorkspaceFile(entry.path);
+        setWorkspaceNote(`已打开成片：${opened}`, "ok");
+        return;
+      } catch (error) {
+        setWorkspaceNote(
+          `${entry.path}（${formatByteSize(entry.sizeBytes) || "成片"}）\n${error instanceof Error ? error.message : "无法打开"}；路径：${workspacePath ? `${workspacePath}/${entry.path}` : entry.path}`,
+          "error",
+        );
+        return;
+      }
+    }
     const file = await readWorkspaceFile(entry.path);
     void navigator.clipboard.writeText(entry.path).catch(() => undefined);
+    const size = formatByteSize(file.sizeBytes ?? entry.sizeBytes);
     if (typeof file.text === "string") {
       const raw = file.text.replace(/\r\n/g, "\n");
       const lines = raw.split("\n").slice(0, 8).join("\n");
       const clipped = lines.length > 480 ? `${lines.slice(0, 480)}…` : lines;
       const more = raw.length > clipped.length ? "\n…" : "";
-      setWorkspaceNote(`${entry.path}（${file.kind}）\n${clipped}${more}`, "info");
+      const meta = [file.kind, size].filter(Boolean).join(" · ");
+      setWorkspaceNote(`${entry.path}（${meta}）\n${clipped}${more}`, "info");
       return;
     }
     if (file.base64) {
-      const bytes = Math.floor((file.base64.length * 3) / 4);
-      const kb = Math.max(1, Math.round(bytes / 1024));
-      setWorkspaceNote(`${entry.path}（${file.mime || file.kind}，约 ${kb} KB，路径已复制）`, "ok");
+      const dims =
+        typeof file.width === "number" && typeof file.height === "number" && file.width > 0 && file.height > 0
+          ? `${file.width}×${file.height}`
+          : "";
+      const meta = [file.mime || file.kind, dims, size || undefined].filter(Boolean).join(" · ");
+      setWorkspaceNote(`${entry.path}（${meta}，路径已复制）`, "ok");
       return;
     }
-    setWorkspaceNote(`${entry.path}（已复制路径）`, "ok");
+    setWorkspaceNote(`${entry.path}${size ? `（${size}）` : ""}（已复制路径）`, "ok");
   } catch (error) {
     setWorkspaceNote(error instanceof Error ? error.message : "无法读取", "error");
   }
@@ -1582,19 +1669,27 @@ async function peekWorkspaceFile(entry: WorkspaceEntry) {
 
 function paintWorkspaceEntries(entries: WorkspaceEntry[]) {
   workspaceFiles.replaceChildren();
+  let hasFilm = false;
   for (const entry of entries) {
     const row = document.createElement("button");
     row.type = "button";
     row.className = "workspace-file";
     row.setAttribute("role", "listitem");
+    if (entry.name === "film.html") {
+      row.classList.add("is-film");
+      hasFilm = true;
+    }
     const kind = document.createElement("span");
     kind.className = "workspace-file-kind";
-    kind.textContent = entry.kind === "dir" ? "目录" : entry.fileKind || "文件";
+    kind.textContent = workspaceKindLabel(entry);
     const name = document.createElement("span");
     name.className = "workspace-file-name";
     name.textContent = entry.name;
-    row.title = entry.path;
-    row.append(kind, name);
+    const meta = document.createElement("span");
+    meta.className = "workspace-file-meta";
+    meta.textContent = entry.kind === "dir" ? "" : formatByteSize(entry.sizeBytes);
+    row.title = entry.path === "film.html" ? "点击用系统默认方式打开成片" : entry.path;
+    row.append(kind, name, meta);
     row.addEventListener("click", () => {
       if (entry.kind === "dir") {
         workspaceRelDir = entry.path;
@@ -1605,6 +1700,7 @@ function paintWorkspaceEntries(entries: WorkspaceEntry[]) {
     });
     workspaceFiles.append(row);
   }
+  workspaceOpenFilm.hidden = !hasFilm || workspaceRelDir.length > 0;
 }
 
 async function refreshWorkspaceBrowser() {
@@ -1617,6 +1713,7 @@ async function refreshWorkspaceBrowser() {
     workspacePathEl.textContent = "未打开工作区";
     workspaceRelDir = "";
     workspaceUp.hidden = true;
+    workspaceOpenFilm.hidden = true;
     workspaceFiles.replaceChildren();
     setWorkspaceNote("打开工作区后可浏览本地文件", "info");
     return;
@@ -1627,7 +1724,12 @@ async function refreshWorkspaceBrowser() {
   try {
     const entries = await listWorkspaceFiles(workspaceRelDir);
     paintWorkspaceEntries(entries);
-    setWorkspaceNote(entries.length ? "点击文件可预览文本或查看图片信息；路径会复制" : "", entries.length ? "info" : "");
+    setWorkspaceNote(
+      entries.length
+        ? "显示类型与大小；点击 film.html 可打开成片，图片会尽量显示尺寸"
+        : "",
+      entries.length ? "info" : "",
+    );
   } catch (error) {
     workspaceFiles.replaceChildren();
     setWorkspaceNote(error instanceof Error ? error.message : "无法读取", "error");
@@ -1683,7 +1785,13 @@ async function onExportFilm() {
   await flushDesktopSave();
   try {
     const path = await exportDesktopFilm(buildFilmHtml(project));
-    if (path) setStatus(`已导出成片：${path}`, "ok");
+    if (path) {
+      workspaceRelDir = "";
+      await refreshWorkspacePath();
+      await refreshWorkspaceBrowser();
+      setStatus(`已导出成片：${path}`, "ok");
+      setWorkspaceNote(`已导出：${path}\n设置里可点「打开成片」或点击 film.html`, "ok");
+    }
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法导出", "error");
   }
@@ -1707,6 +1815,9 @@ workspaceRefresh.addEventListener("click", () => {
 workspaceUp.addEventListener("click", () => {
   workspaceRelDir = parentWorkspaceDir(workspaceRelDir);
   void refreshWorkspaceBrowser();
+});
+workspaceOpenFilm.addEventListener("click", () => {
+  void openExportedFilm();
 });
 
 window.addEventListener("keydown", (event) => {
@@ -1821,6 +1932,9 @@ reviseButton.addEventListener("click", () => {
 });
 runQueueButton.addEventListener("click", () => {
   void onRunQueue();
+});
+cancelRunButton.addEventListener("click", () => {
+  cancelPendingWork();
 });
 jobSelectReady.addEventListener("click", () => {
   for (const job of buildQueueJobs(project)) {

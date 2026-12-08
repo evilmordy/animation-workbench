@@ -1231,7 +1231,7 @@ textarea:focus-visible {
 
 .workspace-file {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-columns: 52px minmax(0, 1fr) auto;
   gap: 6px;
   align-items: center;
   width: 100%;
@@ -1248,6 +1248,10 @@ textarea:focus-visible {
   background: rgba(255, 255, 255, 0.04);
 }
 
+.workspace-file.is-film {
+  background: rgba(120, 170, 255, 0.08);
+}
+
 .workspace-file-kind {
   color: var(--faint);
   font-size: 10px;
@@ -1260,6 +1264,13 @@ textarea:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
+}
+
+.workspace-file-meta {
+  color: var(--faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 #workspace-note {

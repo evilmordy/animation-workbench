@@ -9,6 +9,9 @@ export type WorkspaceFile = {
   text?: string | null;
   base64?: string | null;
   mime?: string | null;
+  sizeBytes?: number | null;
+  width?: number | null;
+  height?: number | null;
 };
 
 export type WorkspaceEntry = {
@@ -16,6 +19,7 @@ export type WorkspaceEntry = {
   name: string;
   kind: "dir" | "file" | string;
   fileKind?: string | null;
+  sizeBytes?: number | null;
 };
 
 export function loadProject(): Project {
@@ -150,3 +154,18 @@ export async function listWorkspaceFiles(relativeDir = ""): Promise<WorkspaceEnt
   }
 }
 
+
+export function formatByteSize(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
+export async function openWorkspaceFile(relativePath: string): Promise<string> {
+  try {
+    return await invokeCommand<string>("open_workspace_file", { relativePath });
+  } catch (error) {
+    throw commandError(error, "无法打开");
+  }
+}

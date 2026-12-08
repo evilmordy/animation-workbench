@@ -97,6 +97,7 @@
             <button id="generate" type="button" class="btn btn-primary">生成</button>
             <button id="revise" type="button" class="btn btn-primary" hidden>修改</button>
             <button id="run-queue" type="button" class="btn btn-ghost" hidden title="按时间顺序排队修改勾选项">一并发</button>
+            <button id="cancel-run" type="button" class="btn btn-ghost" hidden title="取消当前生成或队列">取消</button>
             <button id="delete-breakpoint" type="button" class="btn btn-ghost" hidden>删除</button>
             <p id="status" class="status" role="status"></p>
           </div>
@@ -185,6 +186,7 @@
             <div class="workspace-file-toolbar">
               <button id="workspace-up" type="button" class="btn btn-ghost" hidden>上级</button>
               <button id="workspace-refresh" type="button" class="btn btn-ghost">刷新</button>
+              <button id="workspace-open-film" type="button" class="btn btn-ghost" hidden title="用系统默认方式打开 film.html">打开成片</button>
             </div>
             <div id="workspace-files" class="workspace-files" role="list"></div>
             <p id="workspace-note" class="provider-note" role="status"></p>
