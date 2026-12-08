@@ -18,6 +18,7 @@ pub enum GenerateInput {
     Create {
         prompt: String,
         duration_ms: i64,
+        duration_auto: bool,
         skills: Vec<String>,
     },
     Revise {
@@ -60,7 +61,10 @@ impl GenerateInput {
 pub struct GenerateBody {
     pub mode: String,
     pub prompt: String,
-    pub duration_ms: i64,
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
+    #[serde(default)]
+    pub duration_auto: bool,
     #[serde(default)]
     pub time_ms: i64,
     #[serde(default)]
@@ -87,12 +91,15 @@ pub struct HarnessOutcome {
     pub mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
 }
 
 enum Interpreted {
     Ready {
         code: String,
         cues: Option<Vec<CueDraft>>,
+        duration_ms: Option<i64>,
     },
     Rejected {
         problem: String,
@@ -146,6 +153,16 @@ fn revise_window_of(input: &GenerateInput) -> Option<ReviseWindow> {
     }
 }
 
+fn resolve_request_duration(body: &GenerateBody) -> Result<i64, CommandError> {
+    match (body.duration_auto, body.duration_ms) {
+        (true, None) => Ok(12_000),
+        (true, Some(ms)) | (false, Some(ms)) if (2_000..=180_000).contains(&ms) => Ok(ms),
+        (true, Some(_)) => Err(CommandError::new("时长不对", "bad_request")),
+        (false, None) => Err(CommandError::new("时长不对", "bad_request")),
+        (false, Some(_)) => Err(CommandError::new("时长不对", "bad_request")),
+    }
+}
+
 pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     let prompt = body.prompt.trim();
     if prompt.is_empty() {
@@ -154,9 +171,7 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     if prompt.chars().count() > 4_000 {
         return Err(CommandError::new("Prompt 太长", "bad_request"));
     }
-    if body.duration_ms < 2_000 || body.duration_ms > 180_000 {
-        return Err(CommandError::new("时长不对", "bad_request"));
-    }
+    let duration_ms = resolve_request_duration(&body)?;
     if body.code.len() > film::MAX_CODE_CHARS {
         return Err(CommandError::new("代码太长", "bad_request"));
     }
@@ -166,13 +181,14 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     if body.mode == "create" {
         return Ok(GenerateInput::Create {
             prompt: prompt.to_string(),
-            duration_ms: body.duration_ms,
+            duration_ms,
+            duration_auto: body.duration_auto,
             skills,
         });
     }
     if body.mode == "revise-clip" {
         if body.start_ms < 0
-            || body.end_ms > body.duration_ms
+            || body.end_ms > duration_ms
             || body.end_ms - body.start_ms < MIN_CLIP_MS
         {
             return Err(CommandError::new("时间区间不对", "bad_request"));
@@ -181,7 +197,7 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
             prompt: prompt.to_string(),
             start_ms: body.start_ms,
             end_ms: body.end_ms,
-            duration_ms: body.duration_ms,
+            duration_ms,
             code: body.code,
             cues,
             skills,
@@ -190,23 +206,39 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     if body.mode != "revise" {
         return Err(CommandError::new("请求格式不对", "bad_request"));
     }
-    if body.time_ms < 0 || body.time_ms > body.duration_ms {
+    if body.time_ms < 0 || body.time_ms > duration_ms {
         return Err(CommandError::new("时间点不对", "bad_request"));
     }
     Ok(GenerateInput::Revise {
         prompt: prompt.to_string(),
         time_ms: body.time_ms,
-        duration_ms: body.duration_ms,
+        duration_ms,
         code: body.code,
         cues,
         skills,
     })
 }
 
+fn resolve_coverage_duration(
+    duration_auto: bool,
+    pinned_ms: i64,
+    model_ms: Option<i64>,
+) -> Result<(i64, Option<i64>), String> {
+    if duration_auto {
+        match model_ms {
+            Some(ms) => Ok((ms, Some(ms))),
+            None => Err("请在 json 中给出 2000–180000 的 durationMs".to_string()),
+        }
+    } else {
+        Ok((pinned_ms, None))
+    }
+}
+
 fn interpret_full(
     raw: &str,
     original: Option<&str>,
-    duration_ms: i64,
+    pinned_ms: i64,
+    duration_auto: bool,
     window: Option<ReviseWindow>,
 ) -> Interpreted {
     match film::finalize_code(raw) {
@@ -226,13 +258,23 @@ fn interpret_full(
                     }
                 }
             }
-            let cues = film::extract_cues(raw);
+            let meta = film::extract_film_json(raw);
+            let cues = meta.cues;
+            let (duration_ms, report_ms) =
+                match resolve_coverage_duration(duration_auto, pinned_ms, meta.duration_ms) {
+                    Ok(pair) => pair,
+                    Err(problem) => return Interpreted::Rejected { problem },
+                };
             if let Some(problem) =
                 timeline::coverage_problem(duration_ms, &code, cues.as_deref())
             {
                 return Interpreted::Rejected { problem };
             }
-            Interpreted::Ready { code, cues }
+            Interpreted::Ready {
+                code,
+                cues,
+                duration_ms: report_ms,
+            }
         }
         Err(problem) => Interpreted::Rejected { problem },
     }
@@ -242,7 +284,7 @@ fn interpret_full(
 fn interpret_patch(
     original: &str,
     raw: &str,
-    duration_ms: i64,
+    pinned_ms: i64,
     window: Option<ReviseWindow>,
 ) -> Interpreted {
     let patches: Vec<Patch> = match patch::parse_patches(raw) {
@@ -271,13 +313,23 @@ fn interpret_patch(
                     return Interpreted::Rejected { problem };
                 }
             }
-            let cues = film::extract_cues(raw);
+            let meta = film::extract_film_json(raw);
+            let cues = meta.cues;
+            let (duration_ms, report_ms) =
+                match resolve_coverage_duration(false, pinned_ms, meta.duration_ms) {
+                    Ok(pair) => pair,
+                    Err(problem) => return Interpreted::Rejected { problem },
+                };
             if let Some(problem) =
                 timeline::coverage_problem(duration_ms, &code, cues.as_deref())
             {
                 return Interpreted::Rejected { problem };
             }
-            Interpreted::Ready { code, cues }
+            Interpreted::Ready {
+                code,
+                cues,
+                duration_ms: report_ms,
+            }
         }
         Err(problem) => Interpreted::Rejected { problem },
     }
@@ -286,10 +338,14 @@ fn interpret_patch(
 
 fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
     let text = raw.trim_start_matches('\u{feff}');
-    let duration_ms = match input {
-        GenerateInput::Create { duration_ms, .. }
-        | GenerateInput::Revise { duration_ms, .. }
-        | GenerateInput::ReviseClip { duration_ms, .. } => *duration_ms,
+    let (duration_ms, duration_auto) = match input {
+        GenerateInput::Create {
+            duration_ms,
+            duration_auto,
+            ..
+        } => (*duration_ms, *duration_auto),
+        GenerateInput::Revise { duration_ms, .. }
+        | GenerateInput::ReviseClip { duration_ms, .. } => (*duration_ms, false),
     };
     let window = revise_window_of(input);
     match input {
@@ -299,7 +355,7 @@ fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
                     problem: "请输出完整的 js 代码块，不要使用 SEARCH/REPLACE。".to_string(),
                 };
             }
-            interpret_full(text, None, duration_ms, None)
+            interpret_full(text, None, duration_ms, duration_auto, None)
         }
         GenerateInput::Revise { code, .. } | GenerateInput::ReviseClip { code, .. } => {
             if code.trim().is_empty() {
@@ -308,12 +364,12 @@ fn interpret(input: &GenerateInput, raw: &str) -> Interpreted {
                         problem: "当前还没有代码，请输出完整的 js 代码块。".to_string(),
                     };
                 }
-                return interpret_full(text, Some(code), duration_ms, window);
+                return interpret_full(text, Some(code), duration_ms, false, window);
             }
             if patch::has_patch_marker(text) {
                 return interpret_patch(code, text, duration_ms, window);
             }
-            interpret_full(text, Some(code), duration_ms, window)
+            interpret_full(text, Some(code), duration_ms, false, window)
         }
     }
 }
@@ -343,6 +399,9 @@ fn failure_kind(problem: &str) -> &'static str {
     }
     if problem.contains("禁止的库") || problem.contains("旧版 anime") {
         return "仍含禁止的写法";
+    }
+    if problem.contains("请在 json 中给出") && problem.contains("durationMs") {
+        return "仍未给出时长";
     }
     if problem.contains("参考分割")
         || problem.contains("时间轴")
@@ -406,7 +465,11 @@ where
             Err(error) => return Err(error),
         };
         match interpret(input, &raw) {
-            Interpreted::Ready { code, cues } => {
+            Interpreted::Ready {
+                code,
+                cues,
+                duration_ms,
+            } => {
                 return Ok(HarnessOutcome {
                     ok: true,
                     code: Some(code),
@@ -414,6 +477,7 @@ where
                     steps: step,
                     mode: input.mode().to_string(),
                     message: None,
+                    duration_ms,
                 });
             }
             Interpreted::Rejected { problem } => {
@@ -436,6 +500,7 @@ where
         steps: MAX_STEPS,
         mode: input.mode().to_string(),
         message: Some(summarize_failure(&last_problem, MAX_STEPS)),
+        duration_ms: None,
     })
 }
 
@@ -512,6 +577,7 @@ mod tests {
         GenerateInput::Create {
             prompt: "方块向右移动".to_string(),
             duration_ms: 12_000,
+            duration_auto: false,
             skills: Vec::new(),
         }
     }
@@ -807,7 +873,8 @@ mod tests {
         let error = parse_body(GenerateBody {
             mode: "create".to_string(),
             prompt: "  ".to_string(),
-            duration_ms: 12_000,
+            duration_ms: Some(12_000),
+            duration_auto: false,
             time_ms: 0,
             start_ms: 0,
             end_ms: 0,
@@ -838,7 +905,8 @@ mod tests {
         GenerateBody {
             mode: "revise-clip".to_string(),
             prompt: "这段重讲".to_string(),
-            duration_ms: 12_000,
+            duration_ms: Some(12_000),
+            duration_auto: false,
             time_ms: 0,
             start_ms,
             end_ms,
@@ -944,7 +1012,8 @@ mod tests {
         let bad = parse_body(GenerateBody {
             mode: "revise".to_string(),
             prompt: "加快".to_string(),
-            duration_ms: 12_000,
+            duration_ms: Some(12_000),
+            duration_auto: false,
             time_ms: 400,
             start_ms: 0,
             end_ms: 0,
@@ -1041,4 +1110,77 @@ mod tests {
         assert!(user.contains("整段逻辑重写"));
         assert!(!user.contains("数值刻度要能读"));
     }
+
+    #[test]
+    fn auto_create_requires_duration_in_json_and_reports_it() {
+        let film = r#"const box = document.createElement("div");
+root.appendChild(box);
+const tl = createTimeline({ autoplay: false });
+tl.add(box, { x: 10, duration: 400 }, 200);
+tl.add(box, { x: 20, duration: 800 }, 50000);
+return tl;"#;
+        let without = format!(
+            "```js\n{film}\n```\n```json\n[{{\"timeMs\":0,\"title\":\"开场\"}},{{\"timeMs\":50000,\"title\":\"收尾\"}}]\n```"
+        );
+        let with = format!(
+            "```js\n{film}\n```\n```json\n{{\"durationMs\":60000,\"cues\":[{{\"timeMs\":0,\"title\":\"开场\"}},{{\"timeMs\":50000,\"title\":\"收尾\"}}]}}\n```"
+        );
+        let input = GenerateInput::Create {
+            prompt: "自定时长".to_string(),
+            duration_ms: 12_000,
+            duration_auto: true,
+            skills: Vec::new(),
+        };
+        let mut script = Script::new(vec![without, with]);
+        let result = drive(&input, &mut script).expect("auto");
+        assert!(result.ok && result.steps == 2);
+        assert_eq!(result.duration_ms, Some(60_000));
+        let feedback = joined(&script.seen[1]);
+        assert!(feedback.contains("durationMs"), "{feedback}");
+    }
+
+    fn manual_create_ignores_model_duration_ms() {
+        let film = r#"const box = document.createElement("div");
+root.appendChild(box);
+const tl = createTimeline({ autoplay: false });
+tl.add(box, { x: 10, duration: 400 }, 200);
+tl.add(box, { x: 20, duration: 800 }, 10000);
+return tl;"#;
+        let raw = format!(
+            "```js\n{film}\n```\n```json\n{{\"durationMs\":90000,\"cues\":[{{\"timeMs\":0,\"title\":\"开场\"}},{{\"timeMs\":10000,\"title\":\"收尾\"}}]}}\n```"
+        );
+        let mut script = Script::new(vec![raw]);
+        let result = drive(&create_input(), &mut script).expect("manual");
+        assert!(result.ok && result.steps == 1);
+        assert!(result.duration_ms.is_none());
+    }
+
+    #[test]
+    fn auto_create_request_may_omit_scaffold_duration() {
+        let body: GenerateBody = serde_json::from_str(
+            r#"{"mode":"create","prompt":"淡入","durationAuto":true}"#,
+        )
+        .expect("json");
+        let input = parse_body(body).expect("parse");
+        match input {
+            GenerateInput::Create {
+                duration_auto,
+                duration_ms,
+                ..
+            } => {
+                assert!(duration_auto);
+                assert_eq!(duration_ms, 12_000);
+            }
+            _ => panic!("create"),
+        }
+        let message = crate::prompt::build_user_message(&GenerateInput::Create {
+            prompt: "淡入".to_string(),
+            duration_ms: 12_000,
+            duration_auto: true,
+            skills: Vec::new(),
+        });
+        assert!(message.contains("自定整片时长"));
+        assert!(!message.contains("整片时长 12000"));
+    }
+
 }

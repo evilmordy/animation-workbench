@@ -58,6 +58,12 @@ pub fn validate_project_json(text: &str) -> Result<(), &'static str> {
         None => return Err("项目缺少 durationMs"),
     }
 
+    if let Some(flag) = obj.get("durationAuto") {
+        if !flag.is_boolean() {
+            return Err("durationAuto 必须是布尔值");
+        }
+    }
+
     for key in ["prompt", "code"] {
         if let Some(value) = obj.get(key) {
             if !value.is_string() {
@@ -390,6 +396,11 @@ mod tests {
             "cues 必须是数组"
         );
         assert!(validate_project_json(r#"{"version":2,"durationMs":12000}"#).is_ok());
+        assert!(validate_project_json(r#"{"version":2,"durationMs":12000,"durationAuto":true}"#).is_ok());
+        assert_eq!(
+            validate_project_json(r#"{"version":2,"durationMs":12000,"durationAuto":1}"#).unwrap_err(),
+            "durationAuto 必须是布尔值"
+        );
     }
 
     #[test]

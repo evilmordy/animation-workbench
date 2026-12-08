@@ -225,9 +225,27 @@ pub fn finalize_code(raw: &str) -> Result<String, String> {
     Ok(code)
 }
 
-fn parse_cues(text: &str) -> Option<Vec<CueDraft>> {
-    let value: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
-    let items = value.as_array()?;
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilmJsonMeta {
+    pub cues: Option<Vec<CueDraft>>,
+    pub duration_ms: Option<i64>,
+}
+
+fn read_time_ms(value: &serde_json::Value) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        value
+            .as_f64()
+            .map(|number| number.round() as i64)
+            .or_else(|| {
+                value
+                    .as_str()
+                    .and_then(|text| text.parse::<f64>().ok())
+                    .map(|number| number.round() as i64)
+            })
+    })
+}
+
+fn parse_cue_items(items: &[serde_json::Value]) -> Vec<CueDraft> {
     let mut cues = Vec::new();
     for item in items {
         if cues.len() >= MAX_CUES {
@@ -236,20 +254,7 @@ fn parse_cues(text: &str) -> Option<Vec<CueDraft>> {
         let Some(record) = item.as_object() else {
             continue;
         };
-        let time_ms = record.get("timeMs").and_then(|value| {
-            value.as_i64().or_else(|| {
-                value
-                    .as_f64()
-                    .map(|number| number.round() as i64)
-                    .or_else(|| {
-                        value
-                            .as_str()
-                            .and_then(|text| text.parse::<f64>().ok())
-                            .map(|number| number.round() as i64)
-                    })
-            })
-        });
-        let Some(time_ms) = time_ms else {
+        let Some(time_ms) = record.get("timeMs").and_then(read_time_ms) else {
             continue;
         };
         let title = record
@@ -265,15 +270,40 @@ fn parse_cues(text: &str) -> Option<Vec<CueDraft>> {
             title: title.chars().take(MAX_CUE_TITLE).collect(),
         });
     }
-    Some(cues)
+    cues
 }
 
-pub fn extract_cues(raw: &str) -> Option<Vec<CueDraft>> {
-    for (lang, body) in fence_bodies(raw) {
-        if lang == "json" {
-            return parse_cues(&body);
-        }
+fn read_duration_ms(value: &serde_json::Value) -> Option<i64> {
+    let ms = read_time_ms(value)?;
+    if (2_000..=180_000).contains(&ms) {
+        Some(ms)
+    } else {
+        None
     }
+}
+
+fn parse_film_json(text: &str) -> Option<FilmJsonMeta> {
+    let value: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
+    if let Some(items) = value.as_array() {
+        return Some(FilmJsonMeta {
+            cues: Some(parse_cue_items(items)),
+            duration_ms: None,
+        });
+    }
+    let record = value.as_object()?;
+    let cues = record
+        .get("cues")
+        .and_then(|value| value.as_array())
+        .map(|items| parse_cue_items(items))
+        .unwrap_or_default();
+    let duration_ms = record.get("durationMs").and_then(read_duration_ms);
+    Some(FilmJsonMeta {
+        cues: Some(cues),
+        duration_ms,
+    })
+}
+
+fn strip_code_fences(raw: &str) -> String {
     // 按字符扫，避免无围栏回退时把 UTF-8 中文拆成 as char 乱码。
     let mut without = String::with_capacity(raw.len());
     let chars: Vec<char> = raw.chars().collect();
@@ -299,13 +329,38 @@ pub fn extract_cues(raw: &str) -> Option<Vec<CueDraft>> {
         without.push(chars[index]);
         index += 1;
     }
-    let trimmed = without.trim();
-    let start = trimmed.rfind('[')?;
-    let end = trimmed.rfind(']')?;
-    if end < start || !trimmed[end + 1..].trim().is_empty() {
-        return None;
+    without
+}
+
+pub fn extract_film_json(raw: &str) -> FilmJsonMeta {
+    for (lang, body) in fence_bodies(raw) {
+        if lang == "json" {
+            return parse_film_json(&body).unwrap_or_default();
+        }
     }
-    parse_cues(&trimmed[start..=end])
+    let trimmed = strip_code_fences(raw);
+    let trimmed = trimmed.trim();
+    if let (Some(start), Some(end)) = (trimmed.rfind('{'), trimmed.rfind('}')) {
+        if end >= start && trimmed[end + 1..].trim().is_empty() {
+            if let Some(meta) = parse_film_json(&trimmed[start..=end]) {
+                return meta;
+            }
+        }
+    }
+    let Some(start) = trimmed.rfind('[') else {
+        return FilmJsonMeta::default();
+    };
+    let Some(end) = trimmed.rfind(']') else {
+        return FilmJsonMeta::default();
+    };
+    if end < start || !trimmed[end + 1..].trim().is_empty() {
+        return FilmJsonMeta::default();
+    }
+    parse_film_json(&trimmed[start..=end]).unwrap_or_default()
+}
+
+pub fn extract_cues(raw: &str) -> Option<Vec<CueDraft>> {
+    extract_film_json(raw).cues
 }
 
 
@@ -344,5 +399,21 @@ return tl;
         let cues = extract_cues(&raw).expect("cues");
         assert_eq!(cues[0].title.chars().count(), 24);
         assert_eq!(cues[0].title, "标".repeat(24));
+    }
+
+    #[test]
+    fn parses_object_json_with_duration() {
+        use super::extract_film_json;
+        let raw = r#"```js
+return tl;
+```
+```json
+{"durationMs":90000,"cues":[{"timeMs":0,"title":"开场"},{"timeMs":80000,"title":"收尾"}]}
+```"#;
+        let meta = extract_film_json(raw);
+        assert_eq!(meta.duration_ms, Some(90_000));
+        let cues = meta.cues.expect("cues");
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].title, "开场");
     }
 }
