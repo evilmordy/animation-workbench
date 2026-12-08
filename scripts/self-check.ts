@@ -106,8 +106,10 @@ assert(SYSTEM_PROMPT.includes("<<<<<<< SEARCH"), "prompt patch");
 const userMessage = buildUserMessage({ mode: "create", prompt: "方块向右移动", durationMs: 12_000 });
 assert(userMessage.includes("方块向右移动") && userMessage.includes("参考分割"), "user message");
 assert(userMessage.includes("接近片尾") && userMessage.includes("9600"), "user message near end");
-assert(SYSTEM_PROMPT.includes("已知") && SYSTEM_PROMPT.includes("结论"), "system multi-step example");
+assert(SYSTEM_PROMPT.includes("createElementNS") && SYSTEM_PROMPT.includes("图文并茂"), "system dual-column example");
+assert(SYSTEM_PROMPT.includes("板面代谢") && SYSTEM_PROMPT.includes("清场"), "system board metabolism");
 assert(SYSTEM_PROMPT.includes("单段 duration"), "system bans blanket duration");
+assert(userMessage.includes("图文并茂") && userMessage.includes("只有文字淡入的幻灯"), "create asks for visual density");
 assert(!userMessage.includes("segmentCode"), "user message has no code field");
 const reviseMessage = buildUserMessage({
   mode: "revise",
@@ -570,7 +572,7 @@ if (!repoSelected.ok) throw new Error("unreachable");
 const repoPrompt = composeSystemPrompt(SYSTEM_PROMPT, repoSelected.skills);
 assert(repoPrompt.ok && repoPrompt.prompt.includes("数值刻度要能读"), "selected geometry");
 if (!repoPrompt.ok) throw new Error("unreachable");
-assert(!repoPrompt.prompt.includes("一块黑板只讲一条主线"), "unselected blackboard");
+assert(!repoPrompt.prompt.includes("左推导右示意图"), "unselected blackboard");
 assert(!repoPrompt.prompt.includes("留白大于装饰"), "unselected diagram");
 for (const skill of repoSkills.skills) {
   const text = readFileSync(path.join(process.cwd(), "skills", skill.slug, "SKILL.md"), "utf8");

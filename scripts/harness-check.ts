@@ -343,7 +343,7 @@ await check("revise-clip stops at four steps and keeps the original", async () =
 await check("only the selected skill body is injected", async () => {
   const messages = openingMessages(createInput(), [{ name: "geometric-intuition", body: "数值刻度要能读" }]);
   assert(messages[0].content.includes("数值刻度要能读"), "selected");
-  assert(!messages[0].content.includes("一块黑板只讲一条主线"), "unselected blackboard");
+  assert(!messages[0].content.includes("左推导右示意图"), "unselected blackboard");
   assert(!messages[0].content.includes("留白大于装饰"), "unselected diagram");
   assert(!messages[1].content.includes("数值刻度要能读"), "user message stays the request");
   const model = scripted([fenced(FILM, "[]")]);
@@ -358,7 +358,7 @@ await check("revise-clip injects only the selected skill", async () => {
   const skills = [{ name: "geometric-intuition", body: "数值刻度要能读" }];
   const messages = openingMessages(input, skills);
   assert(messages[0].content.includes("数值刻度要能读"), "clip selected skill");
-  assert(!messages[0].content.includes("一块黑板只讲一条主线"), "clip unselected blackboard");
+  assert(!messages[0].content.includes("左推导右示意图"), "clip unselected blackboard");
   assert(!messages[0].content.includes("留白大于装饰"), "clip unselected diagram");
   assert(messages[1].content.includes("整段逻辑重写") && messages[1].content.includes("保持连贯"), "clip focus");
   assert(!messages[1].content.includes("数值刻度要能读"), "clip user omits the skill body");
@@ -527,8 +527,10 @@ await check("create prompt asks to spread near the end", () => {
   const system = messages.find((message) => message.role === "system")?.content ?? "";
   assert(user.includes("接近片尾"), "user near end");
   assert(user.includes("96000"), "user floor number");
-  assert(system.includes("已知"), "system multi-step example");
-  assert(system.includes("结论"), "system conclusion step");
+  assert(system.includes("createElementNS"), "system dual-column example");
+  assert(system.includes("图文并茂") && system.includes("板面代谢"), "system visual unlock");
+  assert(system.includes("清场"), "system ending clear");
+  assert(user.includes("图文并茂") && user.includes("只有文字淡入的幻灯"), "user visual density");
   assert(!system.includes("方块向右"), "old short demo gone");
 });
 
