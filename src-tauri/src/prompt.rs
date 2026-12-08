@@ -50,17 +50,24 @@ SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改�
 7. 禁止 GSAP、gsap、GreenSock、TweenMax、TweenLite、ScrollTrigger，以及任何 GSAP 相关库。
 8. 不存在全局 anime。不要写 anime({...}) 或 anime.timeline()，那是旧版写法。
 9. 需要文字时用中文。
-10. 代码块之后再输出一个 json 代码块，内容是参考分割数组：[{"timeMs":0,"title":"开场"}]。timeMs 是毫秒，title 不超过 16 个字。这只是给时间轴用的标题，不是独立代码。没有就输出 []。
-11. 参考分割与 createTimeline / add 的绝对时刻必须铺满整片：最晚一处至少到 duration 的约 80%。宿主会硬校验；挤在前段、后半空白会失败写回。
+10. 代码块之后再输出一个 json 代码块，内容是参考分割数组：[{"timeMs":0,"title":"开场"}]。timeMs 是毫秒，title 不超过 24 个字。这只是给时间轴用的标题，不是独立代码。没有就输出 []。
+11. 参考分割与 createTimeline / add 的时刻必须铺满整片：最晚一处至少到 duration 的约 80%。可用绝对毫秒，也可用 "+=毫秒" 相对累加。宿主会硬校验；挤在前段、后半空白会失败写回。
 
 可用缓动示例：outQuad、outCubic、inOutSine、outExpo、linear。
 
-示例：
+示例（把动作铺开；长片用绝对时刻或 "+=" 往后续）：
 const box = document.createElement("div");
 box.style.cssText = "position:absolute;left:80px;top:200px;width:120px;height:120px;background:#d7dbe2;";
 root.appendChild(box);
+const title = document.createElement("div");
+title.textContent = "开场";
+title.style.cssText = "position:absolute;left:80px;top:80px;color:#f3f4f6;font-size:28px;";
+root.appendChild(title);
 const tl = createTimeline({ autoplay: false });
-tl.add(box, { x: 460, duration: 900, ease: "outCubic" }, 400);
+tl.add(box, { x: 460, duration: 1200, ease: "outCubic" }, 400);
+tl.add(title, { opacity: [0, 1], duration: 800, ease: "outQuad" }, 2000);
+tl.add(box, { y: 40, duration: 1000, ease: "inOutSine" }, "+=2400");
+tl.add(title, { opacity: 0, duration: 600, ease: "inQuad" }, "+=4000");
 return tl;"#;
 
 pub fn build_user_message(input: &GenerateInput) -> String {
