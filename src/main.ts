@@ -1,22 +1,17 @@
 import { fetchSkills, fetchSkillsDir } from "./api";
-import { MAX_PROMPT_CHARS, MAX_SKILLS, STAGE_WIDTH } from "./constants";
+import { MAX_SKILLS, STAGE_WIDTH } from "./constants";
 import { mountModelPanel } from "./model-panel";
 import {
   addBreakpoint,
   addClip,
   clipSpanAt,
   createDefaultProject,
-  moveClipEdge,
   removeBreakpoint,
   removeClip,
   removeCue,
-  setBreakpointPrompt,
-  setClipPrompt,
   setDuration,
-  setPrompt,
   setSkills,
 } from "./model";
-import { buildQueueJobs, selectedQueueJobs } from "./queue";
 import type { SkillInfo } from "./skills";
 import { buildFilmHtml } from "./export";
 import {
@@ -34,13 +29,14 @@ import {
 } from "./storage";
 import { mountDesktopWorkspace, type DesktopWorkspace } from "./desktop-workspace";
 import { createFilmRun, type FilmRun } from "./film-run";
-import { paintJobList, selectReadyJobs } from "./prompt-queue";
+import { createInspector, type Inspector } from "./inspector";
+import { selectReadyJobs } from "./prompt-queue";
 import { createRunState } from "./run-state";
 import { createTimelineUi, type TimelineUi } from "./timeline-ui";
 import { byId, blocksShortcut, surfaceMessage } from "./dom";
 import { advancePlayhead, playheadForStart } from "./playback";
 import { isDesktop } from "./tauri";
-import { formatTime, secondsField } from "./time";
+import { formatTime } from "./time";
 import type { Clip, HostToPreview, PreviewToHost, Project } from "./types";
 
 const frame = byId<HTMLDivElement>("frame");
@@ -126,7 +122,7 @@ function invalidateRequests() {
 }
 
 function cancelPendingWork() {
-  runState.cancel({ desktop, setStatus, onPaint: paintInspector });
+  runState.cancel({ desktop, setStatus, onPaint: () => inspector.paint() });
 }
 
 let workspace: DesktopWorkspace;
@@ -134,11 +130,9 @@ let workspace: DesktopWorkspace;
 let hasApiKey: boolean | null = null;
 let modelLabel = "";
 let apiUnreachable = false;
-let shownPointId = "";
-let shownClipId = "";
-let filmPromptReady = false;
 let timeline!: TimelineUi;
 let filmRun!: FilmRun;
+let inspector!: Inspector;
 let skillCatalog: SkillInfo[] = [];
 let skillsDir = "";
 let skillsLoaded = false;
@@ -232,13 +226,11 @@ function adoptProject(next: Project) {
   clipId = null;
   cueId = null;
   looping = false;
-  shownPointId = "";
-  shownClipId = "";
-  filmPromptReady = false;
   playheadMs = 0;
   playing = false;
   invalidateRequests();
   selectedJobs.clear();
+  inspector.resetPromptCache();
   syncProject();
 }
 
@@ -287,86 +279,7 @@ function selectedClip(): Clip | null {
 }
 
 function paintInspector() {
-  const point = project.breakpoints.find((item) => item.id === breakpointId) ?? null;
-  if (!point) breakpointId = null;
-  const clip = selectedClip();
-  if (!clip) {
-    clipId = null;
-    looping = false;
-  }
-  if (cueId && !project.cues.some((item) => item.id === cueId)) cueId = null;
-  filmPanel.hidden = panel !== "film";
-  pointPanel.hidden = panel !== "point";
-  clipPanel.hidden = panel !== "clip";
-  modeFilmButton.setAttribute("aria-selected", panel === "film" ? "true" : "false");
-  modePointButton.setAttribute("aria-selected", panel === "point" ? "true" : "false");
-  modeClipButton.setAttribute("aria-selected", panel === "clip" ? "true" : "false");
-  generateButton.hidden = panel !== "film";
-  reviseButton.hidden = panel === "film";
-  runQueueButton.hidden = panel === "film";
-  deleteButton.hidden = panel === "film";
-  jobPanel.hidden = panel === "film";
-  loopButton.hidden = !clip;
-  loopButton.setAttribute("aria-pressed", looping ? "true" : "false");
-  if (!filmPromptReady) {
-    promptInput.value = project.prompt;
-    filmPromptReady = true;
-  }
-  if (point && shownPointId !== point.id) {
-    pointPrompt.value = point.prompt;
-    shownPointId = point.id;
-  }
-  if (!point) shownPointId = "";
-  pointPrompt.disabled = !point;
-  pointTime.textContent = point ? formatTime(point.timeMs) : "—";
-  if (clip && shownClipId !== clip.id) {
-    clipPrompt.value = clip.prompt;
-    shownClipId = clip.id;
-  }
-  if (!clip) shownClipId = "";
-  clipPrompt.disabled = !clip;
-  clipStartInput.disabled = !clip;
-  clipEndInput.disabled = !clip;
-  const limit = String(project.durationMs / 1000);
-  clipStartInput.max = limit;
-  clipEndInput.max = limit;
-  if (clip && document.activeElement !== clipStartInput) clipStartInput.value = secondsField(clip.startMs);
-  if (clip && document.activeElement !== clipEndInput) clipEndInput.value = secondsField(clip.endMs);
-  if (!clip) {
-    clipStartInput.value = "";
-    clipEndInput.value = "";
-  }
-  const pendingKind = runState.kind();
-  const pending = pendingKind !== null;
-  generateButton.disabled = pending || project.prompt.trim().length === 0;
-  generateButton.textContent = pendingKind === "create" ? "生成中" : project.code.trim() ? "重新生成" : "生成";
-  const clipEdit = panel === "clip";
-  reviseButton.disabled = pending || (clipEdit ? !clip || clip.prompt.trim().length === 0 : !point || point.prompt.trim().length === 0);
-  reviseButton.textContent =
-    pendingKind === "revise" || pendingKind === "revise-clip" || pendingKind === "queue"
-      ? "修改中"
-      : clipEdit
-        ? "修改片段"
-        : "修改";
-  const queueable = selectedQueueJobs(buildQueueJobs(project), selectedJobs);
-  runQueueButton.disabled = pending || queueable.length === 0;
-  runQueueButton.textContent = pendingKind === "queue" ? "排队中" : "一并发";
-  cancelRunButton.hidden = !pending;
-  cancelRunButton.disabled = !pending;
-  deleteButton.disabled = pending || (clipEdit ? !clip : !point);
-  if (panel !== "film") {
-    paintJobList(jobList, {
-      project,
-      selectedJobs,
-      pending,
-      runningJobKey: runState.runningJobKey(),
-      breakpointId,
-      clipId,
-      onSelectPoint: selectBreakpoint,
-      onSelectClip: focusClip,
-      onSelectionChange: paintInspector,
-    });
-  }
+  inspector.paint();
 }
 
 function syncPlayhead() {
@@ -406,8 +319,6 @@ function showFilm() {
   breakpointId = null;
   clipId = null;
   looping = false;
-  shownPointId = "";
-  shownClipId = "";
   timeline.paintPoints();
   timeline.paintClips();
   paintInspector();
@@ -417,7 +328,6 @@ function showPoint() {
   panel = "point";
   clipId = null;
   looping = false;
-  shownClipId = "";
   playing = false;
   lastTick = 0;
   timeline.paintPoints();
@@ -429,7 +339,6 @@ function showPoint() {
 function showClip() {
   panel = "clip";
   breakpointId = null;
-  shownPointId = "";
   playing = false;
   lastTick = 0;
   timeline.paintPoints();
@@ -469,7 +378,6 @@ function focusClip(id: string, timeMs: number | null) {
   panel = "clip";
   clipId = id;
   breakpointId = null;
-  shownPointId = "";
   cueId = null;
   if (timeMs !== null) playheadMs = timeMs;
   playing = false;
@@ -740,6 +648,68 @@ filmRun = createFilmRun({
   focusClip,
 });
 
+inspector = createInspector({
+  getProject: () => project,
+  setProject: (next) => {
+    project = next;
+  },
+  getPanel: () => panel,
+  getBreakpointId: () => breakpointId,
+  setBreakpointId: (id) => {
+    breakpointId = id;
+  },
+  getClipId: () => clipId,
+  setClipId: (id) => {
+    clipId = id;
+  },
+  getCueId: () => cueId,
+  setCueId: (id) => {
+    cueId = id;
+  },
+  getLooping: () => looping,
+  setLooping: (value) => {
+    looping = value;
+  },
+  setPlayheadMs: (ms) => {
+    playheadMs = ms;
+  },
+  selectedJobs,
+  runState,
+  filmPanel,
+  pointPanel,
+  clipPanel,
+  modeFilmButton,
+  modePointButton,
+  modeClipButton,
+  promptInput,
+  pointPrompt,
+  clipPrompt,
+  pointTime,
+  clipStartInput,
+  clipEndInput,
+  generateButton,
+  reviseButton,
+  runQueueButton,
+  cancelRunButton,
+  deleteButton,
+  loopButton,
+  jobPanel,
+  jobList,
+  persist,
+  syncProject,
+  setStatus,
+  invalidateRequests,
+  showFilm,
+  showPoint,
+  showClip,
+  selectBreakpoint,
+  focusClip,
+  deleteBreakpoint,
+  deleteClip,
+  startPlaying,
+});
+inspector.bind();
+
 playButton.addEventListener("click", () => {
   if (playing) stopPlaying();
   else startPlaying();
@@ -759,74 +729,12 @@ addClipButton.addEventListener("click", () => {
   }
   applyAddClip(span.startMs, span.endMs);
 });
-loopButton.addEventListener("click", () => {
-  if (!clipId) return;
-  looping = !looping;
-  if (!looping) {
-    paintInspector();
-    return;
-  }
-  const clip = selectedClip();
-  if (clip) playheadMs = clip.startMs;
-  paintInspector();
-  startPlaying();
-});
-deleteButton.addEventListener("click", () => {
-  if (panel === "clip" && clipId) deleteClip(clipId);
-  else if (breakpointId) deleteBreakpoint(breakpointId);
-});
-modeFilmButton.addEventListener("click", showFilm);
-modePointButton.addEventListener("click", showPoint);
-modeClipButton.addEventListener("click", showClip);
 track.addEventListener("pointerdown", timeline.onTrackPointerDown);
 track.addEventListener("dblclick", (event) => {
   const target = event.target;
   if (target instanceof Element && target.closest(".marker, .cue, .range")) return;
   applyAdd(timeline.timeFromClientX(event.clientX));
 });
-
-promptInput.addEventListener("input", () => {
-  if (promptInput.value.length > MAX_PROMPT_CHARS) promptInput.value = promptInput.value.slice(0, MAX_PROMPT_CHARS);
-  project = setPrompt(project, promptInput.value);
-  persist();
-  paintInspector();
-});
-
-pointPrompt.addEventListener("input", () => {
-  if (!breakpointId) return;
-  if (pointPrompt.value.length > MAX_PROMPT_CHARS) pointPrompt.value = pointPrompt.value.slice(0, MAX_PROMPT_CHARS);
-  project = setBreakpointPrompt(project, breakpointId, pointPrompt.value);
-  persist();
-  paintInspector();
-});
-
-clipPrompt.addEventListener("input", () => {
-  if (!clipId) return;
-  if (clipPrompt.value.length > MAX_PROMPT_CHARS) clipPrompt.value = clipPrompt.value.slice(0, MAX_PROMPT_CHARS);
-  project = setClipPrompt(project, clipId, clipPrompt.value);
-  persist();
-  paintInspector();
-});
-
-function commitClipEdge(edge: "start" | "end", input: HTMLInputElement) {
-  if (!clipId) return;
-  const timeMs = Math.round(Number(input.value) * 1000);
-  if (runState.kind() === "revise-clip" || runState.kind() === "queue") {
-    invalidateRequests();
-    setStatus("已取消进行中的修改（片段区间已变）", "info");
-  }
-  project = moveClipEdge(project, clipId, edge, timeMs);
-  const clip = selectedClip();
-  if (clip) {
-    input.value = secondsField(edge === "start" ? clip.startMs : clip.endMs);
-    playheadMs = edge === "start" ? clip.startMs : clip.endMs;
-  }
-  persist();
-  syncProject();
-}
-
-clipStartInput.addEventListener("change", () => commitClipEdge("start", clipStartInput));
-clipEndInput.addEventListener("change", () => commitClipEdge("end", clipEndInput));
 
 durationInput.addEventListener("change", () => {
   const result = setDuration(project, Number(durationInput.value) * 1000);
