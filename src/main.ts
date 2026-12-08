@@ -1,4 +1,4 @@
-import { ApiError, fetchSkills, fetchSkillsDir, requestFilm } from "./api";
+import { ApiError, abortFilmRequest, fetchSkills, fetchSkillsDir, requestFilm } from "./api";
 import { finalizeModelCode } from "./code";
 import { MAX_CUE_TITLE, MAX_PROMPT_CHARS, MAX_SKILLS, MIN_CLIP_MS, STAGE_WIDTH } from "./constants";
 import { finishedStatus, MISSING_API_KEY_MESSAGE } from "./messages";
@@ -188,8 +188,12 @@ function invalidateRequests() {
 
 function cancelPendingWork() {
   if (!pendingKind) return;
+  const kind = pendingKind;
+  const label = pendingLabel;
+  abortFilmRequest();
   invalidateRequests();
-  setStatus("已取消", "info");
+  if (kind === "queue" && label) setStatus(`已取消（${label}）`, "info");
+  else setStatus("已取消", "info");
   paintInspector();
 }
 let hasApiKey: boolean | null = null;

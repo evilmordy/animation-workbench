@@ -279,17 +279,31 @@ export async function fetchSkillsDir(): Promise<string> {
   }
 }
 
+let filmAbort: AbortController | null = null;
+
+export function abortFilmRequest() {
+  filmAbort?.abort();
+  filmAbort = null;
+}
+
 export async function requestFilm(input: GenerateRequest): Promise<FilmResult> {
   if (isDesktop()) return requestFilmDesktop(input);
+  abortFilmRequest();
+  const controller = new AbortController();
+  filmAbort = controller;
   let response: Response;
   try {
     response = await fetch("/api/generate", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
+      signal: controller.signal,
     });
-  } catch {
+  } catch (error) {
+    if (controller.signal.aborted) throw new ApiError("已取消", "cancelled");
     throw new ApiError("无法连接生成服务", "network");
+  } finally {
+    if (filmAbort === controller) filmAbort = null;
   }
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) throw failureMessage(payload, "生成失败");
