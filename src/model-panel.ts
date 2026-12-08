@@ -39,8 +39,9 @@ function looksLocal(baseUrl: string): boolean {
 
 export function mountModelPanel(onChange: (gate: ModelGate) => void, onUnreachable: () => void): ModelPanel {
   const chip = byId<HTMLButtonElement>("api-chip");
-  const pop = byId<HTMLDivElement>("api-pop");
-  const slot = byId<HTMLDivElement>("api-slot");
+  const layer = byId<HTMLDivElement>("settings-layer");
+  const panel = byId<HTMLDivElement>("settings-panel");
+  const closeButton = byId<HTMLButtonElement>("settings-close");
   const listEl = byId<HTMLDivElement>("provider-list");
   const form = byId<HTMLFormElement>("provider-form");
   const nameInput = byId<HTMLInputElement>("provider-name");
@@ -57,7 +58,6 @@ export function mountModelPanel(onChange: (gate: ModelGate) => void, onUnreachab
   let catalog: ProviderList = { activeId: "", providers: [] };
   let editingId = "";
   let busy = false;
-  let hold = false;
 
   function note(message: string, tone: "info" | "ok" | "error" | "") {
     noteEl.textContent = message;
@@ -136,22 +136,19 @@ export function mountModelPanel(onChange: (gate: ModelGate) => void, onUnreachab
 
   function open() {
     note("", "");
-    pop.hidden = false;
+    layer.hidden = false;
     chip.setAttribute("aria-expanded", "true");
-    hold = true;
-    queueMicrotask(() => {
-      hold = false;
-    });
     void refresh();
+    queueMicrotask(() => nameInput.focus());
   }
 
   function close() {
-    pop.hidden = true;
+    layer.hidden = true;
     chip.setAttribute("aria-expanded", "false");
   }
 
   function toggle() {
-    if (pop.hidden) open();
+    if (layer.hidden) open();
     else close();
   }
 
@@ -294,10 +291,12 @@ export function mountModelPanel(onChange: (gate: ModelGate) => void, onUnreachab
     event.stopPropagation();
     toggle();
   });
-  document.addEventListener("click", (event) => {
-    if (hold || pop.hidden) return;
-    if (event.target instanceof Node && slot.contains(event.target)) return;
-    close();
+  closeButton.addEventListener("click", () => close());
+  layer.addEventListener("click", (event) => {
+    if (event.target === layer) close();
+  });
+  panel.addEventListener("click", (event) => {
+    event.stopPropagation();
   });
 
   return { refresh, open, close, toggle };

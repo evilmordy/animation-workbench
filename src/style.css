@@ -118,27 +118,69 @@ button { cursor: pointer; }
   white-space: nowrap;
 }
 
-.api-pop {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 40;
-  width: 360px;
-  padding: 8px;
+.settings-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.settings-layer[hidden] {
+  display: none !important;
+}
+
+.settings-panel {
+  width: min(440px, 100%);
+  max-height: min(720px, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--well);
   color: var(--ink);
   border: 1px solid var(--line-strong);
-  border-radius: 3px;
+  border-radius: 4px;
   font-size: 12px;
   line-height: 1.35;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.settings-head {
+  flex: 0 0 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.settings-body {
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+
+.settings-section-title {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .provider-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 112px;
+  max-height: 160px;
   margin-bottom: 8px;
   overflow: auto;
 }
@@ -262,6 +304,105 @@ button { cursor: pointer; }
 
 .provider-note[data-tone="ok"] { color: var(--ok); }
 .provider-note[data-tone="error"] { color: var(--err); }
+
+.job-panel {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  max-height: 168px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.job-list {
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 6px 8px;
+}
+
+.job-list:empty::before {
+  content: "还没有断点或片段";
+  display: block;
+  padding: 8px 6px;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.job-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.job-row:hover,
+.job-row.is-selected {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.job-row.is-running {
+  box-shadow: inset 2px 0 0 var(--ok);
+}
+
+.job-check {
+  margin-top: 2px;
+}
+
+.job-meta {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.job-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 11px;
+}
+
+.job-kind {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.job-time {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", "Source Code Pro", monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-prompt {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-prompt.is-empty {
+  color: var(--faint);
+  font-style: italic;
+}
 
 .file-slot {
   display: flex;
