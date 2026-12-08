@@ -1,0 +1,210 @@
+import { STAGE_HEIGHT, STAGE_WIDTH } from "./constants";
+import type { Project } from "./types";
+
+export function buildFilmHtml(project: Project): string {
+  const durationMs = Math.max(0, Math.round(project.durationMs));
+  const codeLiteral = JSON.stringify(project.code ?? "");
+  return `<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>成片</title>
+    <style>
+      :root { color-scheme: dark; }
+      html, body {
+        margin: 0;
+        min-height: 100%;
+        background: #050505;
+        color: #f3f4f6;
+        font: 14px/1.4 "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        gap: 16px;
+        padding: 24px;
+        box-sizing: border-box;
+      }
+      #stage {
+        width: ${STAGE_WIDTH}px;
+        height: ${STAGE_HEIGHT}px;
+        max-width: 100%;
+        aspect-ratio: ${STAGE_WIDTH} / ${STAGE_HEIGHT};
+        overflow: hidden;
+        background: #050505;
+        border: 1px solid #2a2d33;
+        border-radius: 8px;
+      }
+      .root {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+      .note {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        text-align: center;
+        color: #ffb4a2;
+      }
+      .controls {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        width: min(100%, ${STAGE_WIDTH}px);
+      }
+      button {
+        appearance: none;
+        border: 1px solid #3a3f47;
+        background: #1c1f24;
+        color: inherit;
+        border-radius: 6px;
+        padding: 6px 12px;
+        cursor: pointer;
+      }
+      input[type="range"] { flex: 1; }
+      .mono { font-variant-numeric: tabular-nums; min-width: 5.5em; }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <div class="controls">
+      <button id="play" type="button">播放</button>
+      <input id="seek" type="range" min="0" max="${durationMs}" value="0" step="1" />
+      <span id="time" class="mono">0:00.0</span>
+    </div>
+    <script type="module">
+      import { animate, createTimeline, stagger } from "https://cdn.jsdelivr.net/npm/animejs@4.5.0/+esm";
+
+      const durationMs = ${durationMs};
+      const code = ${codeLiteral};
+      const stage = document.getElementById("stage");
+      const playButton = document.getElementById("play");
+      const seekInput = document.getElementById("seek");
+      const timeLabel = document.getElementById("time");
+
+      function formatTime(ms) {
+        const total = Math.max(0, Math.round(ms));
+        const minutes = Math.floor(total / 60000);
+        const seconds = Math.floor((total % 60000) / 1000);
+        const tenths = Math.floor((total % 1000) / 100);
+        return minutes + ":" + String(seconds).padStart(2, "0") + "." + tenths;
+      }
+
+      function showNote(message) {
+        stage.replaceChildren();
+        const note = document.createElement("p");
+        note.className = "note";
+        note.textContent = message;
+        stage.append(note);
+      }
+
+      function remember(created, value) {
+        if (Array.isArray(value)) {
+          value.forEach((item) => remember(created, item));
+          return;
+        }
+        if (!value || typeof value !== "object") return;
+        if (typeof value.seek !== "function" || typeof value.pause !== "function") return;
+        if (created.includes(value)) return;
+        value.pause();
+        created.push(value);
+      }
+
+      function mount(codeText) {
+        const root = document.createElement("div");
+        root.className = "root";
+        stage.replaceChildren(root);
+        const created = [];
+        const animateTracked = (targets, parameters) => {
+          const animation = animate(targets, { ...parameters, autoplay: false });
+          animation.pause();
+          remember(created, animation);
+          return animation;
+        };
+        const timelineTracked = (parameters) => {
+          const timeline = createTimeline({ ...(parameters ?? {}), autoplay: false });
+          timeline.pause();
+          remember(created, timeline);
+          return timeline;
+        };
+        const fn = new Function(
+          "root",
+          "duration",
+          "animate",
+          "createTimeline",
+          "stagger",
+          '"use strict";\\n' + codeText,
+        );
+        remember(created, fn(root, durationMs, animateTracked, timelineTracked, stagger));
+        return (ms) => {
+          const time = Math.max(0, Math.min(durationMs, ms));
+          for (const item of created) item.seek(time, true);
+        };
+      }
+
+      let seek = () => {};
+      let playing = false;
+      let playhead = 0;
+      let last = 0;
+      let raf = 0;
+
+      function paint() {
+        seekInput.value = String(playhead);
+        timeLabel.textContent = formatTime(playhead);
+        seek(playhead);
+      }
+
+      function stop() {
+        playing = false;
+        playButton.textContent = "播放";
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+      }
+
+      function tick(now) {
+        if (!playing) return;
+        playhead = Math.min(durationMs, playhead + (now - last));
+        last = now;
+        paint();
+        if (playhead >= durationMs) {
+          stop();
+          return;
+        }
+        raf = requestAnimationFrame(tick);
+      }
+
+      try {
+        if (!code.trim()) showNote("还没有成片代码");
+        else seek = mount(code);
+      } catch (error) {
+        showNote(error instanceof Error ? error.message : "运行失败");
+      }
+      paint();
+
+      playButton.addEventListener("click", () => {
+        if (playing) {
+          stop();
+          return;
+        }
+        if (playhead >= durationMs) playhead = 0;
+        playing = true;
+        playButton.textContent = "暂停";
+        last = performance.now();
+        raf = requestAnimationFrame(tick);
+      });
+      seekInput.addEventListener("input", () => {
+        stop();
+        playhead = Number(seekInput.value) || 0;
+        paint();
+      });
+    </script>
+  </body>
+</html>
+`;
+}

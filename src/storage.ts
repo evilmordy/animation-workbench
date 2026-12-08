@@ -3,6 +3,14 @@ import { createDefaultProject, parseProject } from "./model";
 import { invokeCommand, readFailure } from "./tauri";
 import type { Project } from "./types";
 
+export type WorkspaceFile = {
+  path: string;
+  kind: string;
+  text?: string | null;
+  base64?: string | null;
+  mime?: string | null;
+};
+
 export function loadProject(): Project {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -64,6 +72,15 @@ export function clearDesktopProject(): Promise<void> {
   return task;
 }
 
+export async function getWorkspacePath(): Promise<string | null> {
+  try {
+    const info = await invokeCommand<{ path: string | null }>("workspace_info");
+    return info.path ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function openDesktopFile(): Promise<Project | null> {
   let content: string | null;
   try {
@@ -97,5 +114,21 @@ export async function saveDesktopFile(project: Project, saveAs: boolean): Promis
     });
   } catch (error) {
     throw commandError(error, "无法保存");
+  }
+}
+
+export async function exportDesktopFilm(html: string): Promise<string | null> {
+  try {
+    return await invokeCommand<string | null>("export_film_html", { content: html });
+  } catch (error) {
+    throw commandError(error, "无法导出");
+  }
+}
+
+export async function readWorkspaceFile(relativePath: string): Promise<WorkspaceFile> {
+  try {
+    return await invokeCommand<WorkspaceFile>("read_workspace_file", { relativePath });
+  } catch (error) {
+    throw commandError(error, "无法读取");
   }
 }

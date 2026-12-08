@@ -15,11 +15,14 @@
     "allow-load-autosave",
     "allow-autosave-project",
     "allow-clear-autosave",
+    "allow-workspace-info",
     "allow-open-project",
     "allow-accept-opened",
     "allow-discard-opened",
     "allow-save-project",
     "allow-save-project-as",
+    "allow-export-film-html",
+    "allow-read-workspace-file",
     "allow-list-skills",
     "allow-skills-dir"
   ]
