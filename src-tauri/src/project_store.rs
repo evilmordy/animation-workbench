@@ -3,8 +3,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub const MAX_PROJECT_BYTES: usize = 4_194_304;
+pub const MAX_RECENT_WORKSPACES: usize = 5;
 const AUTOSAVE_NAME: &str = "project.json";
 const LAST_WORKSPACE_NAME: &str = "last_workspace.txt";
+const RECENT_WORKSPACES_NAME: &str = "recent_workspaces.json";
 const MIN_DURATION_MS: i64 = 2_000;
 const MAX_DURATION_MS: i64 = 180_000;
 
@@ -14,6 +16,10 @@ pub fn autosave_path(app_data_dir: &Path) -> PathBuf {
 
 pub fn last_workspace_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join(LAST_WORKSPACE_NAME)
+}
+
+pub fn recent_workspaces_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join(RECENT_WORKSPACES_NAME)
 }
 
 /// 最小结构校验：不只检查是 object。
@@ -157,19 +163,99 @@ pub fn read_last_workspace(app_data_dir: &Path) -> io::Result<Option<PathBuf>> {
 pub fn write_last_workspace(app_data_dir: &Path, dir: &Path) -> io::Result<()> {
     let path = last_workspace_path(app_data_dir);
     let text = format!("{}\n", dir.display());
-    write_bytes_atomic(path.as_path(), text.as_bytes())
+    write_bytes_atomic(path.as_path(), text.as_bytes())?;
+    push_recent_workspace(app_data_dir, dir)
 }
 
 pub fn clear_last_workspace(app_data_dir: &Path) -> io::Result<()> {
     remove_file_if_exists(&last_workspace_path(app_data_dir))
 }
 
+pub fn read_recent_workspaces(app_data_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let path = recent_workspaces_path(app_data_dir);
+    match fs::read_to_string(&path) {
+        Ok(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(Vec::new());
+            }
+            let value: serde_json::Value = serde_json::from_str(trimmed)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            let Some(items) = value.as_array() else {
+                return Ok(Vec::new());
+            };
+            let mut out = Vec::new();
+            for item in items {
+                let Some(raw) = item.as_str() else {
+                    continue;
+                };
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let candidate = PathBuf::from(trimmed);
+                if out.iter().any(|existing| existing == &candidate) {
+                    continue;
+                }
+                out.push(candidate);
+                if out.len() >= MAX_RECENT_WORKSPACES {
+                    break;
+                }
+            }
+            Ok(out)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn write_recent_workspaces(app_data_dir: &Path, dirs: &[PathBuf]) -> io::Result<()> {
+    let mut unique = Vec::new();
+    for dir in dirs {
+        if unique.iter().any(|existing| existing == dir) {
+            continue;
+        }
+        unique.push(dir.clone());
+        if unique.len() >= MAX_RECENT_WORKSPACES {
+            break;
+        }
+    }
+    let payload: Vec<String> = unique
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    let encoded = serde_json::to_string_pretty(&payload)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    write_bytes_atomic(recent_workspaces_path(app_data_dir).as_path(), encoded.as_bytes())
+}
+
+pub fn push_recent_workspace(app_data_dir: &Path, dir: &Path) -> io::Result<()> {
+    let mut recent = read_recent_workspaces(app_data_dir)?;
+    recent.retain(|existing| existing != dir);
+    recent.insert(0, dir.to_path_buf());
+    if recent.len() > MAX_RECENT_WORKSPACES {
+        recent.truncate(MAX_RECENT_WORKSPACES);
+    }
+    write_recent_workspaces(app_data_dir, &recent)
+}
+
+pub fn remove_recent_workspace(app_data_dir: &Path, dir: &Path) -> io::Result<()> {
+    let mut recent = read_recent_workspaces(app_data_dir)?;
+    let before = recent.len();
+    recent.retain(|existing| existing != dir);
+    if recent.len() == before {
+        return Ok(());
+    }
+    write_recent_workspaces(app_data_dir, &recent)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         autosave_path, clear_last_workspace, last_workspace_path, parse_project_json,
-        read_last_workspace, read_optional, remove_file_if_exists, validate_project_json,
-        write_json_atomic, write_last_workspace,
+        push_recent_workspace, read_last_workspace, read_optional, read_recent_workspaces,
+        remove_file_if_exists, remove_recent_workspace, validate_project_json, write_json_atomic,
+        write_last_workspace,
     };
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -263,8 +349,37 @@ mod tests {
             read_last_workspace(&dir).expect("read"),
             Some(workspace.clone())
         );
+        assert_eq!(
+            read_recent_workspaces(&dir).expect("recent"),
+            vec![workspace.clone()]
+        );
         clear_last_workspace(&dir).expect("clear");
         assert_eq!(read_last_workspace(&dir).expect("cleared"), None);
+        assert_eq!(
+            read_recent_workspaces(&dir).expect("recent kept"),
+            vec![workspace]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_workspaces_keep_five_newest_first() {
+        let dir = scratch();
+        let mut paths = Vec::new();
+        for index in 0..7 {
+            let workspace = dir.join(format!("ws{index}"));
+            fs::create_dir_all(&workspace).expect("workspace");
+            push_recent_workspace(&dir, &workspace).expect("push");
+            paths.push(workspace);
+        }
+        let recent = read_recent_workspaces(&dir).expect("read");
+        assert_eq!(recent.len(), 5);
+        assert_eq!(recent[0], paths[6]);
+        assert_eq!(recent[4], paths[2]);
+        remove_recent_workspace(&dir, &paths[6]).expect("remove");
+        let recent = read_recent_workspaces(&dir).expect("after remove");
+        assert_eq!(recent[0], paths[5]);
+        assert_eq!(recent.len(), 4);
         let _ = fs::remove_dir_all(&dir);
     }
 }

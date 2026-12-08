@@ -15,6 +15,8 @@ fn main() {
             "clear_autosave",
             "workspace_info",
             "restore_last_workspace",
+            "list_recent_workspaces",
+            "open_recent_workspace",
             "open_project",
             "accept_opened",
             "discard_opened",

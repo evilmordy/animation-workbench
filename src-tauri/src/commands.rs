@@ -59,6 +59,13 @@ pub struct RestoreWorkspace {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RecentWorkspace {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkspaceFile {
     pub path: String,
     pub kind: String,
@@ -795,6 +802,81 @@ pub fn restore_last_workspace(
         path: dir.display().to_string(),
         name: workspace_name(&dir),
     }))
+}
+
+#[tauri::command]
+pub fn list_recent_workspaces(app: tauri::AppHandle) -> Result<Vec<RecentWorkspace>, CommandError> {
+    let root = app_dir(&app)?;
+    let recent = project_store::read_recent_workspaces(&root)
+        .map_err(|_| CommandError::new("无法读取最近工作区", "io"))?;
+    let mut out = Vec::new();
+    let mut stale = Vec::new();
+    for dir in recent {
+        if dir.is_dir() {
+            out.push(RecentWorkspace {
+                path: dir.display().to_string(),
+                name: workspace_name(&dir),
+            });
+        } else {
+            stale.push(dir);
+        }
+    }
+    for dir in stale {
+        let _ = project_store::remove_recent_workspace(&root, &dir);
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn open_recent_workspace(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    path: String,
+) -> Result<RestoreWorkspace, CommandError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(CommandError::new("工作区路径为空", "bad_request"));
+    }
+    let dir = PathBuf::from(trimmed);
+    let root = app_dir(&app)?;
+    if !dir.is_dir() {
+        let _ = project_store::remove_recent_workspace(&root, &dir);
+        if project_store::read_last_workspace(&root)
+            .ok()
+            .flatten()
+            .as_ref()
+            == Some(&dir)
+        {
+            forget_workspace(&app);
+        }
+        return Err(CommandError::new(
+            format!("工作区已失效，已从最近列表移除：{}", dir.display()),
+            "missing_workspace",
+        ));
+    }
+    let project = project_path_in(&dir);
+    let text = if project.is_file() {
+        let text = match project_store::read_text(&project) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(CommandError::new("项目文件太大", "too_large"));
+            }
+            Err(_) => return Err(CommandError::new("无法读取项目文件", "io")),
+        };
+        project_store::validate_project_json(&text).map_err(|message| {
+            CommandError::new(format!("项目文件格式不对：{message}"), "bad_project")
+        })?;
+        text
+    } else {
+        EMPTY_PROJECT.to_string()
+    };
+    set_workspace(&session, dir.clone());
+    remember_workspace(&app, &dir);
+    Ok(RestoreWorkspace {
+        content: text,
+        path: dir.display().to_string(),
+        name: workspace_name(&dir),
+    })
 }
 
 #[tauri::command]
