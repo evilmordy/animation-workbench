@@ -1219,6 +1219,33 @@ textarea:focus-visible {
   border-bottom: 1px solid var(--line);
 }
 
+.recent-workspaces {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 8px;
+}
+
+.recent-workspaces[hidden] {
+  display: none;
+}
+
+.recent-workspace {
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.recent-workspace:hover {
+  color: var(--text);
+  border-color: var(--muted);
+}
+
 .workspace-path-line {
   margin: 0 0 8px;
   color: var(--muted);
