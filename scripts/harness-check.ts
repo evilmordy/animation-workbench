@@ -28,6 +28,7 @@ const FILM = [
   "const tl = createTimeline({ autoplay: false });",
   'tl.add(box, { x: 460, duration: 900, ease: "outCubic" }, 400);',
   "tl.add(label, { opacity: [0, 1], duration: 400 }, 200);",
+  'tl.add(label, { opacity: 0, duration: 400 }, 10000);',
   "return tl;",
 ].join("\n");
 
@@ -50,7 +51,7 @@ function reviseInput(code = FILM): GenerateRequest {
   };
 }
 
-function fenced(code: string, cues = '[{"timeMs":0,"title":"开场"}]'): string {
+function fenced(code: string, cues = '[{"timeMs":0,"title":"开场"},{"timeMs":10000,"title":"收尾"}]'): string {
   return `\`\`\`js\n${code}\n\`\`\`\n\`\`\`json\n${cues}\n\`\`\``;
 }
 
@@ -117,7 +118,7 @@ await check("create passes on the first step", async () => {
   if (!result.ok) return;
   assert(result.steps === 1 && result.mode === "create", "create meta");
   assert(result.code === FILM, "create code");
-  assert(result.cues?.length === 1 && result.cues[0]?.title === "开场", "create cues");
+  assert(result.cues?.length === 2 && result.cues[0]?.title === "开场", "create cues");
   assert(model.calls() === 1, "create calls");
   assert(model.seen[0]?.[0]?.content.includes("<<<<<<< SEARCH"), "system asks for patches");
 });
@@ -125,7 +126,7 @@ await check("create passes on the first step", async () => {
 await check("revise patch passes on the first step", async () => {
   const before = reviseInput();
   const model = scripted([
-    patch(LINE, FASTER, '[{"timeMs":0,"title":"开场"},{"timeMs":400,"title":"滑过"}]') +
+    patch(LINE, FASTER, '[{"timeMs":0,"title":"开场"},{"timeMs":400,"title":"滑过"},{"timeMs":10000,"title":"收尾"}]') +
       "\n" +
       patch('label.textContent = "开场";', 'label.textContent = "滑过";'),
   ]);
@@ -349,4 +350,30 @@ await check("status copy stays short", () => {
   assert(finishedStatus("revise-clip", 2) === "已修改片段 · 2 步", "clip twice");
 });
 
+await check("timeline coverage rejects early cues then accepts a spread film", async () => {
+  const early = fenced(FILM, '[{"timeMs":0,"title":"开场"},{"timeMs":2000,"title":"前段"}]');
+  const good = fenced(FILM);
+  const model = scripted([early, good]);
+  const result = await runHarness(createInput(), model.complete);
+  assert(result.ok && result.steps === 2, "coverage repaired");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("参考分割"), "coverage observation");
+});
+
+await check("timeline coverage rejects short add positions", async () => {
+  const short = [
+    'const box = document.createElement("div");',
+    "root.appendChild(box);",
+    "const tl = createTimeline({ autoplay: false });",
+    'tl.add(box, { x: 40, duration: 400 }, 200);',
+    "return tl;",
+  ].join("\n");
+  const model = scripted([fenced(short, "[]"), fenced(FILM, "[]")]);
+  const result = await runHarness(createInput(), model.complete);
+  assert(result.ok && result.steps === 2, "short timeline repaired");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("时间轴"), "short timeline observation");
+});
+
 console.log("harness-check ok");
+
