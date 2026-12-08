@@ -1,7 +1,7 @@
 import { ApiError, abortFilmRequest, fetchSkills, fetchSkillsDir, requestFilm } from "./api";
 import { finalizeModelCode } from "./code";
 import { MAX_CUE_TITLE, MAX_PROMPT_CHARS, MAX_SKILLS, MIN_CLIP_MS, STAGE_WIDTH } from "./constants";
-import { finishedStatus, MISSING_API_KEY_MESSAGE } from "./messages";
+import { finishedStatus } from "./messages";
 import { mountModelPanel } from "./model-panel";
 import {
   addBreakpoint,
@@ -42,46 +42,21 @@ import {
   openRecentWorkspace,
   openWorkspaceFile,
   openWorkspaceRoot,
+  parentWorkspaceDir,
   readWorkspaceFile,
   restoreLastWorkspace,
   saveDesktopFile,
   saveDesktopProject,
   saveProject,
+  workspaceKindLabel,
   type RecentWorkspace,
   type WorkspaceEntry,
 } from "./storage";
+import { byId, blocksShortcut, idKey, surfaceMessage } from "./dom";
+import { advancePlayhead, playheadForStart } from "./playback";
 import { isDesktop } from "./tauri";
-import { formatTime } from "./time";
+import { formatRulerMark, formatTime, secondsField } from "./time";
 import type { Clip, CueDraft, HostToPreview, PreviewToHost, Project } from "./types";
-
-function byId<T extends HTMLElement>(id: string): T {
-  const node = document.querySelector<T>(`#${id}`);
-  if (!node) throw new Error(`页面缺少 #${id}`);
-  return node;
-}
-
-function blocksShortcut(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable || target.closest("button, a, select")) return true;
-  if (target instanceof HTMLTextAreaElement) return true;
-  return target instanceof HTMLInputElement && target.type !== "range";
-}
-
-function surfaceMessage(message: string): string {
-  if (
-    message === MISSING_API_KEY_MESSAGE ||
-    message.includes("DEEPSEEK_API_KEY") ||
-    message.includes("AWB_VISION_API_KEY") ||
-    message.includes("pnpm")
-  ) {
-    return "未配置 API";
-  }
-  return message;
-}
-
-function idKey(ids: string[]): string {
-  return [...ids].sort().join("|");
-}
 
 const frame = byId<HTMLDivElement>("frame");
 const stageViewParent = frame.parentElement;
@@ -363,14 +338,6 @@ function sendTime() {
   post({ type: "time", timeMs: playheadMs });
 }
 
-function formatRulerMark(ms: number, major: number): string {
-  if (major < 1000) return formatTime(ms);
-  const totalSeconds = Math.round(ms / 1000);
-  const seconds = totalSeconds % 60;
-  const minutes = Math.floor(totalSeconds / 60);
-  return `${minutes}:${String(seconds).padStart(2, "0")}`;
-}
-
 function paintRuler() {
   const width = track.clientWidth;
   const duration = project.durationMs;
@@ -429,10 +396,6 @@ function paintPoints() {
     node.setAttribute("aria-pressed", point.id === breakpointId ? "true" : "false");
     node.setAttribute("aria-label", `断点 ${formatTime(point.timeMs)}`);
   }
-}
-
-function secondsField(ms: number): string {
-  return String(Math.round(ms) / 1000);
 }
 
 function selectedClip(): Clip | null {
@@ -1046,33 +1009,17 @@ function tick(now: number) {
   raf = 0;
   if (!playing) return;
   const range = activeRange();
-  if (lastTick) playheadMs += now - lastTick;
+  const delta = lastTick ? now - lastTick : 0;
   lastTick = now;
-  if (range) {
-    if (playheadMs >= range.endMs) {
-      if (looping) playheadMs = range.startMs;
-      else {
-        playheadMs = range.endMs;
-        playing = false;
-      }
-    } else if (playheadMs < range.startMs) {
-      playheadMs = range.startMs;
-    }
-  } else if (playheadMs >= project.durationMs) {
-    playheadMs = project.durationMs;
-    playing = false;
-  }
+  const advanced = advancePlayhead(playheadMs, delta, project.durationMs, range, looping);
+  playheadMs = advanced.playheadMs;
+  playing = advanced.playing;
   syncPlayhead();
   if (playing) raf = requestAnimationFrame(tick);
 }
 
 function startPlaying() {
-  const range = activeRange();
-  if (range) {
-    if (playheadMs < range.startMs || playheadMs >= range.endMs) playheadMs = range.startMs;
-  } else if (playheadMs >= project.durationMs) {
-    playheadMs = 0;
-  }
+  playheadMs = playheadForStart(playheadMs, project.durationMs, activeRange());
   playing = true;
   lastTick = 0;
   if (!raf) raf = requestAnimationFrame(tick);
@@ -1611,14 +1558,6 @@ function setWorkspaceNote(message: string, tone: "info" | "ok" | "error" | "" = 
   else delete workspaceNote.dataset.tone;
 }
 
-function parentWorkspaceDir(dir: string): string {
-  const parts = dir.split('/').filter(Boolean);
-  parts.pop();
-  return parts.join('/');
-}
-
-
-
 function activePromptField(): HTMLTextAreaElement {
   if (panel === "point") return pointPrompt;
   if (panel === "clip") return clipPrompt;
@@ -1638,17 +1577,6 @@ function insertWorkspacePathIntoPrompt(relativePath: string) {
   field.setSelectionRange(caret, caret);
   field.dispatchEvent(new Event("input", { bubbles: true }));
   setWorkspaceNote(`已插入到 Prompt：${snippet}`, "ok");
-}
-
-function workspaceKindLabel(entry: WorkspaceEntry): string {
-  if (entry.kind === "dir") return "目录";
-  const kind = entry.fileKind || "文件";
-  if (entry.name === "film.html") return "成片";
-  if (entry.name === "project.json") return "项目";
-  if (kind === "image") return "图片";
-  if (kind === "json") return "JSON";
-  if (kind === "text") return "文本";
-  return kind;
 }
 
 async function openExportedFilm() {

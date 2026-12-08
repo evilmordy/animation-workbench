@@ -22,6 +22,23 @@ export type WorkspaceEntry = {
   sizeBytes?: number | null;
 };
 
+export function parentWorkspaceDir(dir: string): string {
+  const parts = dir.split("/").filter(Boolean);
+  parts.pop();
+  return parts.join("/");
+}
+
+export function workspaceKindLabel(entry: WorkspaceEntry): string {
+  if (entry.kind === "dir") return "目录";
+  const kind = entry.fileKind || "文件";
+  if (entry.name === "film.html") return "成片";
+  if (entry.name === "project.json") return "项目";
+  if (kind === "image") return "图片";
+  if (kind === "json") return "JSON";
+  if (kind === "text") return "文本";
+  return kind;
+}
+
 export function loadProject(): Project {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -83,14 +100,6 @@ export function clearDesktopProject(): Promise<void> {
   return task;
 }
 
-export async function getWorkspacePath(): Promise<string | null> {
-  try {
-    const info = await invokeCommand<{ path: string | null; name?: string | null }>("workspace_info");
-    return info.path ?? null;
-  } catch {
-    return null;
-  }
-}
 
 export async function getWorkspaceInfo(): Promise<{ path: string | null; name: string | null }> {
   try {
