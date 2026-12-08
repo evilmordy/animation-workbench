@@ -1940,6 +1940,12 @@ window.addEventListener("keydown", (event) => {
     void onSaveProject(false);
     return;
   }
+  if ((event.key === "o" || event.key === "O") && (event.ctrlKey || event.metaKey)) {
+    if (!desktop || !desktopReady) return;
+    event.preventDefault();
+    void onOpenProject();
+    return;
+  }
   if (event.key === " " || event.code === "Space") {
     if (blocksShortcut(event.target)) return;
     event.preventDefault();
