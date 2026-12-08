@@ -3,47 +3,92 @@ use crate::film::CueDraft;
 pub const MIN_COVERAGE_RATIO: f64 = 0.8;
 
 fn strip_comments_and_strings(code: &str) -> String {
-    let bytes = code.as_bytes();
     let mut out = String::with_capacity(code.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        let next = bytes.get(index + 1).copied().unwrap_or(0);
-        if byte == b'/' && next == b'/' {
-            index += 2;
-            while index < bytes.len() && bytes[index] != b'\n' {
-                index += 1;
-            }
-            out.push(' ');
-            continue;
-        }
-        if byte == b'/' && next == b'*' {
-            index += 2;
-            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
-                index += 1;
-            }
-            index = (index + 2).min(bytes.len());
-            out.push(' ');
-            continue;
-        }
-        if byte == b'\'' || byte == b'"' || byte == b'`' {
-            let quote = byte;
-            index += 1;
-            while index < bytes.len() && bytes[index] != quote {
-                if bytes[index] == b'\\' {
-                    index += 2;
-                } else {
-                    index += 1;
+    let mut chars = code.chars().peekable();
+    while let Some(char) = chars.next() {
+        if char == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if next == '\n' {
+                    break;
                 }
             }
-            if index < bytes.len() {
-                index += 1;
+            out.push(' ');
+            continue;
+        }
+        if char == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if next == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
             }
             out.push(' ');
             continue;
         }
-        out.push(byte as char);
-        index += 1;
+        if char == '\'' || char == '"' || char == '`' {
+            let quote = char;
+            while let Some(next) = chars.next() {
+                if next == '\\' {
+                    let _ = chars.next();
+                    continue;
+                }
+                if next == quote {
+                    break;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        out.push(char);
+    }
+    out
+}
+
+fn strip_comments_keep_strings(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut chars = code.chars().peekable();
+    while let Some(char) = chars.next() {
+        if char == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if next == '\n' {
+                    break;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        if char == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if next == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        if char == '\'' || char == '"' || char == '`' {
+            let quote = char;
+            out.push(char);
+            while let Some(next) = chars.next() {
+                out.push(next);
+                if next == '\\' {
+                    if let Some(escaped) = chars.next() {
+                        out.push(escaped);
+                    }
+                    continue;
+                }
+                if next == quote {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(char);
     }
     out
 }
@@ -57,7 +102,8 @@ fn has_word(haystack: &str, word: &str) -> bool {
     let mut index = 0;
     while index + needle.len() <= bytes.len() {
         if &bytes[index..index + needle.len()] == needle {
-            let before = index == 0 || !bytes[index - 1].is_ascii_alphanumeric() && bytes[index - 1] != b'_';
+            let before = index == 0
+                || (!bytes[index - 1].is_ascii_alphanumeric() && bytes[index - 1] != b'_');
             let after = index + needle.len() == bytes.len()
                 || (!bytes[index + needle.len()].is_ascii_alphanumeric()
                     && bytes[index + needle.len()] != b'_');
@@ -70,24 +116,281 @@ fn has_word(haystack: &str, word: &str) -> bool {
     false
 }
 
-fn parse_u64_digits(bytes: &[u8], start: usize) -> Option<(u64, usize)> {
-    if start >= bytes.len() || !bytes[start].is_ascii_digit() {
+fn parse_u64_digits(text: &str) -> Option<u64> {
+    let trimmed = text.trim();
+    if trimmed.len() < 2 || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let mut index = start;
-    let mut value: u64 = 0;
-    while index < bytes.len() && bytes[index].is_ascii_digit() {
-        value = value.saturating_mul(10).saturating_add((bytes[index] - b'0') as u64);
-        index += 1;
-    }
-    if index - start < 2 {
-        return None;
-    }
-    Some((value, index))
+    trimmed.parse().ok()
 }
 
-/// 从 createTimeline / .add 的绝对位置与 duration 字面量估计最晚时刻。
-pub fn scan_timeline_extent_ms(code: &str) -> Option<i64> {
+#[derive(Debug)]
+enum Position {
+    Abs(u64),
+    Rel(i64),
+    Unknown,
+}
+
+fn parse_position_literal(raw: &str) -> Position {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Position::Unknown;
+    }
+    if let Some(value) = parse_u64_digits(text) {
+        return Position::Abs(value);
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2 {
+        let quote = bytes[0];
+        if (quote == b'\'' || quote == b'"' || quote == b'`') && *bytes.last().unwrap_or(&0) == quote {
+            let inner = text[1..text.len() - 1].trim();
+            return parse_rel_inner(inner);
+        }
+    }
+    parse_rel_inner(text)
+}
+
+fn parse_rel_inner(inner: &str) -> Position {
+    let trimmed = inner.trim();
+    if let Some(rest) = trimmed.strip_prefix("+=") {
+        return match parse_u64_digits(rest.trim()) {
+            Some(value) => Position::Rel(value as i64),
+            None => Position::Unknown,
+        };
+    }
+    if let Some(rest) = trimmed.strip_prefix("-=") {
+        return match parse_u64_digits(rest.trim()) {
+            Some(value) => Position::Rel(-(value as i64)),
+            None => Position::Unknown,
+        };
+    }
+    Position::Unknown
+}
+
+fn duration_in_args(args: &str) -> u64 {
+    let bytes = args.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if args[index..].starts_with("duration") {
+            let after = index + "duration".len();
+            if after < bytes.len()
+                && (bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_')
+            {
+                index += 1;
+                continue;
+            }
+            let mut look = after;
+            while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                look += 1;
+            }
+            if look < bytes.len() && bytes[look] == b':' {
+                look += 1;
+                while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                    look += 1;
+                }
+                let start = look;
+                while look < bytes.len() && bytes[look].is_ascii_digit() {
+                    look += 1;
+                }
+                if look - start >= 2 {
+                    if let Ok(value) = args[start..look].parse::<u64>() {
+                        return value;
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+    0
+}
+
+fn extract_add_arg_lists(text: &str) -> Option<Vec<String>> {
+    let mut args = Vec::new();
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let Some(rel) = text[index..].find(".add") else {
+            break;
+        };
+        let at = index + rel;
+        let mut cursor = at + 4;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b'(' {
+            index = at + 4;
+            continue;
+        }
+        cursor += 1;
+        let start = cursor;
+        let mut depth = 1i32;
+        let mut mode = 0u8; // 0 code, 1 single, 2 double, 3 template
+        while cursor < bytes.len() && depth > 0 {
+            let byte = bytes[cursor];
+            if mode == 1 || mode == 2 {
+                let quote = if mode == 1 { b'\'' } else { b'"' };
+                if byte == b'\\' {
+                    cursor += 2;
+                    continue;
+                }
+                if byte == quote {
+                    mode = 0;
+                }
+                cursor += 1;
+                continue;
+            }
+            if mode == 3 {
+                if byte == b'\\' {
+                    cursor += 2;
+                    continue;
+                }
+                if byte == b'`' {
+                    mode = 0;
+                    cursor += 1;
+                    continue;
+                }
+                cursor += 1;
+                continue;
+            }
+            if byte == b'\'' || byte == b'"' || byte == b'`' {
+                mode = match byte {
+                    b'\'' => 1,
+                    b'"' => 2,
+                    _ => 3,
+                };
+                cursor += 1;
+                continue;
+            }
+            if byte == b'(' || byte == b'{' || byte == b'[' {
+                depth += 1;
+                cursor += 1;
+                continue;
+            }
+            if byte == b')' || byte == b'}' || byte == b']' {
+                depth -= 1;
+                cursor += 1;
+                continue;
+            }
+            cursor += 1;
+        }
+        if depth != 0 {
+            return None;
+        }
+        args.push(text[start..cursor - 1].to_string());
+        index = cursor;
+    }
+    Some(args)
+}
+
+fn split_top_level_args(args: &str) -> Option<Vec<&str>> {
+    let mut parts = Vec::new();
+    let bytes = args.as_bytes();
+    let mut start = 0usize;
+    let mut depth = 0i32;
+    let mut mode = 0u8;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if mode == 1 || mode == 2 {
+            let quote = if mode == 1 { b'\'' } else { b'"' };
+            if byte == b'\\' {
+                index += 2;
+                continue;
+            }
+            if byte == quote {
+                mode = 0;
+            }
+            index += 1;
+            continue;
+        }
+        if mode == 3 {
+            if byte == b'\\' {
+                index += 2;
+                continue;
+            }
+            if byte == b'`' {
+                mode = 0;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'\'' || byte == b'"' || byte == b'`' {
+            mode = match byte {
+                b'\'' => 1,
+                b'"' => 2,
+                _ => 3,
+            };
+            index += 1;
+            continue;
+        }
+        if byte == b'(' || byte == b'{' || byte == b'[' {
+            depth += 1;
+            index += 1;
+            continue;
+        }
+        if byte == b')' || byte == b'}' || byte == b']' {
+            depth -= 1;
+            if depth < 0 {
+                return None;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b',' && depth == 0 {
+            parts.push(&args[start..index]);
+            start = index + 1;
+        }
+        index += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    parts.push(&args[start..]);
+    Some(parts)
+}
+
+fn scan_relative_extent_ms(code: &str) -> Option<i64> {
+    if !has_word(code, "createTimeline") && !code.contains(".add") {
+        return None;
+    }
+    let text = strip_comments_keep_strings(code);
+    let lists = extract_add_arg_lists(&text)?;
+    if lists.is_empty() {
+        return None;
+    }
+    let mut cursor: i64 = 0;
+    let mut max_end: i64 = 0;
+    let mut saw = false;
+    for list in lists {
+        let parts = split_top_level_args(&list)?;
+        if parts.is_empty() {
+            return None;
+        }
+        let duration = duration_in_args(&list) as i64;
+        let position_raw = if parts.len() >= 3 {
+            parts[parts.len() - 1]
+        } else {
+            ""
+        };
+        match parse_position_literal(position_raw) {
+            Position::Unknown => return None,
+            Position::Abs(value) => cursor = value as i64,
+            Position::Rel(delta) => cursor = (cursor + delta).max(0),
+        }
+        let end = cursor + duration;
+        if end > max_end {
+            max_end = end;
+        }
+        saw = true;
+    }
+    if saw {
+        Some(max_end)
+    } else {
+        None
+    }
+}
+
+fn scan_absolute_extent_ms(code: &str) -> Option<i64> {
     let text = strip_comments_and_strings(code);
     if !has_word(&text, "createTimeline") && !text.contains(".add") {
         return None;
@@ -102,19 +405,25 @@ pub fn scan_timeline_extent_ms(code: &str) -> Option<i64> {
             while look < bytes.len() && bytes[look].is_ascii_whitespace() {
                 look += 1;
             }
-            if let Some((value, after)) = parse_u64_digits(bytes, look) {
-                let mut end = after;
+            let start = look;
+            while look < bytes.len() && bytes[look].is_ascii_digit() {
+                look += 1;
+            }
+            if look - start >= 2 {
+                let mut end = look;
                 while end < bytes.len() && bytes[end].is_ascii_whitespace() {
                     end += 1;
                 }
                 if end < bytes.len() && bytes[end] == b')' {
-                    positions.push(value);
-                    index = end + 1;
-                    continue;
+                    if let Ok(value) = text[start..look].parse::<u64>() {
+                        positions.push(value);
+                        index = end + 1;
+                        continue;
+                    }
                 }
             }
         }
-        if text.get(index..).is_some_and(|slice| slice.starts_with("duration")) {
+        if text[index..].starts_with("duration") {
             let after_word = index + "duration".len();
             if after_word < bytes.len()
                 && (bytes[after_word].is_ascii_alphanumeric() || bytes[after_word] == b'_')
@@ -131,21 +440,32 @@ pub fn scan_timeline_extent_ms(code: &str) -> Option<i64> {
                 while look < bytes.len() && bytes[look].is_ascii_whitespace() {
                     look += 1;
                 }
-                if let Some((value, after)) = parse_u64_digits(bytes, look) {
-                    durations.push(value);
-                    index = after;
-                    continue;
+                let start = look;
+                while look < bytes.len() && bytes[look].is_ascii_digit() {
+                    look += 1;
+                }
+                if look - start >= 2 {
+                    if let Ok(value) = text[start..look].parse::<u64>() {
+                        durations.push(value);
+                        index = look;
+                        continue;
+                    }
                 }
             }
         }
         index += 1;
     }
-    if positions.is_empty() && durations.is_empty() {
+    if positions.is_empty() {
         return None;
     }
     let max_pos = positions.into_iter().max().unwrap_or(0);
     let max_dur = durations.into_iter().max().unwrap_or(0);
     Some((max_pos + max_dur) as i64)
+}
+
+/// 从 createTimeline / .add 估计最晚时刻。优先顺序累计绝对与 += / -=；拿不准返回 None。
+pub fn scan_timeline_extent_ms(code: &str) -> Option<i64> {
+    scan_relative_extent_ms(code).or_else(|| scan_absolute_extent_ms(code))
 }
 
 fn min_required_ms(duration_ms: i64) -> i64 {
@@ -199,7 +519,11 @@ mod tests {
                 title: "前段".into(),
             },
         ];
-        let problem = coverage_problem(120_000, "const tl = createTimeline({ autoplay: false });\nreturn tl;", Some(&cues));
+        let problem = coverage_problem(
+            120_000,
+            "const tl = createTimeline({ autoplay: false });\nreturn tl;",
+            Some(&cues),
+        );
         assert!(problem.unwrap().contains("参考分割"));
     }
 
@@ -214,6 +538,36 @@ mod tests {
     #[test]
     fn accepts_spread_timeline() {
         let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 10, duration: 900 }, 400);\ntl.add(box, { x: 20, duration: 800 }, 100000);\nreturn tl;";
+        assert!(coverage_problem(120_000, code, None).is_none());
+    }
+
+    #[test]
+    fn accumulates_relative_offsets() {
+        let mut lines = vec![
+            "const tl = createTimeline({ autoplay: false });".to_string(),
+        ];
+        for _ in 0..100 {
+            lines.push("tl.add(box, { x: 10, duration: 200 }, \"+=1000\");".to_string());
+        }
+        lines.push("return tl;".to_string());
+        let code = lines.join("\n");
+        let extent = scan_timeline_extent_ms(&code).unwrap();
+        assert!(extent >= 100_000, "extent={extent}");
+        assert!(coverage_problem(120_000, &code, None).is_none());
+    }
+
+    #[test]
+    fn rejects_short_relative_chain() {
+        let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 10, duration: 200 }, \"+=1000\");\ntl.add(box, { x: 10, duration: 200 }, \"+=1000\");\nreturn tl;";
+        let extent = scan_timeline_extent_ms(code).unwrap();
+        assert!(extent < 96_000);
+        assert!(coverage_problem(120_000, code, None).unwrap().contains("时间轴"));
+    }
+
+    #[test]
+    fn unscannable_position_does_not_false_reject() {
+        let code = "const tl = createTimeline({ autoplay: false });\ntl.add(box, { x: 10, duration: 200 }, \"+=1000\");\ntl.add(box, { x: 10, duration: 200 }, \"<\");\nreturn tl;";
+        assert_eq!(scan_timeline_extent_ms(code), None);
         assert!(coverage_problem(120_000, code, None).is_none());
     }
 }

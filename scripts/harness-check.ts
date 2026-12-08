@@ -9,6 +9,7 @@ import {
   type ModelTurn,
 } from "../src/harness";
 import { finishedStatus } from "../src/messages";
+import { scanTimelineExtentMs, timelineCoverageProblem } from "../src/timeline";
 import { applyPatches, parsePatches } from "../src/patch";
 import { checkStructure } from "../src/syntax";
 import type { GenerateRequest } from "../src/types";
@@ -374,6 +375,63 @@ await check("timeline coverage rejects short add positions", async () => {
   const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
   assert(feedback.includes("时间轴"), "short timeline observation");
 });
+
+await check("relative += chain spans a long film", () => {
+  const lines = [
+    'const box = document.createElement("div");',
+    "root.appendChild(box);",
+    "const tl = createTimeline({ autoplay: false });",
+  ];
+  for (let index = 0; index < 100; index += 1) {
+    lines.push('tl.add(box, { x: 10, duration: 200 }, "+=1000");');
+  }
+  lines.push("return tl;");
+  const code = lines.join("\n");
+  const extent = scanTimelineExtentMs(code);
+  assert(extent !== null && extent >= 100_000, "relative extent");
+  assert(timelineCoverageProblem(120_000, code, []) === null, "relative coverage ok");
+});
+
+await check("short relative chain is rejected then repaired", async () => {
+  const short = [
+    'const box = document.createElement("div");',
+    "root.appendChild(box);",
+    "const tl = createTimeline({ autoplay: false });",
+    'tl.add(box, { x: 10, duration: 200 }, "+=1000");',
+    'tl.add(box, { x: 10, duration: 200 }, "+=1000");',
+    "return tl;",
+  ].join("\n");
+  const spread = [
+    'const box = document.createElement("div");',
+    "root.appendChild(box);",
+    "const tl = createTimeline({ autoplay: false });",
+    'tl.add(box, { x: 10, duration: 200 }, 400);',
+    'tl.add(box, { x: 20, duration: 800 }, 100000);',
+    "return tl;",
+  ].join("\n");
+  const model = scripted([
+    fenced(short, "[]"),
+    fenced(spread, '[{"timeMs":0,"title":"开场"},{"timeMs":100000,"title":"收尾"}]'),
+  ]);
+  const result = await runHarness({ mode: "create", prompt: "铺开", durationMs: 120_000 }, model.complete);
+  assert(result.ok && result.steps === 2, "relative short repaired");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("时间轴"), "relative observation");
+});
+
+await check("unscannable relative marker is not false-rejected", () => {
+  const code = [
+    'const box = document.createElement("div");',
+    "root.appendChild(box);",
+    "const tl = createTimeline({ autoplay: false });",
+    'tl.add(box, { x: 10, duration: 200 }, "+=1000");',
+    'tl.add(box, { x: 10, duration: 200 }, "<");',
+    "return tl;",
+  ].join("\n");
+  assert(scanTimelineExtentMs(code) === null, "unscannable extent");
+  assert(timelineCoverageProblem(120_000, code, []) === null, "no false reject");
+});
+
 
 console.log("harness-check ok");
 

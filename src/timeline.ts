@@ -38,16 +38,234 @@ function stripCommentsAndStrings(code: string): string {
   return out;
 }
 
+type Position =
+  | { kind: "abs"; value: number }
+  | { kind: "rel"; delta: number }
+  | { kind: "unknown" };
+
+function parsePositionLiteral(raw: string): Position {
+  const text = raw.trim();
+  if (!text) return { kind: "unknown" };
+  if (/^\d{2,}$/.test(text)) return { kind: "abs", value: Number(text) };
+  const rel = /^(['"`])\s*([+-]=)\s*(\d{2,})\s*\1$/.exec(text);
+  if (rel) {
+    const amount = Number(rel[3]);
+    if (!Number.isFinite(amount)) return { kind: "unknown" };
+    return { kind: "rel", delta: rel[2] === "-=" ? -amount : amount };
+  }
+  // 去壳后的字符串内容：+=1200 / -=300
+  const bare = /^([+-]=)\s*(\d{2,})$/.exec(text);
+  if (bare) {
+    const amount = Number(bare[2]);
+    if (!Number.isFinite(amount)) return { kind: "unknown" };
+    return { kind: "rel", delta: bare[1] === "-=" ? -amount : amount };
+  }
+  return { kind: "unknown" };
+}
+
+function durationInArgs(args: string): number {
+  const match = /\bduration\s*:\s*(\d{2,})/.exec(args);
+  if (!match) return 0;
+  const value = Number(match[1]);
+  return Number.isFinite(value) ? value : 0;
+}
+
+/** 按调用顺序拆出 `.add(...)` 的参数文本；括号不平衡则返回 null。 */
+function extractAddArgLists(text: string): string[] | null {
+  const args: string[] = [];
+  let index = 0;
+  while (index < text.length) {
+    const at = text.indexOf(".add", index);
+    if (at < 0) break;
+    let cursor = at + 4;
+    while (cursor < text.length && /\s/.test(text[cursor] ?? "")) cursor += 1;
+    if (text[cursor] !== "(") {
+      index = at + 4;
+      continue;
+    }
+    cursor += 1;
+    const start = cursor;
+    let depth = 1;
+    let mode: "code" | "single" | "double" | "template" = "code";
+    while (cursor < text.length && depth > 0) {
+      const char = text[cursor];
+      if (mode === "single" || mode === "double") {
+        const quote = mode === "single" ? "'" : '"';
+        if (char === "\\") {
+          cursor += 2;
+          continue;
+        }
+        if (char === quote) mode = "code";
+        cursor += 1;
+        continue;
+      }
+      if (mode === "template") {
+        if (char === "\\") {
+          cursor += 2;
+          continue;
+        }
+        if (char === "`") {
+          mode = "code";
+          cursor += 1;
+          continue;
+        }
+        cursor += 1;
+        continue;
+      }
+      if (char === "'" || char === '"' || char === "`") {
+        mode = char === "'" ? "single" : char === '"' ? "double" : "template";
+        cursor += 1;
+        continue;
+      }
+      if (char === "(" || char === "{" || char === "[") {
+        depth += 1;
+        cursor += 1;
+        continue;
+      }
+      if (char === ")" || char === "}" || char === "]") {
+        depth -= 1;
+        cursor += 1;
+        continue;
+      }
+      cursor += 1;
+    }
+    if (depth !== 0) return null;
+    args.push(text.slice(start, cursor - 1));
+    index = cursor;
+  }
+  return args;
+}
+
 /**
- * 从 createTimeline / .add 的绝对位置字面量与 duration 字面量估计最晚时刻。
- * 找不到可扫的数字时返回 null（不做硬拒）。
+ * 末尾顶层参数视为位置；拿不准（变量、`<`、缺参）标 unknown。
+ * 字符串字面量在 strip 后会变成空格，所以相对时间要在 strip 前的源码上扫，
+ * 这里改为：不剥字符串地找 `.add`，但注释仍去掉以免干扰。
  */
-export function scanTimelineExtentMs(code: string): number | null {
+function stripCommentsOnly(code: string): string {
+  let out = "";
+  let index = 0;
+  while (index < code.length) {
+    const char = code[index];
+    const next = code[index + 1];
+    if (char === "/" && next === "/") {
+      index += 2;
+      while (index < code.length && code[index] !== "\n") index += 1;
+      out += " ";
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      index += 2;
+      while (index < code.length && !(code[index] === "*" && code[index + 1] === "/")) index += 1;
+      index = Math.min(code.length, index + 2);
+      out += " ";
+      continue;
+    }
+    if (char === "'" || char === '"' || char === "`") {
+      const quote = char;
+      out += char;
+      index += 1;
+      while (index < code.length && code[index] !== quote) {
+        if (code[index] === "\\") {
+          out += code[index] + (code[index + 1] ?? "");
+          index += 2;
+          continue;
+        }
+        out += code[index];
+        index += 1;
+      }
+      if (index < code.length) {
+        out += code[index];
+        index += 1;
+      }
+      continue;
+    }
+    out += char;
+    index += 1;
+  }
+  return out;
+}
+
+function splitTopLevelArgs(args: string): string[] | null {
+  const parts: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let mode: "code" | "single" | "double" | "template" = "code";
+  for (let index = 0; index < args.length; index += 1) {
+    const char = args[index];
+    if (mode === "single" || mode === "double") {
+      const quote = mode === "single" ? "'" : '"';
+      if (char === "\\") {
+        index += 1;
+        continue;
+      }
+      if (char === quote) mode = "code";
+      continue;
+    }
+    if (mode === "template") {
+      if (char === "\\") {
+        index += 1;
+        continue;
+      }
+      if (char === "`") mode = "code";
+      continue;
+    }
+    if (char === "'" || char === '"' || char === "`") {
+      mode = char === "'" ? "single" : char === '"' ? "double" : "template";
+      continue;
+    }
+    if (char === "(" || char === "{" || char === "[") {
+      depth += 1;
+      continue;
+    }
+    if (char === ")" || char === "}" || char === "]") {
+      depth -= 1;
+      if (depth < 0) return null;
+      continue;
+    }
+    if (char === "," && depth === 0) {
+      parts.push(args.slice(start, index));
+      start = index + 1;
+    }
+  }
+  if (depth !== 0) return null;
+  parts.push(args.slice(start));
+  return parts;
+}
+
+/**
+ * 顺序走 `.add`：绝对位置与 `+=` / `-=` 可累计；任一位置读不出来就放弃（返回 null，不误杀）。
+ */
+function scanRelativeExtentMs(code: string): number | null {
+  if (!/\bcreateTimeline\b|\.add\s*\(/.test(code)) return null;
+  const text = stripCommentsOnly(code);
+  const lists = extractAddArgLists(text);
+  if (!lists) return null;
+  if (lists.length === 0) return null;
+
+  let cursor = 0;
+  let maxEnd = 0;
+  let saw = false;
+  for (const list of lists) {
+    const parts = splitTopLevelArgs(list);
+    if (!parts || parts.length === 0) return null;
+    const duration = durationInArgs(list);
+    const positionRaw = parts.length >= 3 ? parts[parts.length - 1] : "";
+    const position = parsePositionLiteral(positionRaw ?? "");
+    if (position.kind === "unknown") return null;
+    if (position.kind === "abs") cursor = position.value;
+    else cursor = Math.max(0, cursor + position.delta);
+    const end = cursor + duration;
+    if (end > maxEnd) maxEnd = end;
+    saw = true;
+  }
+  return saw ? maxEnd : null;
+}
+
+function scanAbsoluteExtentMs(code: string): number | null {
   const text = stripCommentsAndStrings(code);
   if (!/\bcreateTimeline\b|\.add\s*\(/.test(text)) return null;
 
   const positions: number[] = [];
-  // tl.add(target, { ... }, 12345) / .add(..., 12345)
   for (const match of text.matchAll(/,\s*(\d{2,})\s*\)/g)) {
     const value = Number(match[1]);
     if (Number.isFinite(value)) positions.push(value);
@@ -58,9 +276,21 @@ export function scanTimelineExtentMs(code: string): number | null {
     if (Number.isFinite(value)) durations.push(value);
   }
   if (positions.length === 0 && durations.length === 0) return null;
-  const maxPos = positions.length ? Math.max(...positions) : 0;
+  // 只有 duration、没有绝对位置时，不能用 maxDur 冒充跨度（相对时间片会被误杀）。
+  if (positions.length === 0) return null;
+  const maxPos = Math.max(...positions);
   const maxDur = durations.length ? Math.max(...durations) : 0;
   return maxPos + maxDur;
+}
+
+/**
+ * 从 createTimeline / .add 估计最晚时刻。
+ * 优先顺序走绝对 / `+=` / `-=`；拿不准返回 null（不做硬拒）。
+ */
+export function scanTimelineExtentMs(code: string): number | null {
+  const relative = scanRelativeExtentMs(code);
+  if (relative !== null) return relative;
+  return scanAbsoluteExtentMs(code);
 }
 
 function minRequiredMs(durationMs: number): number {
