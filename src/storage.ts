@@ -209,3 +209,11 @@ export async function openWorkspaceFile(relativePath: string): Promise<string> {
     throw commandError(error, "无法打开");
   }
 }
+
+export async function openWorkspaceRoot(): Promise<string> {
+  try {
+    return await invokeCommand<string>("open_workspace_root");
+  } catch (error) {
+    throw commandError(error, "无法打开工作区");
+  }
+}

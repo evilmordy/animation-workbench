@@ -37,6 +37,7 @@ import {
   loadProject,
   openDesktopFile,
   openWorkspaceFile,
+  openWorkspaceRoot,
   readWorkspaceFile,
   restoreLastWorkspace,
   saveDesktopFile,
@@ -135,6 +136,7 @@ const workspaceFiles = byId<HTMLDivElement>("workspace-files");
 const workspaceNote = byId<HTMLParagraphElement>("workspace-note");
 const workspaceRefresh = byId<HTMLButtonElement>("workspace-refresh");
 const workspaceUp = byId<HTMLButtonElement>("workspace-up");
+const workspaceOpenFolder = byId<HTMLButtonElement>("workspace-open-folder");
 const workspaceOpenFilm = byId<HTMLButtonElement>("workspace-open-film");
 const skillList = byId<HTMLDivElement>("skill-list");
 const skillsRefresh = byId<HTMLButtonElement>("skills-refresh");
@@ -1720,11 +1722,13 @@ async function refreshWorkspaceBrowser() {
     workspacePathEl.textContent = "未打开工作区";
     workspaceRelDir = "";
     workspaceUp.hidden = true;
+    workspaceOpenFolder.hidden = true;
     workspaceOpenFilm.hidden = true;
     workspaceFiles.replaceChildren();
     setWorkspaceNote("打开工作区后可浏览本地文件", "info");
     return;
   }
+  workspaceOpenFolder.hidden = false;
   const suffix = workspaceRelDir ? ` / ${workspaceRelDir}` : "";
   workspacePathEl.textContent = `${workspacePath}${suffix}`;
   workspaceUp.hidden = workspaceRelDir.length === 0;
@@ -1848,6 +1852,16 @@ workspaceRefresh.addEventListener("click", () => {
 workspaceUp.addEventListener("click", () => {
   workspaceRelDir = parentWorkspaceDir(workspaceRelDir);
   void refreshWorkspaceBrowser();
+});
+workspaceOpenFolder.addEventListener("click", () => {
+  void (async () => {
+    try {
+      const opened = await openWorkspaceRoot();
+      setWorkspaceNote(`已打开文件夹：${opened}`, "ok");
+    } catch (error) {
+      setWorkspaceNote(error instanceof Error ? error.message : "无法打开工作区", "error");
+    }
+  })();
 });
 workspaceOpenFilm.addEventListener("click", () => {
   void openExportedFilm();
