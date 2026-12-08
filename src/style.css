@@ -9,13 +9,8 @@
   --ink: #e7e8ec;
   --muted: #8e939c;
   --faint: #5e646d;
-  --clip: #313a46;
-  --clip-code: #3a4656;
-  --clip-on: #46566a;
   --clip-line: #9aafc4;
   --playhead: #f2f3f5;
-  --mark: #b7bcc6;
-  --mark-on: #d7c09a;
   --ok: #8fbfa3;
   --err: #e0aaa0;
   --field: #121316;
@@ -96,8 +91,6 @@ button { cursor: pointer; }
   border-color: var(--line-strong);
   color: var(--text);
 }
-
-.api-slot { position: relative; }
 
 .api-chip {
   display: inline-flex;
