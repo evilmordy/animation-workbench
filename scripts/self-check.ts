@@ -42,6 +42,7 @@ import { listSkills, loadSkillTexts } from "../server/skills";
 import { DEEPSEEK_MODEL, DEEPSEEK_URL, extractMessageContent, parseGenerateRequest, resolveApiKey } from "../server/deepseek";
 import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
+import { createCodeHistory } from "../src/history";
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
@@ -677,6 +678,19 @@ assert(
 }
 
 
+
+{
+  const history = createCodeHistory(1);
+  history.push({ code: "a", cues: [{ id: "1", timeMs: 0, title: "x" }] });
+  history.push({ code: "b", cues: [] });
+  assert(history.canUndo(), "history can undo");
+  const one = history.undo();
+  assert(one && one.code === "b", "history keeps last");
+  assert(!history.canUndo(), "history depth 1");
+  history.push({ code: "c", cues: [] });
+  history.clear();
+  assert(!history.canUndo() && history.undo() === null, "history clear");
+}
 
 {
   const { ok, results } = runFilmFixtures();

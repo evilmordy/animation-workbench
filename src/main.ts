@@ -9,9 +9,11 @@ import {
   removeBreakpoint,
   removeClip,
   removeCue,
+  setCode,
   setDuration,
   setSkills,
 } from "./model";
+import { createCodeHistory } from "./history";
 import type { SkillInfo } from "./skills";
 import { buildFilmHtml } from "./export";
 import {
@@ -60,6 +62,7 @@ const generateButton = byId<HTMLButtonElement>("generate");
 const reviseButton = byId<HTMLButtonElement>("revise");
 const runQueueButton = byId<HTMLButtonElement>("run-queue");
 const cancelRunButton = byId<HTMLButtonElement>("cancel-run");
+const undoButton = byId<HTMLButtonElement>("undo-code");
 const jobPanel = byId<HTMLDivElement>("job-panel");
 const jobList = byId<HTMLDivElement>("job-list");
 const jobSelectReady = byId<HTMLButtonElement>("job-select-ready");
@@ -108,6 +111,7 @@ let looping = false;
 let clearing = false;
 const selectedJobs = new Set<string>();
 const runState = createRunState();
+const codeHistory = createCodeHistory(1);
 
 function startPendingWatch(label: string) {
   runState.startWatch(label, setStatus);
@@ -230,6 +234,7 @@ function adoptProject(next: Project) {
   playing = false;
   invalidateRequests();
   selectedJobs.clear();
+  codeHistory.clear();
   inspector.resetPromptCache();
   syncProject();
 }
@@ -280,6 +285,7 @@ function selectedClip(): Clip | null {
 
 function paintInspector() {
   inspector.paint();
+  paintUndoButton();
 }
 
 function syncPlayhead() {
@@ -612,6 +618,32 @@ async function refreshSkills() {
 }
 
 
+function paintUndoButton() {
+  const pending = Boolean(runState.kind());
+  undoButton.disabled = pending || !codeHistory.canUndo();
+}
+
+function pushCodeHistory() {
+  codeHistory.push({ code: project.code, cues: project.cues });
+  paintUndoButton();
+}
+
+function undoLastCode() {
+  if (runState.kind()) return;
+  const snapshot = codeHistory.undo();
+  if (!snapshot) {
+    paintUndoButton();
+    return;
+  }
+  project = setCode(project, snapshot.code);
+  project = { ...project, cues: snapshot.cues.map((cue) => ({ ...cue })) };
+  if (cueId && !project.cues.some((cue) => cue.id === cueId)) cueId = null;
+  persist();
+  syncProject();
+  setStatus("已撤销上一步", "info");
+  paintUndoButton();
+}
+
 filmRun = createFilmRun({
   getProject: () => project,
   setProject: (next) => {
@@ -642,6 +674,7 @@ filmRun = createFilmRun({
   persist,
   syncProject,
   paintInspector,
+  pushCodeHistory,
   startPendingWatch,
   stopPendingWatch,
   selectBreakpoint,
@@ -908,6 +941,12 @@ window.addEventListener("keydown", (event) => {
     void onOpenProject();
     return;
   }
+  if ((event.key === "z" || event.key === "Z") && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
+    if (blocksShortcut(event.target)) return;
+    event.preventDefault();
+    undoLastCode();
+    return;
+  }
   if (event.key === " " || event.code === "Space") {
     if (blocksShortcut(event.target)) return;
     event.preventDefault();
@@ -1037,6 +1076,9 @@ runQueueButton.addEventListener("click", () => {
 });
 cancelRunButton.addEventListener("click", () => {
   cancelPendingWork();
+});
+undoButton.addEventListener("click", () => {
+  undoLastCode();
 });
 jobSelectReady.addEventListener("click", () => {
   selectReadyJobs(selectedJobs, project);
