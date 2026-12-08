@@ -4,18 +4,84 @@ use std::path::{Path, PathBuf};
 
 pub const MAX_PROJECT_BYTES: usize = 4_194_304;
 const AUTOSAVE_NAME: &str = "project.json";
+const LAST_WORKSPACE_NAME: &str = "last_workspace.txt";
+const MIN_DURATION_MS: i64 = 2_000;
+const MAX_DURATION_MS: i64 = 180_000;
 
 pub fn autosave_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join(AUTOSAVE_NAME)
 }
 
-pub fn parse_project_json(text: &str) -> Result<(), ()> {
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| ())?;
-    if value.is_object() {
-        Ok(())
-    } else {
-        Err(())
+pub fn last_workspace_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join(LAST_WORKSPACE_NAME)
+}
+
+/// 最小结构校验：不只检查是 object。
+/// 空目录没有 project.json 时由调用方新建，不走这里。
+pub fn validate_project_json(text: &str) -> Result<(), &'static str> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "项目不是合法 JSON")?;
+    let obj = value
+        .as_object()
+        .ok_or("项目必须是 JSON 对象")?;
+
+    match obj.get("version") {
+        Some(version) => {
+            let ok = version.as_u64() == Some(2)
+                || version.as_i64() == Some(2)
+                || version.as_f64() == Some(2.0);
+            if !ok {
+                return Err("项目 version 必须是 2");
+            }
+        }
+        None => return Err("项目缺少 version"),
     }
+
+    match obj.get("durationMs") {
+        Some(duration) => {
+            let Some(ms) = duration
+                .as_i64()
+                .or_else(|| duration.as_u64().map(|value| value as i64))
+            else {
+                return Err("durationMs 必须是整数");
+            };
+            if ms < MIN_DURATION_MS || ms > MAX_DURATION_MS {
+                return Err("durationMs 超出允许范围（2 秒到 180 秒）");
+            }
+        }
+        None => return Err("项目缺少 durationMs"),
+    }
+
+    for key in ["prompt", "code"] {
+        if let Some(value) = obj.get(key) {
+            if !value.is_string() {
+                return Err(if key == "prompt" {
+                    "prompt 必须是字符串"
+                } else {
+                    "code 必须是字符串"
+                });
+            }
+        }
+    }
+
+    for key in ["cues", "breakpoints", "clips", "skills"] {
+        if let Some(value) = obj.get(key) {
+            if !value.is_array() {
+                return Err(match key {
+                    "cues" => "cues 必须是数组",
+                    "breakpoints" => "breakpoints 必须是数组",
+                    "clips" => "clips 必须是数组",
+                    _ => "skills 必须是数组",
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+pub fn parse_project_json(text: &str) -> Result<(), ()> {
+    validate_project_json(text).map_err(|_| ())
 }
 
 pub fn read_text(path: &Path) -> io::Result<String> {
@@ -42,7 +108,7 @@ pub fn write_json_atomic(path: &Path, content: &str) -> io::Result<()> {
     if content.len() > MAX_PROJECT_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "too large"));
     }
-    parse_project_json(content)
+    validate_project_json(content)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid json"))?;
     write_bytes_atomic(path, content.as_bytes())
 }
@@ -72,10 +138,38 @@ pub fn remove_file_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
+pub fn read_last_workspace(app_data_dir: &Path) -> io::Result<Option<PathBuf>> {
+    let path = last_workspace_path(app_data_dir);
+    match fs::read_to_string(&path) {
+        Ok(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(PathBuf::from(trimmed)))
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn write_last_workspace(app_data_dir: &Path, dir: &Path) -> io::Result<()> {
+    let path = last_workspace_path(app_data_dir);
+    let text = format!("{}\n", dir.display());
+    write_bytes_atomic(path.as_path(), text.as_bytes())
+}
+
+pub fn clear_last_workspace(app_data_dir: &Path) -> io::Result<()> {
+    remove_file_if_exists(&last_workspace_path(app_data_dir))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        autosave_path, parse_project_json, read_optional, remove_file_if_exists, write_json_atomic,
+        autosave_path, clear_last_workspace, last_workspace_path, parse_project_json,
+        read_last_workspace, read_optional, remove_file_if_exists, validate_project_json,
+        write_json_atomic, write_last_workspace,
     };
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -94,6 +188,10 @@ mod tests {
     fn autosave_stays_inside_the_app_directory() {
         let path = autosave_path(std::path::Path::new("/tmp/awb-data"));
         assert_eq!(path, std::path::PathBuf::from("/tmp/awb-data/project.json"));
+        assert_eq!(
+            last_workspace_path(std::path::Path::new("/tmp/awb-data")),
+            std::path::PathBuf::from("/tmp/awb-data/last_workspace.txt")
+        );
     }
 
     #[test]
@@ -101,14 +199,15 @@ mod tests {
         let dir = scratch();
         let path = autosave_path(&dir);
         assert_eq!(read_optional(&path).expect("missing"), None);
-        write_json_atomic(&path, r#"{"version":2}"#).expect("write");
+        write_json_atomic(&path, r#"{"version":2,"durationMs":12000}"#).expect("write");
         assert_eq!(
             read_optional(&path).expect("read").as_deref(),
-            Some(r#"{"version":2}"#)
+            Some(r#"{"version":2,"durationMs":12000}"#)
         );
         assert!(write_json_atomic(&path, "[]").is_err());
         assert!(write_json_atomic(&path, "not json").is_err());
-        assert!(parse_project_json(r#"{"ok":true}"#).is_ok());
+        assert!(write_json_atomic(&path, r#"{"ok":true}"#).is_err());
+        assert!(parse_project_json(r#"{"version":2,"durationMs":12000}"#).is_ok());
         remove_file_if_exists(&path).expect("remove");
         assert_eq!(read_optional(&path).expect("gone"), None);
         remove_file_if_exists(&path).expect("remove missing");
@@ -117,7 +216,55 @@ mod tests {
         assert_eq!(read_optional(&path).expect("legacy read").as_deref(), Some(legacy));
         let with_skills = r#"{"version":2,"durationMs":12000,"skills":["clean-diagram"]}"#;
         write_json_atomic(&path, with_skills).expect("skills");
-        assert_eq!(read_optional(&path).expect("skills read").as_deref(), Some(with_skills));
+        assert_eq!(
+            read_optional(&path).expect("skills read").as_deref(),
+            Some(with_skills)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_common_fields() {
+        assert_eq!(
+            validate_project_json(r#"{"version":1,"durationMs":12000}"#).unwrap_err(),
+            "项目 version 必须是 2"
+        );
+        assert_eq!(
+            validate_project_json(r#"{"version":2}"#).unwrap_err(),
+            "项目缺少 durationMs"
+        );
+        assert_eq!(
+            validate_project_json(r#"{"version":2,"durationMs":"12"}"#).unwrap_err(),
+            "durationMs 必须是整数"
+        );
+        assert_eq!(
+            validate_project_json(r#"{"version":2,"durationMs":500}"#).unwrap_err(),
+            "durationMs 超出允许范围（2 秒到 180 秒）"
+        );
+        assert_eq!(
+            validate_project_json(r#"{"version":2,"durationMs":12000,"prompt":1}"#).unwrap_err(),
+            "prompt 必须是字符串"
+        );
+        assert_eq!(
+            validate_project_json(r#"{"version":2,"durationMs":12000,"cues":{}}"#).unwrap_err(),
+            "cues 必须是数组"
+        );
+        assert!(validate_project_json(r#"{"version":2,"durationMs":12000}"#).is_ok());
+    }
+
+    #[test]
+    fn remembers_last_workspace() {
+        let dir = scratch();
+        assert_eq!(read_last_workspace(&dir).expect("missing"), None);
+        let workspace = dir.join("film");
+        fs::create_dir_all(&workspace).expect("workspace");
+        write_last_workspace(&dir, &workspace).expect("write");
+        assert_eq!(
+            read_last_workspace(&dir).expect("read"),
+            Some(workspace.clone())
+        );
+        clear_last_workspace(&dir).expect("clear");
+        assert_eq!(read_last_workspace(&dir).expect("cleared"), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

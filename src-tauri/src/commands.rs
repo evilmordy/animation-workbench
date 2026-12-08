@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
-use crate::deepseek::{self, complete};
+use crate::deepseek::{self, complete_until};
 use crate::error::CommandError;
 use crate::harness::{self, HarnessOutcome};
 use crate::keystore::KeyringStore;
@@ -24,6 +25,8 @@ pub struct Session {
     workspace_dir: Mutex<Option<PathBuf>>,
     pending_workspace: Mutex<Option<PathBuf>>,
     providers: Mutex<()>,
+    /// 桌面端生成取消标志。true 时 complete_until 提前返回「已取消」。
+    generate_cancel: Arc<AtomicBool>,
 }
 
 impl Default for Session {
@@ -34,6 +37,7 @@ impl Default for Session {
             workspace_dir: Mutex::new(None),
             pending_workspace: Mutex::new(None),
             providers: Mutex::new(()),
+            generate_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -42,6 +46,15 @@ impl Default for Session {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceInfo {
     pub path: Option<String>,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreWorkspace {
+    pub content: String,
+    pub path: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -220,6 +233,8 @@ pub async fn generate(
     session: tauri::State<'_, Session>,
     request: harness::GenerateBody,
 ) -> Result<HarnessOutcome, CommandError> {
+    session.generate_cancel.store(false, Ordering::SeqCst);
+    let cancel = session.generate_cancel.clone();
     let input = harness::parse_body(request)?;
     let (key, chat_url, model, thinking) = {
         let _guard = lock(&session.providers);
@@ -248,9 +263,20 @@ pub async fn generate(
         let key = key.clone();
         let chat_url = chat_url.clone();
         let model = model.clone();
-        async move { complete(&chat_url, &model, &key, thinking, &messages).await }
+        let cancel = cancel.clone();
+        async move {
+            // 取消时 drop 本 future，尽量中止 HTTP；掐不断时上游仍可能跑完，前端会丢弃结果。
+            complete_until(&chat_url, &model, &key, thinking, &messages, &cancel).await
+        }
     })
     .await
+}
+
+#[tauri::command]
+pub fn cancel_generate(session: tauri::State<'_, Session>) {
+    // 与前端「取消」语义一致：立即作废进行中的生成协作点。
+    // 底层 HTTP 可能仍会跑完；迟到结果由前端 requestToken 丢弃。
+    session.generate_cancel.store(true, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -274,8 +300,28 @@ fn ensure_json(content: &str) -> Result<(), CommandError> {
     if content.len() > project_store::MAX_PROJECT_BYTES {
         return Err(CommandError::new("无法保存", "too_large"));
     }
-    project_store::parse_project_json(content)
-        .map_err(|_| CommandError::new("无法保存", "bad_project"))
+    project_store::validate_project_json(content)
+        .map_err(|message| CommandError::new(message, "bad_project"))
+}
+
+fn workspace_name(dir: &Path) -> String {
+    dir.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("工作区")
+        .to_string()
+}
+
+fn remember_workspace(app: &tauri::AppHandle, dir: &Path) {
+    if let Ok(root) = app_dir(app) {
+        let _ = project_store::write_last_workspace(&root, dir);
+    }
+}
+
+fn forget_workspace(app: &tauri::AppHandle) {
+    if let Ok(root) = app_dir(app) {
+        let _ = project_store::clear_last_workspace(&root);
+    }
 }
 
 fn file_path(file: FilePath, message: &str) -> Result<PathBuf, CommandError> {
@@ -591,15 +637,16 @@ pub fn clear_autosave(
     let path = autosave_path(&app_dir(&app)?);
     project_store::remove_file_if_exists(&path).map_err(|_| CommandError::new("无法保存", "io"))?;
     clear_workspace(&session);
+    forget_workspace(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub fn workspace_info(session: tauri::State<'_, Session>) -> WorkspaceInfo {
+    let path = lock(&session.workspace_dir).clone();
     WorkspaceInfo {
-        path: lock(&session.workspace_dir)
-            .as_ref()
-            .map(|path| path.display().to_string()),
+        path: path.as_ref().map(|path| path.display().to_string()),
+        name: path.as_ref().map(|path| workspace_name(path)),
     }
 }
 
@@ -613,18 +660,26 @@ pub async fn open_project(
     };
     let dir = file_path(folder, "无法打开")?;
     if !dir.is_dir() {
-        return Err(CommandError::new("无法打开", "bad_project"));
+        return Err(CommandError::new("所选路径不是文件夹", "bad_project"));
     }
     let path = project_path_in(&dir);
     let text = if path.is_file() {
-        let text = project_store::read_text(&path).map_err(|_| CommandError::new("无法打开", "io"))?;
-        if text.len() > project_store::MAX_PROJECT_BYTES
-            || project_store::parse_project_json(&text).is_err()
-        {
-            return Err(CommandError::new("无法打开", "bad_project"));
+        let text = project_store::read_text(&path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                CommandError::new("项目文件太大", "too_large")
+            } else {
+                CommandError::new("无法读取项目文件", "io")
+            }
+        })?;
+        if text.len() > project_store::MAX_PROJECT_BYTES {
+            return Err(CommandError::new("项目文件太大", "too_large"));
         }
+        project_store::validate_project_json(&text).map_err(|message| {
+            CommandError::new(format!("项目文件格式不对：{message}"), "bad_project")
+        })?;
         text
     } else {
+        // 空目录无 project.json：新建空项目
         EMPTY_PROJECT.to_string()
     };
     *lock(&session.pending_workspace) = Some(dir);
@@ -633,14 +688,69 @@ pub async fn open_project(
 }
 
 #[tauri::command]
-pub fn accept_opened(session: tauri::State<'_, Session>) -> Result<(), CommandError> {
+pub fn restore_last_workspace(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+) -> Result<Option<RestoreWorkspace>, CommandError> {
+    let root = app_dir(&app)?;
+    let Some(dir) = project_store::read_last_workspace(&root)
+        .map_err(|_| CommandError::new("无法读取上次工作区", "io"))?
+    else {
+        return Ok(None);
+    };
+    if !dir.is_dir() {
+        forget_workspace(&app);
+        return Err(CommandError::new(
+            format!("上次工作区已失效，已清除记忆：{}", dir.display()),
+            "missing_workspace",
+        ));
+    }
+    let path = project_path_in(&dir);
+    let text = if path.is_file() {
+        let text = match project_store::read_text(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                forget_workspace(&app);
+                return Err(CommandError::new("上次工作区的项目文件太大，已清除记忆", "too_large"));
+            }
+            Err(_) => {
+                forget_workspace(&app);
+                return Err(CommandError::new("无法读取上次工作区的项目文件，已清除记忆", "io"));
+            }
+        };
+        if let Err(message) = project_store::validate_project_json(&text) {
+            forget_workspace(&app);
+            return Err(CommandError::new(
+                format!("上次工作区的项目文件格式不对（{message}），已清除记忆"),
+                "bad_project",
+            ));
+        }
+        text
+    } else {
+        EMPTY_PROJECT.to_string()
+    };
+    set_workspace(&session, dir.clone());
+    remember_workspace(&app, &dir);
+    Ok(Some(RestoreWorkspace {
+        content: text,
+        path: dir.display().to_string(),
+        name: workspace_name(&dir),
+    }))
+}
+
+#[tauri::command]
+pub fn accept_opened(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+) -> Result<(), CommandError> {
     let pending_dir = lock(&session.pending_workspace).take();
     let pending_file = lock(&session.pending_file).take();
     let Some(dir) = pending_dir else {
         return Err(CommandError::new("无法打开", "io"));
     };
     let _ = pending_file;
-    set_workspace(&session, dir);
+    set_workspace(&session, dir.clone());
+    remember_workspace(&app, &dir);
     Ok(())
 }
 
@@ -658,7 +768,8 @@ pub async fn save_project(
 ) -> Result<bool, CommandError> {
     ensure_json(&content)?;
     if let Some(dir) = lock(&session.workspace_dir).clone() {
-        write_project(&session, dir, &content)?;
+        write_project(&session, dir.clone(), &content)?;
+        remember_workspace(&app, &dir);
         return Ok(true);
     }
     save_workspace_with_dialog(&app, &session, &content).await
@@ -689,7 +800,8 @@ async fn save_workspace_with_dialog(
     if !dir.is_dir() {
         return Err(CommandError::new("无法保存", "io"));
     }
-    write_project(session, dir, content)?;
+    write_project(session, dir.clone(), content)?;
+    remember_workspace(app, &dir);
     Ok(true)
 }
 

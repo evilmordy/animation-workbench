@@ -209,6 +209,32 @@ pub async fn complete(
     extract_message_content(&payload)
 }
 
+/// 与前端「取消」对齐：用 AtomicBool 协作取消。
+/// select! 选中取消后会 drop 掉 `complete` future；reqwest 一般会因此中止 HTTP。
+/// 若底层一时掐不断，上游请求仍可能跑完，调用方必须丢弃迟到结果（前端 requestToken 已做）。
+pub async fn complete_until(
+    chat_url: &str,
+    model: &str,
+    key: &str,
+    thinking: bool,
+    messages: &[ChatMessage],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String, CommandError> {
+    use std::sync::atomic::Ordering;
+    tokio::select! {
+        biased;
+        result = complete(chat_url, model, key, thinking, messages) => result,
+        _ = async {
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        } => Err(CommandError::new("已取消", "cancelled")),
+    }
+}
+
 async fn probe_send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response, ProbeFail> {
     match builder.timeout(Duration::from_secs(20)).send().await {
         Ok(response) => Ok(response),

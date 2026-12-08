@@ -26,10 +26,12 @@ pub fn run() {
             commands::list_models,
             commands::test_provider,
             commands::generate,
+            commands::cancel_generate,
             commands::load_autosave,
             commands::autosave_project,
             commands::clear_autosave,
             commands::workspace_info,
+            commands::restore_last_workspace,
             commands::open_project,
             commands::accept_opened,
             commands::discard_opened,
@@ -72,6 +74,8 @@ mod tests {
         assert!(names.contains(&"allow-list-skills"));
         assert!(names.contains(&"allow-skills-dir"));
         assert!(names.contains(&"allow-workspace-info"));
+        assert!(names.contains(&"allow-restore-last-workspace"));
+        assert!(names.contains(&"allow-cancel-generate"));
         assert!(names.contains(&"allow-export-film-html"));
         assert!(names.contains(&"allow-read-workspace-file"));
         assert!(names.contains(&"allow-list-workspace-files"));
