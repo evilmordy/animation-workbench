@@ -610,7 +610,7 @@ mod tests {
         assert_eq!(result.steps, 1);
         assert_eq!(result.mode, "create");
         assert_eq!(result.code.as_deref(), Some(FILM));
-        assert_eq!(result.cues.as_ref().map(|cues| cues.len()), Some(1));
+        assert_eq!(result.cues.as_ref().map(|cues| cues.len()), Some(2));
         assert_eq!(script.cursor, 1);
         assert!(script.seen[0][0].content.contains("<<<<<<< SEARCH"));
     }
