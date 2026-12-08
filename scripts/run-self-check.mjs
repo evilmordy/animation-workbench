@@ -4,6 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rawPlugin } from "./esbuild-raw-plugin.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(path.join(root, "package.json"));
@@ -13,6 +14,7 @@ const outfile = path.join(mkdtempSync(path.join(tmpdir(), "awb-")), "self-check.
 
 await esbuild.build({
   absWorkingDir: root,
+  plugins: [rawPlugin()],
   entryPoints: ["scripts/self-check.ts"],
   bundle: true,
   platform: "node",

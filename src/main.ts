@@ -1594,7 +1594,7 @@ async function onOpenProject() {
     adoptProject(opened);
     await flushDesktopSave();
     await refreshWorkspacePath();
-    setStatus(workspacePath ? `已打开工作区` : "已打开", "ok");
+    setStatus(workspacePath ? `已打开工作区：${workspacePath}` : "已打开", "ok");
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法打开", "error");
   }
@@ -1624,7 +1624,7 @@ async function onExportFilm() {
   await flushDesktopSave();
   try {
     const path = await exportDesktopFilm(buildFilmHtml(project));
-    if (path) setStatus("已导出成片", "ok");
+    if (path) setStatus(`已导出成片：${path}`, "ok");
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法导出", "error");
   }
