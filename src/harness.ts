@@ -4,7 +4,11 @@ import { AppError } from "./errors";
 import { extractCues, parseFilmResponse } from "./film";
 import { applyPatches, hasPatchMarker, parsePatches, scopeProblem, shellProblem } from "./patch";
 import { composeSystemPrompt, type SkillText } from "./skills";
-import { timelineCoverageProblem } from "./timeline";
+import {
+  outsideWindowTimelineProblem,
+  REVISE_NEAR_MS,
+  timelineCoverageProblem,
+} from "./timeline";
 import type { CueDraft, GenerateRequest } from "./types";
 
 export const MAX_HARNESS_STEPS = 4;
@@ -35,18 +39,48 @@ type Interpreted =
   | { ok: true; code: string; cues: CueDraft[] | null }
   | { ok: false; problem: string };
 
+
+type ReviseWindow = { startMs: number; endMs: number };
+
+export function reviseWindowOf(input: GenerateRequest): ReviseWindow | null {
+  if (input.mode === "revise-clip") {
+    return { startMs: input.startMs, endMs: input.endMs };
+  }
+  if (input.mode === "revise") {
+    return {
+      startMs: Math.max(0, input.timeMs - REVISE_NEAR_MS),
+      endMs: Math.min(input.durationMs, input.timeMs + REVISE_NEAR_MS),
+    };
+  }
+  return null;
+}
+
 function problemOf(error: unknown): string {
   if (error instanceof AppError) return error.message;
   if (error instanceof Error && error.message) return error.message;
   return "没有返回代码";
 }
 
-function interpretFull(raw: string, original: string | null, durationMs: number): Interpreted {
+function interpretFull(
+  raw: string,
+  original: string | null,
+  durationMs: number,
+  window: ReviseWindow | null,
+): Interpreted {
   try {
     const film = parseFilmResponse(raw);
     if (original !== null) {
       const shell = shellProblem(original, film.code);
       if (shell) return { ok: false, problem: shell };
+      if (window) {
+        const outside = outsideWindowTimelineProblem(
+          original,
+          film.code,
+          window.startMs,
+          window.endMs,
+        );
+        if (outside) return { ok: false, problem: outside };
+      }
     }
     const coverage = timelineCoverageProblem(durationMs, film.code, film.cues);
     if (coverage) return { ok: false, problem: coverage };
@@ -56,7 +90,12 @@ function interpretFull(raw: string, original: string | null, durationMs: number)
   }
 }
 
-function interpretPatch(original: string, raw: string, durationMs: number): Interpreted {
+function interpretPatch(
+  original: string,
+  raw: string,
+  durationMs: number,
+  window: ReviseWindow | null,
+): Interpreted {
   const parsed = parsePatches(raw);
   if (!parsed.ok) return parsed;
   const applied = applyPatches(original, parsed.patches);
@@ -67,6 +106,10 @@ function interpretPatch(original: string, raw: string, durationMs: number): Inte
     const code = finalizeModelCode(applied.code);
     const shell = shellProblem(original, code);
     if (shell) return { ok: false, problem: shell };
+    if (window) {
+      const outside = outsideWindowTimelineProblem(original, code, window.startMs, window.endMs);
+      if (outside) return { ok: false, problem: outside };
+    }
     const cues = extractCues(raw);
     const coverage = timelineCoverageProblem(durationMs, code, cues);
     if (coverage) return { ok: false, problem: coverage };
@@ -79,20 +122,21 @@ function interpretPatch(original: string, raw: string, durationMs: number): Inte
 export function interpret(input: GenerateRequest, raw: string): Interpreted {
   const text = raw.replace(/^\uFEFF/, "");
   const durationMs = input.durationMs;
+  const window = reviseWindowOf(input);
   if (input.mode === "create") {
     if (hasPatchMarker(text)) {
       return { ok: false, problem: "请输出完整的 js 代码块，不要使用 SEARCH/REPLACE。" };
     }
-    return interpretFull(text, null, durationMs);
+    return interpretFull(text, null, durationMs, null);
   }
   if (!input.code.trim()) {
     if (hasPatchMarker(text)) {
       return { ok: false, problem: "当前还没有代码，请输出完整的 js 代码块。" };
     }
-    return interpretFull(text, input.code, durationMs);
+    return interpretFull(text, input.code, durationMs, window);
   }
-  if (hasPatchMarker(text)) return interpretPatch(input.code, text, durationMs);
-  return interpretFull(text, input.code, durationMs);
+  if (hasPatchMarker(text)) return interpretPatch(input.code, text, durationMs, window);
+  return interpretFull(text, input.code, durationMs, window);
 }
 
 function observation(problem: string): string {
@@ -108,7 +152,7 @@ export function summarizeFailure(problem: string, steps: number): string {
 
 function failureKind(problem: string): string {
   if (/没有命中|命中了|SEARCH 是空的|补丁不完整/.test(problem)) return "补丁仍未命中";
-  if (/收窄|几乎是整片|覆盖了整片|删掉了|补丁太多/.test(problem)) return "改动仍超出局部";
+  if (/收窄|几乎是整片|覆盖了整片|删掉了|补丁太多|圈定范围外|范围外仍应存在/.test(problem)) return "改动仍超出局部";
   if (/禁止的库|旧版 anime/.test(problem)) return "仍含禁止的写法";
   if (/参考分割|时间轴|后半段留空|铺开到至少|createTimeline|单段 duration|瞬时铺满|过稀/.test(problem)) return "时间轴仍未铺满";
   if (/无法解析|不完整|空函数|空壳|截断/.test(problem)) return "语法仍有错";
