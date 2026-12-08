@@ -1934,6 +1934,12 @@ window.addEventListener("keydown", (event) => {
     }
     return;
   }
+  if ((event.key === "s" || event.key === "S") && (event.ctrlKey || event.metaKey)) {
+    if (!desktop || !desktopReady) return;
+    event.preventDefault();
+    void onSaveProject(false);
+    return;
+  }
   if (event.key === " " || event.code === "Space") {
     if (blocksShortcut(event.target)) return;
     event.preventDefault();
