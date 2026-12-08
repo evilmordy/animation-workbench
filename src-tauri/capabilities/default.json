@@ -28,6 +28,7 @@
     "allow-list-workspace-files",
     "allow-open-workspace-file",
     "allow-open-workspace-root",
+    "allow-import-workspace-file",
     "allow-list-skills",
     "allow-skills-dir"
   ]

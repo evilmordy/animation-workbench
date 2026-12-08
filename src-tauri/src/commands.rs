@@ -346,6 +346,54 @@ fn pick_folder(app: &tauri::AppHandle, title: &str) -> Option<FilePath> {
     builder.blocking_pick_folder()
 }
 
+fn pick_file(app: &tauri::AppHandle, title: &str) -> Option<FilePath> {
+    let builder = with_parent(app, app.dialog().file().set_title(title));
+    builder.blocking_pick_file()
+}
+
+fn safe_import_name(name: &str) -> String {
+    let trimmed = name.trim().replace('\', "/");
+    let base = trimmed.rsplit('/').next().unwrap_or("").trim();
+    let mut out = String::new();
+    for ch in base.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | ' ' | '(' | ')') {
+            out.push(ch);
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    let out = out.trim().trim_matches('.').to_string();
+    if out.is_empty() || out == "." || out == ".." {
+        "imported.bin".to_string()
+    } else {
+        out
+    }
+}
+
+fn unique_import_path(root: &Path, name: &str) -> PathBuf {
+    let candidate = root.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("imported");
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| format!(".{value}"))
+        .unwrap_or_default();
+    for index in 2..1000 {
+        let next = root.join(format!("{stem}-{index}{ext}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    root.join(format!("{stem}-copy{ext}"))
+}
+
 fn pick_save_html(app: &tauri::AppHandle) -> Option<FilePath> {
     let builder = with_parent(
         app,
@@ -987,4 +1035,52 @@ pub fn open_workspace_root(session: tauri::State<'_, Session>) -> Result<String,
     }
     spawn_open(&root)?;
     Ok(root.display().to_string())
+}
+
+#[tauri::command]
+pub async fn import_workspace_file(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+) -> Result<Option<WorkspaceEntry>, CommandError> {
+    let root = lock(&session.workspace_dir)
+        .clone()
+        .ok_or_else(|| CommandError::new("未打开工作区", "no_workspace"))?;
+    if !root.is_dir() {
+        return Err(CommandError::new("工作区已失效", "missing_workspace"));
+    }
+    let Some(picked) = pick_file(&app, "导入到工作区") else {
+        return Ok(None);
+    };
+    let source = file_path(picked, "无法导入")?;
+    let meta = std::fs::metadata(&source).map_err(|_| CommandError::new("无法导入", "io"))?;
+    if !meta.is_file() {
+        return Err(CommandError::new("只能导入文件", "bad_path"));
+    }
+    if meta.len() > MAX_ASSET_BYTES {
+        return Err(CommandError::new("文件太大（上限 4MB）", "too_large"));
+    }
+    let raw_name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("imported.bin");
+    let name = safe_import_name(raw_name);
+    if name == PROJECT_FILE || name == EXPORT_FILE {
+        return Err(CommandError::new("不能覆盖项目或成片文件", "bad_path"));
+    }
+    let dest = unique_import_path(&root, &name);
+    std::fs::copy(&source, &dest).map_err(|_| CommandError::new("无法导入", "io"))?;
+    let dest_meta = std::fs::metadata(&dest).map_err(|_| CommandError::new("无法导入", "io"))?;
+    let (kind, _) = asset_kind(&dest);
+    let file_name = dest
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(&name)
+        .to_string();
+    Ok(Some(WorkspaceEntry {
+        path: file_name.clone(),
+        name: file_name,
+        kind: "file".to_string(),
+        file_kind: Some(kind.to_string()),
+        size_bytes: Some(dest_meta.len()),
+    }))
 }
