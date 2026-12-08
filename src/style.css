@@ -1268,6 +1268,11 @@ textarea:focus-visible {
   gap: 2px;
 }
 
+.workspace-files[data-drop="1"] {
+  outline: 1px dashed var(--muted);
+  outline-offset: 2px;
+}
+
 .workspace-files:empty::before {
   content: "没有可见文件";
   display: block;

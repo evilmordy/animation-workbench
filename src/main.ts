@@ -32,6 +32,7 @@ import {
   exportDesktopFilm,
   formatByteSize,
   getWorkspaceInfo,
+  importWorkspaceBytes,
   importWorkspaceFile,
   listRecentWorkspaces,
   listWorkspaceFiles,
@@ -1817,7 +1818,7 @@ async function refreshWorkspaceBrowser() {
     workspaceOpenFolder.hidden = true;
     workspaceOpenFilm.hidden = true;
     workspaceFiles.replaceChildren();
-    setWorkspaceNote("打开工作区后可浏览本地文件", "info");
+    setWorkspaceNote("打开工作区后可浏览本地文件；也可把文件拖进列表导入", "info");
     return;
   }
   workspaceImport.hidden = false;
@@ -1956,6 +1957,63 @@ workspaceImport.addEventListener("click", () => {
       await refreshWorkspaceBrowser();
       setWorkspaceNote(`已导入：${imported.path}（${formatByteSize(imported.sizeBytes) || "文件"}）`, "ok");
       void navigator.clipboard.writeText(imported.path).catch(() => undefined);
+    } catch (error) {
+      setWorkspaceNote(error instanceof Error ? error.message : "无法导入", "error");
+    }
+  })();
+});
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("无法读取拖入的文件"));
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const comma = result.indexOf(",");
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function importDroppedFiles(fileList: FileList | File[]) {
+  const files = [...fileList];
+  if (files.length === 0) return;
+  const importedNames: string[] = [];
+  for (const file of files) {
+    if (file.size > 4 * 1024 * 1024) {
+      throw new Error(`${file.name} 太大（上限 4MB）`);
+    }
+    const base64 = await readFileAsBase64(file);
+    const imported = await importWorkspaceBytes(file.name || "imported.bin", base64);
+    importedNames.push(imported.path);
+  }
+  workspaceRelDir = "";
+  await refreshWorkspaceBrowser();
+  const summary = importedNames.join("、");
+  setWorkspaceNote(`已导入：${summary}`, "ok");
+  if (importedNames[0]) {
+    void navigator.clipboard.writeText(importedNames[0]).catch(() => undefined);
+  }
+}
+
+workspaceFiles.addEventListener("dragover", (event) => {
+  if (!desktop || !workspacePath) return;
+  event.preventDefault();
+  workspaceFiles.dataset.drop = "1";
+});
+workspaceFiles.addEventListener("dragleave", () => {
+  delete workspaceFiles.dataset.drop;
+});
+workspaceFiles.addEventListener("drop", (event) => {
+  if (!desktop || !workspacePath) return;
+  event.preventDefault();
+  delete workspaceFiles.dataset.drop;
+  const files = event.dataTransfer?.files;
+  if (!files || files.length === 0) return;
+  void (async () => {
+    try {
+      await importDroppedFiles(files);
     } catch (error) {
       setWorkspaceNote(error instanceof Error ? error.message : "无法导入", "error");
     }

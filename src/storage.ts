@@ -272,3 +272,12 @@ export async function importWorkspaceFile(): Promise<WorkspaceEntry | null> {
     throw commandError(error, "无法导入");
   }
 }
+
+export async function importWorkspaceBytes(name: string, base64: string): Promise<WorkspaceEntry> {
+  try {
+    return await invokeCommand<WorkspaceEntry>("import_workspace_bytes", { name, base64 });
+  } catch (error) {
+    throw commandError(error, "无法导入");
+  }
+}
+
