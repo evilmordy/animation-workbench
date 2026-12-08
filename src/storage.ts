@@ -148,7 +148,7 @@ export async function openDesktopFile(): Promise<Project | null> {
   }
   if (!project) {
     await invokeCommand("discard_opened").catch(() => undefined);
-    throw new Error("无法打开");
+    throw new Error("项目文件内容无法解析（字段类型或结构不对）");
   }
   try {
     await invokeCommand("accept_opened");

@@ -89,6 +89,12 @@ button { cursor: pointer; }
   border: 1px solid var(--line);
   color: var(--muted);
   font-size: 11px;
+  cursor: pointer;
+}
+
+.workspace-chip:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
 }
 
 .api-slot { position: relative; }

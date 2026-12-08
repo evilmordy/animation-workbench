@@ -1757,7 +1757,8 @@ function paintWorkspaceChip() {
   const label = workspaceName || workspacePath.split(/[/\\]/).filter(Boolean).pop() || "工作区";
   workspaceChip.hidden = false;
   workspaceChip.textContent = label;
-  workspaceChip.title = workspacePath;
+  workspaceChip.title = `${workspacePath}
+点击复制路径`;
 }
 
 async function refreshWorkspacePath() {
@@ -1857,6 +1858,10 @@ window.addEventListener("keydown", (event) => {
     const settingsOpen = !document.getElementById("settings-layer")?.hasAttribute("hidden");
     closeApiPop();
     if (settingsOpen) return;
+    if (pendingKind) {
+      cancelPendingWork();
+      return;
+    }
     if (breakpointId || clipId || cueId || panel !== "film") {
       cueId = null;
       showFilm();
@@ -1993,6 +1998,14 @@ runQueueButton.addEventListener("click", () => {
 });
 cancelRunButton.addEventListener("click", () => {
   cancelPendingWork();
+});
+workspaceChip.addEventListener("click", () => {
+  const path = workspacePath;
+  if (!path) return;
+  void navigator.clipboard.writeText(path).then(
+    () => setStatus(`已复制工作区路径：${path}`, "ok"),
+    () => setStatus(path, "info"),
+  );
 });
 jobSelectReady.addEventListener("click", () => {
   for (const job of buildQueueJobs(project)) {
