@@ -24,6 +24,7 @@
     "allow-export-film-html",
     "allow-read-workspace-file",
     "allow-list-workspace-files",
+    "allow-open-workspace-file",
     "allow-list-skills",
     "allow-skills-dir"
   ]

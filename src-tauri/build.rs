@@ -21,6 +21,7 @@ fn main() {
             "export_film_html",
             "read_workspace_file",
             "list_workspace_files",
+            "open_workspace_file",
             "list_skills",
             "skills_dir",
         ]));

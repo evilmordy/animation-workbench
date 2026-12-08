@@ -38,6 +38,7 @@ pub fn run() {
             commands::export_film_html,
             commands::read_workspace_file,
             commands::list_workspace_files,
+            commands::open_workspace_file,
             commands::list_skills,
             commands::skills_dir,
         ])
@@ -74,5 +75,6 @@ mod tests {
         assert!(names.contains(&"allow-export-film-html"));
         assert!(names.contains(&"allow-read-workspace-file"));
         assert!(names.contains(&"allow-list-workspace-files"));
+        assert!(names.contains(&"allow-open-workspace-file"));
     }
 }

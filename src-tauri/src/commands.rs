@@ -52,6 +52,9 @@ pub struct WorkspaceFile {
     pub text: Option<String>,
     pub base64: Option<String>,
     pub mime: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -61,6 +64,7 @@ pub struct WorkspaceEntry {
     pub name: String,
     pub kind: String,
     pub file_kind: Option<String>,
+    pub size_bytes: Option<u64>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -396,6 +400,148 @@ fn asset_kind(path: &Path) -> (&'static str, Option<&'static str>) {
     }
 }
 
+
+fn read_u16_be(bytes: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]))
+}
+
+fn read_u16_le(bytes: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]))
+}
+
+fn read_u32_be(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes([
+        *bytes.get(at)?,
+        *bytes.get(at + 1)?,
+        *bytes.get(at + 2)?,
+        *bytes.get(at + 3)?,
+    ]))
+}
+
+fn image_dimensions(bytes: &[u8], kind: &str, mime: Option<&str>) -> (Option<u32>, Option<u32>) {
+    if kind != "image" && mime != Some("image/svg+xml") {
+        return (None, None);
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        if let (Some(width), Some(height)) = (read_u32_be(bytes, 16), read_u32_be(bytes, 20)) {
+            if width > 0 && height > 0 {
+                return (Some(width), Some(height));
+            }
+        }
+        return (None, None);
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        if let (Some(width), Some(height)) = (read_u16_le(bytes, 6), read_u16_le(bytes, 8)) {
+            if width > 0 && height > 0 {
+                return (Some(u32::from(width)), Some(u32::from(height)));
+            }
+        }
+        return (None, None);
+    }
+    if bytes.starts_with(b"RIFF") && bytes.len() >= 30 && &bytes[8..12] == b"WEBP" {
+        let tag = &bytes[12..16];
+        if tag == b"VP8X" {
+            if bytes.len() >= 30 {
+                let width = 1 + u32::from(bytes[24]) + (u32::from(bytes[25]) << 8) + (u32::from(bytes[26]) << 16);
+                let height = 1 + u32::from(bytes[27]) + (u32::from(bytes[28]) << 8) + (u32::from(bytes[29]) << 16);
+                if width > 0 && height > 0 {
+                    return (Some(width), Some(height));
+                }
+            }
+        } else if tag == b"VP8 " && bytes.len() >= 30 {
+            if let (Some(width), Some(height)) = (read_u16_le(bytes, 26), read_u16_le(bytes, 28)) {
+                let width = u32::from(width & 0x3fff);
+                let height = u32::from(height & 0x3fff);
+                if width > 0 && height > 0 {
+                    return (Some(width), Some(height));
+                }
+            }
+        } else if tag == b"VP8L" && bytes.len() >= 25 {
+            let b0 = bytes[21];
+            let b1 = bytes[22];
+            let b2 = bytes[23];
+            let b3 = bytes[24];
+            let width = 1 + (u32::from(b0) | ((u32::from(b1) & 0x3f) << 8));
+            let height = 1 + (((u32::from(b1) & 0xc0) >> 6) | (u32::from(b2) << 2) | ((u32::from(b3) & 0x0f) << 10));
+            if width > 0 && height > 0 {
+                return (Some(width), Some(height));
+            }
+        }
+        return (None, None);
+    }
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        let mut i = 2usize;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xff {
+                i += 1;
+                continue;
+            }
+            let marker = bytes[i + 1];
+            if marker == 0xd9 || marker == 0xda {
+                break;
+            }
+            if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+                i += 2;
+                continue;
+            }
+            let Some(length) = read_u16_be(bytes, i + 2) else { break };
+            let len = usize::from(length);
+            if len < 2 || i + 2 + len > bytes.len() {
+                break;
+            }
+            if matches!(marker, 0xc0 | 0xc1 | 0xc2 | 0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf)
+                && len >= 7
+            {
+                if let (Some(height), Some(width)) = (read_u16_be(bytes, i + 5), read_u16_be(bytes, i + 7)) {
+                    if width > 0 && height > 0 {
+                        return (Some(u32::from(width)), Some(u32::from(height)));
+                    }
+                }
+                break;
+            }
+            i += 2 + len;
+        }
+    }
+    (None, None)
+}
+
+fn spawn_open(path: &Path) -> Result<(), CommandError> {
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", &path.display().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| CommandError::new("无法打开", "open"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| CommandError::new("无法打开", "open"))?;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| CommandError::new("无法打开", "open"))?;
+        Ok(())
+    }
+}
+
 fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
@@ -591,12 +737,16 @@ pub fn read_workspace_file(
     let rel = relative_path.trim().replace('\\', "/");
     if kind == "image" || kind == "binary" {
         let bytes = std::fs::read(&path).map_err(|_| CommandError::new("无法读取", "io"))?;
+        let (width, height) = image_dimensions(&bytes, kind, mime);
         return Ok(WorkspaceFile {
             path: rel,
             kind: kind.to_string(),
             text: None,
             base64: Some(encode_base64(&bytes)),
             mime: mime.map(str::to_string),
+            size_bytes: Some(bytes.len() as u64),
+            width,
+            height,
         });
     }
     let text = std::fs::read_to_string(&path).map_err(|_| CommandError::new("无法读取", "io"))?;
@@ -609,6 +759,9 @@ pub fn read_workspace_file(
         text: Some(text),
         base64: None,
         mime: mime.map(str::to_string),
+        size_bytes: Some(meta.len()),
+        width: None,
+        height: None,
     })
 }
 
@@ -659,6 +812,7 @@ pub fn list_workspace_files(
                 name: name.to_string(),
                 kind: "dir".to_string(),
                 file_kind: None,
+                size_bytes: None,
             });
             continue;
         }
@@ -666,11 +820,13 @@ pub fn list_workspace_files(
             continue;
         }
         let (file_kind, _) = asset_kind(&item.path());
+        let size_bytes = item.metadata().ok().map(|meta| meta.len());
         entries.push(WorkspaceEntry {
             path: child_rel,
             name: name.to_string(),
             kind: "file".to_string(),
             file_kind: Some(file_kind.to_string()),
+            size_bytes,
         });
     }
     entries.sort_by(|a, b| match (a.kind.as_str(), b.kind.as_str()) {
@@ -679,4 +835,21 @@ pub fn list_workspace_files(
         _ => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
     });
     Ok(entries)
+}
+
+#[tauri::command]
+pub fn open_workspace_file(
+    session: tauri::State<'_, Session>,
+    relative_path: String,
+) -> Result<String, CommandError> {
+    let root = lock(&session.workspace_dir)
+        .clone()
+        .ok_or_else(|| CommandError::new("未打开工作区", "no_workspace"))?;
+    let path = resolve_under_workspace(&root, &relative_path)?;
+    let meta = std::fs::metadata(&path).map_err(|_| CommandError::new("无法打开", "io"))?;
+    if !meta.is_file() {
+        return Err(CommandError::new("无法打开", "bad_path"));
+    }
+    spawn_open(&path)?;
+    Ok(path.display().to_string())
 }
