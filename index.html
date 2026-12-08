@@ -224,6 +224,7 @@
             <p id="workspace-note" class="provider-note" role="status"></p>
           </section>
           <h2 class="settings-section-title">模型</h2>
+          <p class="provider-hint">任意 OpenAI 兼容服务商：填 Base URL + Key + 模型；可用「新增」。点列表里的服务商即切换为当前。环境变量 DEEPSEEK_API_KEY / AWB_VISION_API_KEY 只兜底默认 DeepSeek，其它服务商需自己填 Key。</p>
           <div id="provider-list" class="provider-list"></div>
           <form id="provider-form" class="provider-form">
             <label class="provider-field">
@@ -232,7 +233,7 @@
             </label>
             <label class="provider-field">
               <span>Base URL</span>
-              <input id="provider-base" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://api.deepseek.com" />
+              <input id="provider-base" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://…/v1（任意 OpenAI 兼容地址）" />
             </label>
             <div class="provider-field">
               <span id="provider-key-label">API Key</span>

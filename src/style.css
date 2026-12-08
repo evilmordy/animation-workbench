@@ -195,6 +195,13 @@ button { cursor: pointer; }
   text-transform: uppercase;
 }
 
+.provider-hint {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .provider-list {
   display: flex;
   flex-direction: column;

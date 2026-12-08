@@ -12,7 +12,7 @@ pnpm dev          # 浏览器 http://localhost:5173
 pnpm check        # 禁 GSAP、harness/provider 自检、tsc
 ```
 
-浏览器开发服可用 `.env.local` 里的 `DEEPSEEK_API_KEY`（或空时回退 `AWB_VISION_API_KEY`）兜底默认 DeepSeek；密钥不进页面、不进 localStorage。
+浏览器开发服可用 `.env.local` 里的 `DEEPSEEK_API_KEY`（或空时回退 `AWB_VISION_API_KEY`）兜底默认 DeepSeek；这两个环境变量只给 DeepSeek 预设用，其它服务商要在设置里填自己的 Key。密钥不进页面、不进 localStorage。
 
 桌面壳是 Tauri 2（Ubuntu：GTK 3 + WebKitGTK 4.1）。另需 Rust 1.94+（`src-tauri/rust-toolchain.toml` 钉 1.100.1）以及：
 
@@ -32,7 +32,7 @@ cd src-tauri && cargo test
 
 ## 模型与生成
 
-默认 DeepSeek OpenAI 兼容接口（`deepseek-flash`）。浏览器与桌面共用整片 `create`、断点 `revise`、片段 `revise-clip`：写完校验，不过交回模型再改，最多 4 步；失败不覆盖已有代码。正式生成开思考、`reasoning_effort=max`，不传 `max_tokens`。连通探测可关思考。无模型时仍可播已有成片。
+默认 DeepSeek（OpenAI 兼容接口，`deepseek-flash`），可在设置里切换或新增任意 OpenAI 兼容服务商。出厂预设另有 OpenAI（`https://api.openai.com/v1`，`gpt-4o`）、OpenRouter（`https://openrouter.ai/api/v1`，`openrouter/auto`）、硅基流动（`https://api.siliconflow.cn/v1`，`deepseek-ai/DeepSeek-V3`），都不带密钥，需各自填 Key；默认激活仍是 DeepSeek。已保存过的服务商列表不会被自动改写，缺的预设可点「新增」补上。浏览器与桌面共用整片 `create`、断点 `revise`、片段 `revise-clip`：写完校验，不过交回模型再改，最多 4 步；失败不覆盖已有代码。正式生成不传 `max_tokens`；只有请求发往 DeepSeek 主机时才带 `thinking` enabled 和 `reasoning_effort=max`，其它服务商不带这两个字段。连通探测可关思考。无模型时仍可播已有成片。
 
 ## 怎么用（短）
 
