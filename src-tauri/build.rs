@@ -28,6 +28,7 @@ fn main() {
             "open_workspace_file",
             "open_workspace_root",
             "import_workspace_file",
+            "import_workspace_bytes",
             "list_skills",
             "skills_dir",
         ]));

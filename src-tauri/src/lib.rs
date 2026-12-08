@@ -45,6 +45,7 @@ pub fn run() {
             commands::open_workspace_file,
             commands::open_workspace_root,
             commands::import_workspace_file,
+            commands::import_workspace_bytes,
             commands::list_skills,
             commands::skills_dir,
         ])
@@ -88,5 +89,6 @@ mod tests {
         assert!(names.contains(&"allow-open-workspace-file"));
         assert!(names.contains(&"allow-open-workspace-root"));
         assert!(names.contains(&"allow-import-workspace-file"));
+        assert!(names.contains(&"allow-import-workspace-bytes"));
     }
 }

@@ -1166,3 +1166,97 @@ pub async fn import_workspace_file(
         size_bytes: Some(dest_meta.len()),
     }))
 }
+
+fn decode_standard_base64(input: &str) -> Result<Vec<u8>, CommandError> {
+    fn value(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    if cleaned.len() % 4 != 0 {
+        return Err(CommandError::new("文件内容无法解码", "bad_request"));
+    }
+    let mut out = Vec::with_capacity(cleaned.len() / 4 * 3);
+    let mut index = 0;
+    while index < cleaned.len() {
+        let mut vals = [0u8; 4];
+        let mut pads = 0usize;
+        for slot in 0..4 {
+            let byte = cleaned[index + slot];
+            if byte == b'=' {
+                vals[slot] = 0;
+                pads += 1;
+                continue;
+            }
+            if pads > 0 {
+                return Err(CommandError::new("文件内容无法解码", "bad_request"));
+            }
+            let Some(decoded) = value(byte) else {
+                return Err(CommandError::new("文件内容无法解码", "bad_request"));
+            };
+            vals[slot] = decoded;
+        }
+        if pads > 2 {
+            return Err(CommandError::new("文件内容无法解码", "bad_request"));
+        }
+        out.push((vals[0] << 2) | (vals[1] >> 4));
+        if pads < 2 {
+            out.push((vals[1] << 4) | (vals[2] >> 2));
+        }
+        if pads < 1 {
+            out.push((vals[2] << 6) | vals[3]);
+        }
+        index += 4;
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn import_workspace_bytes(
+    session: tauri::State<'_, Session>,
+    name: String,
+    base64: String,
+) -> Result<WorkspaceEntry, CommandError> {
+    let root = lock(&session.workspace_dir)
+        .clone()
+        .ok_or_else(|| CommandError::new("未打开工作区", "no_workspace"))?;
+    if !root.is_dir() {
+        return Err(CommandError::new("工作区已失效", "missing_workspace"));
+    }
+    let bytes = decode_standard_base64(base64.trim())?;
+    if bytes.len() as u64 > MAX_ASSET_BYTES {
+        return Err(CommandError::new("文件太大（上限 4MB）", "too_large"));
+    }
+    let safe = safe_import_name(&name);
+    if safe == PROJECT_FILE || safe == EXPORT_FILE {
+        return Err(CommandError::new("不能覆盖项目或成片文件", "bad_path"));
+    }
+    let dest = unique_import_path(&root, &safe);
+    std::fs::write(&dest, &bytes).map_err(|_| CommandError::new("无法导入", "io"))?;
+    let dest_meta = std::fs::metadata(&dest).map_err(|_| CommandError::new("无法导入", "io"))?;
+    let (kind, _) = asset_kind(&dest);
+    let file_name = dest
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(&safe)
+        .to_string();
+    Ok(WorkspaceEntry {
+        path: file_name.clone(),
+        name: file_name,
+        kind: "file".to_string(),
+        file_kind: Some(kind.to_string()),
+        size_bytes: Some(dest_meta.len()),
+    })
+}
