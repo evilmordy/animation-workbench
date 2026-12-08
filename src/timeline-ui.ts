@@ -323,6 +323,8 @@ export function createTimelineUi(host: TimelineUiHost): TimelineUi {
       host.track.removeEventListener("pointercancel", up);
       host.rangeDraft.hidden = true;
       if (!moved) {
+        // 画面轨单击定位播放头，和刻度/参考行一样先暂停。
+        host.stopPlaying?.();
         host.setPlayheadMs(origin);
         host.syncPlayhead();
         return;
