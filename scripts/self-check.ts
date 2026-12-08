@@ -43,10 +43,11 @@ import { DEEPSEEK_MODEL, DEEPSEEK_URL, extractMessageContent, parseGenerateReque
 import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
 import { createCodeHistory } from "../src/history";
-import { createSaveState } from "../src/save-state";
+import { createSaveState, shouldWarnBeforeLeave } from "../src/save-state";
 import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, snapPlayhead, snapThresholdMs, stepDirection, stepPlayhead, timeMarkers } from "../src/playback";
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
+import { APP_TITLE, documentTitleFor } from "../src/desktop-workspace";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -788,6 +789,14 @@ assert(
   state.touch();
   state.reset();
   assert(state.label() === "", "save state reset hides");
+  // 离开提示：只有「未保存」时拦；初始 / 已保存 / 打开清空后为空都不拦。
+  assert(!shouldWarnBeforeLeave(""), "leave: hidden label does not warn");
+  assert(shouldWarnBeforeLeave("未保存"), "leave: unsaved warns");
+  assert(!shouldWarnBeforeLeave("已保存"), "leave: saved does not warn");
+  state.touch();
+  assert(shouldWarnBeforeLeave(state.label()), "leave: dirty edit warns");
+  state.reset();
+  assert(!shouldWarnBeforeLeave(state.label()), "leave: after open/clear reset no warn");
 }
 
 {
@@ -902,6 +911,17 @@ assert(exported.includes("root.textContent"), "export code");
   assert(snapPlayhead(6300, markers, 12000) === 6000, "coincident cue/breakpoint snaps to that time");
   assert(markers.find((m) => m.timeMs === 6000)?.kind === "breakpoint", "coincident marker is the breakpoint");
   assert(snapPlayhead(3000, timeMarkers([{ id: "b", timeMs: 2000 }], [{ id: "c", timeMs: 4000 }]), 180000) === 2000, "equidistant markers pick the earlier one");
+}
+
+
+{
+  // 页面标题：有工作区名时「{name} · 动画工作台」，否则「动画工作台」。
+  assert(APP_TITLE === "动画工作台", "app title base");
+  assert(documentTitleFor("demo") === "demo · 动画工作台", "title with workspace name");
+  assert(documentTitleFor(null) === "动画工作台", "title without workspace (null)");
+  assert(documentTitleFor(undefined) === "动画工作台", "title without workspace (undefined)");
+  assert(documentTitleFor("") === "动画工作台", "title with empty name");
+  assert(documentTitleFor("   ") === "动画工作台", "title with blank name");
 }
 
 console.log("self-check ok");
