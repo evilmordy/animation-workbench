@@ -6,6 +6,7 @@ import {
   MAX_CODE_CHARS,
   MAX_CUE_TITLE,
   MAX_CUES,
+  DEFAULT_DURATION_MS,
   MAX_DURATION_MS,
   MAX_PROMPT_CHARS,
   MIN_CLIP_MS,
@@ -106,16 +107,36 @@ function readCues(value: unknown): CueDraft[] {
   return cues;
 }
 
+function readCreateDuration(body: Record<string, unknown>): { durationMs: number; durationAuto: boolean } {
+  const durationAuto = body.durationAuto === true;
+  if (durationAuto) {
+    if (body.durationMs === undefined || body.durationMs === null) {
+      return { durationMs: DEFAULT_DURATION_MS, durationAuto: true };
+    }
+    return { durationMs: readDuration(body.durationMs), durationAuto: true };
+  }
+  return { durationMs: readDuration(body.durationMs), durationAuto: false };
+}
+
 export function parseGenerateRequest(value: unknown): GenerateRequest {
   if (!value || typeof value !== "object") {
     throw new AppError("请求格式不对", 400, "bad_request");
   }
   const body = value as Record<string, unknown>;
   const prompt = readPrompt(body.prompt);
-  const durationMs = readDuration(body.durationMs);
   const skills = readSkillSlugs(body.skills);
   if (!skills.ok) throw new AppError(skills.message, 400, "bad_request");
-  if (body.mode === "create") return { mode: "create", prompt, durationMs, skills: skills.skills };
+  if (body.mode === "create") {
+    const { durationMs, durationAuto } = readCreateDuration(body);
+    return {
+      mode: "create",
+      prompt,
+      durationMs,
+      ...(durationAuto ? { durationAuto: true } : {}),
+      skills: skills.skills,
+    };
+  }
+  const durationMs = readDuration(body.durationMs);
   if (body.mode !== "revise" && body.mode !== "revise-clip") throw new AppError("请求格式不对", 400, "bad_request");
   if (typeof body.code !== "string" || body.code.length > MAX_CODE_CHARS) {
     throw new AppError("代码太长", 400, "bad_request");

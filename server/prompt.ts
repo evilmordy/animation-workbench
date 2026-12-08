@@ -31,7 +31,7 @@ SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改�
 7. 禁止 GSAP、gsap、GreenSock、TweenMax、TweenLite、ScrollTrigger，以及任何 GSAP 相关库。
 8. 不存在全局 anime。不要写 anime({...}) 或 anime.timeline()，那是旧版写法。
 9. 需要文字时用中文。
-10. 代码块之后再输出一个 json 代码块，内容是参考分割数组：[{"timeMs":0,"title":"开场"}]。timeMs 是毫秒，title 不超过 24 个字。这只是给时间轴用的标题，不是独立代码。没有就输出 []。
+10. 代码块之后再输出一个 json 代码块。可以是参考分割数组：[{"timeMs":0,"title":"开场"}]；也可以是对象：{"durationMs":90000,"cues":[{"timeMs":0,"title":"开场"}]}（用户要求自定时长时必须用对象并给出 durationMs）。timeMs / durationMs 是毫秒，title 不超过 24 个字。参考分割只是给时间轴用的标题，不是独立代码。没有分割就输出 [] 或 {"cues":[]}。
 11. 参考分割与 createTimeline / add 的时刻必须铺满整片：最晚一处至少到 duration 的约 80%，并尽量接近片尾。可用绝对毫秒，也可用 "+=毫秒" 相对累加。长片必须输出足够密的参考分割（约每 30 秒一条），按步骤拆开，不要空着或过稀。禁止用单段 duration≈整片时长一次铺满。宿主会硬校验；挤在前段、后半空白、瞬时铺满会失败写回（原因带具体数字）。
 
 画面能力（解禁，不是上限；长片按题意尽量用上）：
@@ -88,6 +88,19 @@ return tl;`;
 
 export function buildUserMessage(input: GenerateRequest): string {
   if (input.mode === "create") {
+    if (input.durationAuto) {
+      return [
+        "按时长内容自定整片时长，须在 2000–180000 毫秒之间。",
+        '在 json 代码块里输出对象：{"durationMs":90000,"cues":[{"timeMs":0,"title":"开场"}]}（durationMs 为整片毫秒；cues 为参考分割）。',
+        "时间轴与参考分割按该 durationMs 铺到至少约 80%、接近片尾；禁止单段 duration≈整片一次铺满。长片约每 30 秒一条参考分割，按推导步骤拆开，不要输出空 cues。",
+        "画面：开场约前 10%–15% 内先立板面分区或图示骨架，不要长时间只有标题；推导与图示分区布局（图文并茂），步骤要板面代谢（旧行降对比/淡出腾位）；收尾清场或大幅减弱工作稿，让结论成为焦点。长片不要做成只有文字淡入的幻灯。",
+        "",
+        "整片 prompt：",
+        input.prompt.trim(),
+        "",
+        "代码放在 js 代码块里。时长与参考分割放在后面的 json 对象代码块里。",
+      ].join("\n");
+    }
     const floor = Math.floor(input.durationMs * 0.8);
     return [
       `整片时长 ${input.durationMs} 毫秒。写一份连续动画。`,

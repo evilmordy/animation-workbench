@@ -183,6 +183,7 @@ export async function handleApi(
         cues: film.cues,
         steps: film.steps,
         mode: film.mode,
+        ...(typeof film.durationMs === "number" ? { durationMs: film.durationMs } : {}),
       });
     } catch (error) {
       sendFailure(res, error, store);

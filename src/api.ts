@@ -53,6 +53,7 @@ export type FilmResult = {
   cues: CueDraft[] | null;
   steps: number;
   mode: "create" | "revise" | "revise-clip";
+  durationMs?: number;
 };
 
 function failureMessage(payload: unknown, fallback: string): ApiError {
@@ -198,6 +199,7 @@ function readFilmResult(payload: unknown): FilmResult {
     steps?: unknown;
     mode?: unknown;
     message?: unknown;
+    durationMs?: unknown;
   };
   if (body.ok === false) {
     const message = typeof body.message === "string" && body.message.trim() ? body.message : "生成失败";
@@ -206,7 +208,15 @@ function readFilmResult(payload: unknown): FilmResult {
   if (typeof body.code !== "string") throw new ApiError("没有返回代码", "bad_response");
   const steps = typeof body.steps === "number" && Number.isFinite(body.steps) && body.steps > 0 ? Math.round(body.steps) : 1;
   const mode = body.mode === "revise" || body.mode === "revise-clip" ? body.mode : "create";
-  return { code: body.code, cues: readResultCues(body.cues), steps, mode };
+  const durationMs =
+    typeof body.durationMs === "number" && Number.isFinite(body.durationMs) ? Math.round(body.durationMs) : undefined;
+  return {
+    code: body.code,
+    cues: readResultCues(body.cues),
+    steps,
+    mode,
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  };
 }
 
 async function requestFilmDesktop(input: GenerateRequest): Promise<FilmResult> {
