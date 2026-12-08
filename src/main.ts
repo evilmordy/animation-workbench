@@ -8,6 +8,8 @@ import {
   createDefaultProject,
   removeBreakpoint,
   removeClip,
+  moveBreakpoint,
+  moveCue,
   removeCue,
   setCode,
   setDuration,
@@ -38,7 +40,7 @@ import { createRunState } from "./run-state";
 import { createTimelineUi, type TimelineUi } from "./timeline-ui";
 import { byId, blocksShortcut, surfaceMessage } from "./dom";
 import { NO_FILM_CODE_MESSAGE, SHORTCUT_HELP_ROWS, copyCodeStatus, hasFilmCode, helpKeyAction, isDeleteSelectionKey, writeClipboardText } from "./shortcuts";
-import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
+import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, nudgeMarkerTarget, nudgeMarkerTime, previewRateLabel, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
 import { isDesktop } from "./tauri";
 import { formatTime, parseTimeInput } from "./time";
 import type { Clip, HostToPreview, PreviewToHost, Project } from "./types";
@@ -575,6 +577,39 @@ function stepBy(direction: -1 | 1, large: boolean) {
   if (playing) stopPlaying();
   playheadMs = stepPlayhead(playheadMs, direction, large, project.durationMs);
   syncPlayhead();
+}
+
+/**
+ * Alt + ← / → 微调选中的断点 / 参考分割（Shift 1 秒）；播放中先暂停，播放头跟到标记新时间。
+ * 没有选中标记时返回 false，调用方不拦截按键。
+ */
+function nudgeSelectedMarker(direction: -1 | 1, large: boolean): boolean {
+  const target = nudgeMarkerTarget({ panel, breakpointId, cueId });
+  if (!target) return false;
+  const marker =
+    target.kind === "breakpoint"
+      ? project.breakpoints.find((item) => item.id === target.id)
+      : project.cues.find((item) => item.id === target.id);
+  if (!marker) return false;
+  if (playing) stopPlaying();
+  const wanted = nudgeMarkerTime(marker.timeMs, direction, large, project.durationMs);
+  const next =
+    target.kind === "breakpoint" ? moveBreakpoint(project, target.id, wanted) : moveCue(project, target.id, wanted);
+  if (next !== project) {
+    project = next;
+    persist();
+  }
+  // 断点还受相邻断点最小间距约束，播放头跟到实际落到的时间。
+  const moved =
+    target.kind === "breakpoint"
+      ? project.breakpoints.find((item) => item.id === target.id)
+      : project.cues.find((item) => item.id === target.id);
+  playheadMs = moved ? moved.timeMs : marker.timeMs;
+  timeline.paintCues();
+  timeline.paintPoints();
+  paintInspector();
+  syncPlayhead();
+  return true;
 }
 
 /** [ / ] 跳到上一个 / 下一个时间标记（断点 + 参考分割）；无标记或已到头则不动。 */
@@ -1244,6 +1279,18 @@ window.addEventListener("keydown", (event) => {
     if (isTypingTarget(event.target) || settingsLayerOpen()) return;
     event.preventDefault();
     stepBy(direction, event.shiftKey);
+    return;
+  }
+  if (
+    (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+    event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.isComposing
+  ) {
+    // 输入框、设置窗里不抢（帮助开着时上面已拦下）。没有选中标记时不拦截，交给浏览器。
+    if (isTypingTarget(event.target) || settingsLayerOpen()) return;
+    if (nudgeSelectedMarker(event.key === "ArrowLeft" ? -1 : 1, event.shiftKey)) event.preventDefault();
     return;
   }
   const markerDirection = markerJumpDirection(event.key);

@@ -154,3 +154,30 @@ export function snapPlayhead(
   }
   return best ? best.timeMs : timeMs;
 }
+
+export type NudgePanel = "film" | "point" | "clip";
+export type NudgeMarker = { kind: "breakpoint" | "cue"; id: string };
+
+/**
+ * Alt + 方向键要微调的标记：
+ * - 断点模式且选中了断点：微调该断点；
+ * - 其余情况：选中了参考分割就微调参考分割；
+ * - 片段不微调（避免和改片段时长混淆）；没有可选标记返回 null。
+ */
+export function nudgeMarkerTarget(input: {
+  panel: NudgePanel;
+  breakpointId: string | null;
+  cueId: string | null;
+}): NudgeMarker | null {
+  if (input.panel === "point" && input.breakpointId) return { kind: "breakpoint", id: input.breakpointId };
+  if (input.cueId) return { kind: "cue", id: input.cueId };
+  return null;
+}
+
+/**
+ * 标记微调后的时间：基于标记自身时间 ±步长（默认 STEP_MS，Shift 为 STEP_LARGE_MS），
+ * 夹到 [0, durationMs]。
+ */
+export function nudgeMarkerTime(markerMs: number, direction: -1 | 1, large: boolean, durationMs: number): number {
+  return stepPlayhead(markerMs, direction, large, durationMs);
+}

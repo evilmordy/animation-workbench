@@ -17,6 +17,7 @@ export const SHORTCUT_HELP_ROWS: readonly ShortcutHelpRow[] = [
   { keys: ["\\"], label: "预览倍速循环 0.5× / 1× / 2×" },
   { keys: ["Home / End"], label: "跳到片头 / 片尾（播放中先暂停）" },
   { keys: ["点击时间"], label: "可输入精确位置（Enter 跳转，Esc 取消）" },
+  { keys: ["Alt + ← / →"], label: "选中的断点 / 参考分割微调 0.1 秒；按住 Shift 为 1 秒（片段不微调）" },
   { keys: ["Delete / Backspace"], label: "删除选中的断点 / 片段 / 参考" },
   { keys: ["复制代码按钮"], label: "复制成片代码到剪贴板" },
   { keys: ["Ctrl/Cmd+Z"], label: "撤销" },

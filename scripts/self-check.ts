@@ -45,7 +45,7 @@ import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
 import { createCodeHistory } from "../src/history";
 import { createSaveState, shouldWarnBeforeLeave } from "../src/save-state";
-import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, snapPlayhead, snapThresholdMs, stepDirection, stepPlayhead, timeMarkers } from "../src/playback";
+import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, nudgeMarkerTarget, nudgeMarkerTime, snapPlayhead, snapThresholdMs, stepDirection, stepPlayhead, timeMarkers, STEP_LARGE_MS, STEP_MS } from "../src/playback";
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { APP_TITLE, documentTitleFor } from "../src/desktop-workspace";
@@ -874,6 +874,35 @@ assert(exported.includes("root.textContent"), "export code");
   assert(stepPlayhead(50, -1, false, 12000) === 0, "step back clamps to 0");
   assert(stepPlayhead(11950, 1, false, 12000) === 12000, "step forward clamps to duration");
   assert(stepPlayhead(1234.5, 1, false, 12000) === 1334.5, "fractional playhead keeps offset");
+}
+
+{
+  // 选中标记 Alt 微调：步长与步进一致，夹到 [0, durationMs]。
+  assert(STEP_MS === 100 && STEP_LARGE_MS === 1000, "marker nudge uses 0.1s / 1s steps");
+  assert(nudgeMarkerTime(5000, 1, false, 12000) === 5100, "alt+right nudges marker +0.1s");
+  assert(nudgeMarkerTime(5000, -1, false, 12000) === 4900, "alt+left nudges marker -0.1s");
+  assert(nudgeMarkerTime(5000, 1, true, 12000) === 6000, "alt+shift+right nudges marker +1s");
+  assert(nudgeMarkerTime(5000, -1, true, 12000) === 4000, "alt+shift+left nudges marker -1s");
+  assert(nudgeMarkerTime(50, -1, false, 12000) === 0, "nudge back clamps to 0");
+  assert(nudgeMarkerTime(500, -1, true, 12000) === 0, "large nudge back clamps to 0");
+  assert(nudgeMarkerTime(11950, 1, false, 12000) === 12000, "nudge forward clamps to duration");
+  assert(nudgeMarkerTime(11500, 1, true, 12000) === 12000, "large nudge forward clamps to duration");
+  assert(nudgeMarkerTime(12000, 1, true, 12000) === 12000, "nudge at end stays at duration");
+  assert(nudgeMarkerTime(3000, 1, true, 0) === 0, "zero duration clamps to 0");
+
+  const bp = nudgeMarkerTarget({ panel: "point", breakpointId: "b1", cueId: "c1" });
+  assert(bp?.kind === "breakpoint" && bp.id === "b1", "point mode prefers the selected breakpoint over a cue");
+  const cueInPoint = nudgeMarkerTarget({ panel: "point", breakpointId: null, cueId: "c1" });
+  assert(cueInPoint?.kind === "cue" && cueInPoint.id === "c1", "point mode without breakpoint falls back to cue");
+  const cueInFilm = nudgeMarkerTarget({ panel: "film", breakpointId: "b1", cueId: "c1" });
+  assert(cueInFilm?.kind === "cue", "outside point mode the selected cue is nudged");
+  const cueInClip = nudgeMarkerTarget({ panel: "clip", breakpointId: null, cueId: "c1" });
+  assert(cueInClip?.kind === "cue", "clip mode still nudges a selected cue");
+  assert(nudgeMarkerTarget({ panel: "clip", breakpointId: null, cueId: null }) === null, "clip selection alone is not nudged");
+  assert(nudgeMarkerTarget({ panel: "film", breakpointId: null, cueId: null }) === null, "no selected marker means no nudge target");
+
+  const labels = SHORTCUT_HELP_ROWS.map((row) => `${row.keys.join(" ")} ${row.label}`).join("\n");
+  assert(labels.includes("Alt + ← / → 选中的断点 / 参考分割微调"), "shortcut help mentions alt+arrow marker nudge");
 }
 
 {
