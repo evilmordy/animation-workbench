@@ -132,6 +132,53 @@ export async function restoreLastWorkspace(): Promise<RestoredWorkspace | null> 
   return { project, path, name };
 }
 
+export type RecentWorkspace = {
+  path: string;
+  name: string;
+};
+
+export async function listRecentWorkspaces(): Promise<RecentWorkspace[]> {
+  try {
+    const rows = await invokeCommand<RecentWorkspace[]>("list_recent_workspaces");
+    if (!Array.isArray(rows)) return [];
+    return rows
+      .filter((row) => row && typeof row.path === "string" && row.path.trim())
+      .slice(0, 5)
+      .map((row) => ({
+        path: row.path,
+        name: typeof row.name === "string" && row.name.trim() ? row.name : "工作区",
+      }));
+  } catch (error) {
+    throw commandError(error, "无法读取最近工作区");
+  }
+}
+
+export async function openRecentWorkspace(path: string): Promise<RestoredWorkspace> {
+  let payload: { content?: unknown; path?: unknown; name?: unknown };
+  try {
+    payload = await invokeCommand<{ content: string; path: string; name: string }>(
+      "open_recent_workspace",
+      { path },
+    );
+  } catch (error) {
+    throw commandError(error, "无法打开最近工作区");
+  }
+  if (!payload || typeof payload.content !== "string") {
+    throw new Error("最近工作区没有返回项目");
+  }
+  let project: Project | null = null;
+  try {
+    project = parseProject(JSON.parse(payload.content));
+  } catch {
+    project = null;
+  }
+  if (!project) throw new Error("最近工作区的项目无法解析");
+  const nextPath = typeof payload.path === "string" ? payload.path : "";
+  const name = typeof payload.name === "string" && payload.name.trim() ? payload.name : "工作区";
+  if (!nextPath) throw new Error("最近工作区路径无效");
+  return { project, path: nextPath, name };
+}
+
 export async function openDesktopFile(): Promise<Project | null> {
   let content: string | null;
   try {

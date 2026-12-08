@@ -33,10 +33,12 @@ import {
   formatByteSize,
   getWorkspaceInfo,
   importWorkspaceFile,
+  listRecentWorkspaces,
   listWorkspaceFiles,
   loadDesktopProject,
   loadProject,
   openDesktopFile,
+  openRecentWorkspace,
   openWorkspaceFile,
   openWorkspaceRoot,
   readWorkspaceFile,
@@ -44,6 +46,7 @@ import {
   saveDesktopFile,
   saveDesktopProject,
   saveProject,
+  type RecentWorkspace,
   type WorkspaceEntry,
 } from "./storage";
 import { isDesktop } from "./tauri";
@@ -133,6 +136,7 @@ const saveAsButton = byId<HTMLButtonElement>("save-project-as");
 const exportButton = byId<HTMLButtonElement>("export-film");
 const workspaceSettings = byId<HTMLElement>("workspace-settings");
 const workspacePathEl = byId<HTMLParagraphElement>("workspace-path");
+const recentWorkspacesEl = byId<HTMLDivElement>("recent-workspaces");
 const workspaceFiles = byId<HTMLDivElement>("workspace-files");
 const workspaceNote = byId<HTMLParagraphElement>("workspace-note");
 const workspaceRefresh = byId<HTMLButtonElement>("workspace-refresh");
@@ -1747,12 +1751,64 @@ Shift+点击插入路径到 Prompt`;
   workspaceOpenFilm.hidden = !hasFilm || workspaceRelDir.length > 0;
 }
 
+async function paintRecentWorkspaces() {
+  if (!desktop) {
+    recentWorkspacesEl.hidden = true;
+    recentWorkspacesEl.replaceChildren();
+    return;
+  }
+  let rows: RecentWorkspace[] = [];
+  try {
+    rows = await listRecentWorkspaces();
+  } catch {
+    rows = [];
+  }
+  recentWorkspacesEl.replaceChildren();
+  if (rows.length === 0) {
+    recentWorkspacesEl.hidden = true;
+    return;
+  }
+  recentWorkspacesEl.hidden = false;
+  for (const row of rows) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "recent-workspace";
+    button.textContent = row.name;
+    button.title = row.path;
+    button.addEventListener("click", () => {
+      void onOpenRecentWorkspace(row.path);
+    });
+    recentWorkspacesEl.append(button);
+  }
+}
+
+async function onOpenRecentWorkspace(path: string) {
+  if (!desktop || openButton.disabled) return;
+  await flushDesktopSave();
+  try {
+    const opened = await openRecentWorkspace(path);
+    adoptProject(opened.project);
+    workspacePath = opened.path;
+    workspaceName = opened.name;
+    workspaceRelDir = "";
+    paintWorkspaceChip();
+    await flushDesktopSave();
+    await refreshWorkspaceBrowser();
+    setStatus(`已打开工作区：${opened.path}`, "ok");
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "无法打开最近工作区", "error");
+    void paintRecentWorkspaces();
+  }
+}
+
 async function refreshWorkspaceBrowser() {
+
   if (!desktop) {
     workspaceSettings.hidden = true;
     return;
   }
   workspaceSettings.hidden = false;
+  void paintRecentWorkspaces();
   if (!workspacePath) {
     workspacePathEl.textContent = "未打开工作区";
     workspaceRelDir = "";
@@ -1829,6 +1885,7 @@ async function onOpenProject() {
     adoptProject(opened);
     await flushDesktopSave();
     await refreshWorkspacePath();
+    await refreshWorkspaceBrowser();
     setStatus(workspacePath ? `已打开工作区：${workspacePath}` : "已打开", "ok");
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法打开", "error");

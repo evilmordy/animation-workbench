@@ -18,6 +18,8 @@
     "allow-clear-autosave",
     "allow-workspace-info",
     "allow-restore-last-workspace",
+    "allow-list-recent-workspaces",
+    "allow-open-recent-workspace",
     "allow-open-project",
     "allow-accept-opened",
     "allow-discard-opened",
