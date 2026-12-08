@@ -79,7 +79,7 @@ pub fn build_user_message(input: &GenerateInput) -> String {
         } => {
             let floor = ((*duration_ms as f64) * 0.8).floor() as i64;
             format!(
-                "整片时长 {duration_ms} 毫秒。写一份连续动画。\n时间轴与参考分割必须铺满整片：最后一处参考分割，以及 createTimeline / add 的最晚时刻，都要到至少 {floor}ms（约时长的 80%），不要把后半段留空。\n\n整片 prompt：\n{}\n\n代码放在 js 代码块里。参考分割放在后面的 json 代码块里。",
+                "整片时长 {duration_ms} 毫秒。写一份连续动画。\n时间轴与参考分割必须铺满整片：最后一处参考分割，以及 createTimeline / add 的最晚时刻（绝对毫秒或 \"+=\" 累加），都要到至少 {floor}ms（约时长的 80%），不要把后半段留空。\n\n整片 prompt：\n{}\n\n代码放在 js 代码块里。参考分割放在后面的 json 代码块里。",
                 prompt.trim()
             )
         }

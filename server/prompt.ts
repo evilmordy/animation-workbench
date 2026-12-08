@@ -56,7 +56,7 @@ export function buildUserMessage(input: GenerateRequest): string {
     const floor = Math.floor(input.durationMs * 0.8);
     return [
       `整片时长 ${input.durationMs} 毫秒。写一份连续动画。`,
-      `时间轴与参考分割必须铺满整片：最后一处参考分割，以及 createTimeline / add 的最晚时刻，都要到至少 ${floor}ms（约时长的 80%），不要把后半段留空。`,
+      `时间轴与参考分割必须铺满整片：最后一处参考分割，以及 createTimeline / add 的最晚时刻（绝对毫秒或 "+=" 累加），都要到至少 ${floor}ms（约时长的 80%），不要把后半段留空。`,
       "",
       "整片 prompt：",
       input.prompt.trim(),

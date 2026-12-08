@@ -1502,6 +1502,10 @@ durationInput.addEventListener("change", () => {
     setStatus(result.message, "error");
     return;
   }
+  if (pendingKind) {
+    invalidateRequests();
+    setStatus("已取消进行中的修改（时长已变）", "info");
+  }
   project = result.project;
   if (playheadMs > project.durationMs) playheadMs = project.durationMs;
   persist();
