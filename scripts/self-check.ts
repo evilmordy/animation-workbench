@@ -6,6 +6,7 @@ import { finalizeModelCode, prepareSegmentCode } from "../src/code";
 import { buildFilmHtml } from "../src/export";
 import { runFilmFixtures } from "../src/film-fixtures";
 import { timelineCoverageProblem } from "../src/timeline";
+import { parseTimeInput } from "../src/time";
 import { findBannedLibrary } from "../src/guard";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
 import { MAX_CUE_TITLE, MIN_CLIP_MS, MIN_GAP_MS } from "../src/constants";
@@ -1048,6 +1049,57 @@ assert(exported.includes("root.textContent"), "export code");
   assert((await writeClipboardText("code-2", undefined, f2.doc)) === false, "no clipboard API and execCommand false reports failure");
   const f3 = fakeDoc(true);
   assert(await writeClipboardText("code-3", undefined, f3.doc), "no clipboard API falls back to textarea");
+}
+
+{
+  // 点击时间输入精确位置：解析秒数与 分:秒，夹到 [0, durationMs]，非法返回 null。
+  const D = 180000;
+  const cases: Array<[string, number | null]> = [
+    ["12", 12000],
+    ["12.5", 12500],
+    ["0", 0],
+    [".5", 500],
+    ["  3  ", 3000],
+    ["1:05", 65000],
+    ["1:05.2", 65200],
+    ["2:59.9", 179900],
+    ["0:00", 0],
+    ["0:05.2", 5200],
+    ["0:5", 5000],
+    ["0:00.25", 250],
+    ["", null],
+    ["   ", null],
+    ["abc", null],
+    ["-1", null],
+    ["1:60", null],
+    ["1:75", null],
+    ["1:2:03", null],
+    ["1:", null],
+    [":05", null],
+    ["1.2.3", null],
+    ["12s", null],
+    ["1e1", null],
+    ["1:05.", null],
+  ];
+  for (const [text, want] of cases) {
+    const got = parseTimeInput(text, D);
+    assert(got === want, `parseTimeInput(${JSON.stringify(text)}) = ${got}, want ${want}`);
+  }
+  assert(parseTimeInput("12.5", 12000) === 12000, "seconds beyond duration clamp to duration");
+  assert(parseTimeInput("999", D) === D, "large seconds clamp to duration");
+  assert(parseTimeInput("10:00", D) === D, "clock beyond duration clamps to duration");
+  assert(parseTimeInput("5", 0) === 0, "zero duration clamps to 0");
+  assert(parseTimeInput("0:11.9996", 12000) === 12000, "rounds to nearest ms then clamps");
+  assert(parseTimeInput("0:01.2345", D) === 1235, "fractional seconds round to nearest ms");
+
+  const html = readFileSync(path.join(process.cwd(), "index.html"), "utf8");
+  for (const id of ["now", "monitor-time"]) {
+    const re = new RegExp(`<span class="time-jump"><span id="${id}"[^>]*class="[^"]*time-jump-label|<span class="time-jump"><span id="${id}"`);
+    assert(re.test(html), `#${id} is wrapped as a clickable time-jump label`);
+  }
+  assert((html.match(/class="time-jump-input[ "]/g) ?? []).length === 2, "two inline time inputs exist");
+  const labels = SHORTCUT_HELP_ROWS.map((row) => `${row.keys.join(" ")} ${row.label}`).join("\n");
+  assert(labels.includes("点击时间 可输入精确位置"), "shortcut help mentions clicking the time to type an exact position");
 }
 
 console.log("self-check ok");
