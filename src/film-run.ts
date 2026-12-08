@@ -6,6 +6,7 @@ import {
   setBreakpointPrompt,
   setClipPrompt,
   setCode,
+  setDuration,
   setPrompt,
 } from "./model";
 import { buildQueueJobs, jobKey, jobLabel, selectedQueueJobs } from "./queue";
@@ -45,7 +46,7 @@ export type FilmRunHost = {
 };
 
 export type FilmRun = {
-  applyFilmResult: (code: string, cues: CueDraft[] | null) => void;
+  applyFilmResult: (code: string, cues: CueDraft[] | null, durationMs?: number) => void;
   flushSelectedPrompts: () => void;
   requireApiReady: () => boolean;
   handleApiFailure: (error: unknown) => boolean;
@@ -58,12 +59,16 @@ export type FilmRun = {
 };
 
 export function createFilmRun(host: FilmRunHost): FilmRun {
-  function applyFilmResult(code: string, cues: CueDraft[] | null) {
+  function applyFilmResult(code: string, cues: CueDraft[] | null, durationMs?: number) {
     // 桌面 Rust 定稿后仍二次 finalize：引擎语法失败抛错，不落盘（见 AGENTS.md）。
     const prepared = finalizeModelCode(code);
     host.pushCodeHistory();
     host.setProject(setCode(host.getProject(), prepared));
     if (cues) host.setProject(replaceCues(host.getProject(), cues));
+    if (typeof durationMs === "number") {
+      const next = setDuration(host.getProject(), durationMs);
+      if (next.ok) host.setProject(next.project);
+    }
     const cueId = host.getCueId();
     if (cueId && !host.getProject().cues.some((cue) => cue.id === cueId)) host.setCueId(null);
     host.persist();
@@ -164,10 +169,11 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
         mode: "create",
         prompt: project.prompt.trim(),
         durationMs: project.durationMs,
+        ...(project.durationAuto ? { durationAuto: true as const } : {}),
         skills: project.skills,
       });
       if (!host.runState.isCurrent(token)) return;
-      applyFilmResult(result.code, result.cues);
+      applyFilmResult(result.code, result.cues, result.durationMs);
       host.setStatus(finishedStatus(result.mode, result.steps), "ok");
     } catch (error) {
       if (!host.runState.isCurrent(token)) return;

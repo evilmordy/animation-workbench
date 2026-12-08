@@ -54,8 +54,12 @@
             <div class="chrome-bar">
               <span>整片</span>
               <label class="dur">
+                <select id="duration-mode" aria-label="时长模式">
+                  <option value="manual">手填</option>
+                  <option value="auto">Auto</option>
+                </select>
                 <input id="duration" type="number" min="2" max="180" step="1" value="12" aria-label="总时长（秒）" />
-                <span>秒</span>
+                <span id="duration-unit">秒</span>
               </label>
             </div>
             <div class="skills" id="skills">

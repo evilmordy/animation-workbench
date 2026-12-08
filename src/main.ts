@@ -15,6 +15,7 @@ import {
   removeCue,
   setCode,
   setDuration,
+  setDurationAuto,
   setSkills,
 } from "./model";
 import { createCodeHistory, type CodeSnapshot } from "./history";
@@ -103,6 +104,8 @@ const addClipButton = byId<HTMLButtonElement>("add-clip");
 const loopButton = byId<HTMLButtonElement>("loop-clip");
 const deleteButton = byId<HTMLButtonElement>("delete-breakpoint");
 const durationInput = byId<HTMLInputElement>("duration");
+const durationModeSelect = byId<HTMLSelectElement>("duration-mode");
+const durationUnit = byId<HTMLSpanElement>("duration-unit");
 const resetButton = byId<HTMLButtonElement>("reset");
 const helpToggleButton = byId<HTMLButtonElement>("help-toggle");
 const statusEl = byId<HTMLParagraphElement>("status");
@@ -350,11 +353,18 @@ function syncPlayhead() {
   sendTime();
 }
 
-function syncProject() {
-  timeline.syncLayers();
+function syncDurationControls() {
+  durationModeSelect.value = project.durationAuto ? "auto" : "manual";
+  durationInput.disabled = project.durationAuto;
+  durationUnit.textContent = project.durationAuto ? "Auto" : "秒";
   if (document.activeElement !== durationInput) {
     durationInput.value = String(project.durationMs / 1000);
   }
+}
+
+function syncProject() {
+  timeline.syncLayers();
+  syncDurationControls();
   timeline.paintRuler();
   timeline.paintCues();
   timeline.paintPoints();
@@ -1041,6 +1051,17 @@ track.addEventListener("dblclick", (event) => {
   applyAdd(timeline.timeFromClientX(event.clientX));
 });
 
+durationModeSelect.addEventListener("change", () => {
+  const auto = durationModeSelect.value === "auto";
+  project = setDurationAuto(project, auto);
+  if (!auto) {
+    // 切回手填：用当前时长填入并启用输入。
+    durationInput.value = String(project.durationMs / 1000);
+  }
+  persist();
+  syncProject();
+});
+
 durationInput.addEventListener("change", () => {
   const result = setDuration(project, Number(durationInput.value) * 1000);
   if (!result.ok) {
@@ -1052,7 +1073,7 @@ durationInput.addEventListener("change", () => {
     invalidateRequests();
     setStatus("已取消进行中的修改（时长已变）", "info");
   }
-  project = result.project;
+  project = setDurationAuto(result.project, false);
   if (playheadMs > project.durationMs) playheadMs = project.durationMs;
   persist();
   syncProject();

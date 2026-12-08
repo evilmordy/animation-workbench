@@ -863,6 +863,16 @@ textarea:focus,
   font-size: 11px;
 }
 
+.dur select {
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid #343840;
+  border-radius: 3px;
+  background: var(--field);
+  color: var(--text, #e7e4d8);
+  font-size: 11px;
+}
+
 .dur input {
   width: 52px;
   height: 22px;
@@ -871,6 +881,10 @@ textarea:focus,
   border-radius: 3px;
   background: var(--field);
   font-size: 12px;
+}
+
+.dur input:disabled {
+  opacity: 0.55;
 }
 
 .tl-body {
