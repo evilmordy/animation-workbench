@@ -1,0 +1,296 @@
+import { ApiError, requestFilm } from "./api";
+import { finalizeModelCode } from "./code";
+import { finishedStatus } from "./messages";
+import {
+  replaceCues,
+  setBreakpointPrompt,
+  setClipPrompt,
+  setCode,
+  setPrompt,
+} from "./model";
+import { buildQueueJobs, jobKey, jobLabel, selectedQueueJobs } from "./queue";
+import type { RunState } from "./run-state";
+import { formatTime } from "./time";
+import type { CueDraft, Project } from "./types";
+
+export type FilmRunTone = "info" | "ok" | "error";
+
+export type FilmRunHost = {
+  getProject: () => Project;
+  setProject: (project: Project) => void;
+  getBreakpointId: () => string | null;
+  getClipId: () => string | null;
+  getCueId: () => string | null;
+  setCueId: (id: string | null) => void;
+  promptInput: HTMLTextAreaElement;
+  pointPrompt: HTMLTextAreaElement;
+  clipPrompt: HTMLTextAreaElement;
+  selectedJobs: Set<string>;
+  runState: RunState;
+  getHasApiKey: () => boolean | null;
+  setHasApiKey: (value: boolean | null) => void;
+  getModelLabel: () => string;
+  setApiUnreachable: (value: boolean) => void;
+  paintApiState: () => void;
+  openApiPop: () => void;
+  setStatus: (message: string, tone: FilmRunTone) => void;
+  persist: () => void;
+  syncProject: () => void;
+  paintInspector: () => void;
+  startPendingWatch: (label: string) => void;
+  stopPendingWatch: () => void;
+  selectBreakpoint: (id: string) => void;
+  focusClip: (id: string, timeMs: number | null) => void;
+};
+
+export type FilmRun = {
+  applyFilmResult: (code: string, cues: CueDraft[] | null) => void;
+  flushSelectedPrompts: () => void;
+  requireApiReady: () => boolean;
+  handleApiFailure: (error: unknown) => boolean;
+  runPointJob: (id: string) => Promise<string>;
+  runClipJob: (id: string) => Promise<string>;
+  onGenerate: () => Promise<void>;
+  onRevise: () => Promise<void>;
+  onReviseClip: () => Promise<void>;
+  onRunQueue: () => Promise<void>;
+};
+
+export function createFilmRun(host: FilmRunHost): FilmRun {
+  function applyFilmResult(code: string, cues: CueDraft[] | null) {
+    const prepared = finalizeModelCode(code);
+    host.setProject(setCode(host.getProject(), prepared));
+    if (cues) host.setProject(replaceCues(host.getProject(), cues));
+    const cueId = host.getCueId();
+    if (cueId && !host.getProject().cues.some((cue) => cue.id === cueId)) host.setCueId(null);
+    host.persist();
+    host.syncProject();
+  }
+
+  function flushSelectedPrompts() {
+    const breakpointId = host.getBreakpointId();
+    const clipId = host.getClipId();
+    if (breakpointId) {
+      host.setProject(setBreakpointPrompt(host.getProject(), breakpointId, host.pointPrompt.value));
+    }
+    if (clipId) {
+      host.setProject(setClipPrompt(host.getProject(), clipId, host.clipPrompt.value));
+    }
+  }
+
+  function requireApiReady(): boolean {
+    if (host.getHasApiKey() === false) {
+      host.setStatus(host.getModelLabel() ? "未配置 API" : "未配置模型", "error");
+      host.openApiPop();
+      return false;
+    }
+    return true;
+  }
+
+  function handleApiFailure(error: unknown): boolean {
+    if (error instanceof ApiError && error.errorCode === "cancelled") {
+      host.setStatus("已取消", "info");
+      return true;
+    }
+    if (error instanceof ApiError && error.errorCode === "missing_api_key") {
+      host.setHasApiKey(false);
+      host.setApiUnreachable(false);
+      host.paintApiState();
+      host.setStatus("未配置 API", "error");
+      host.openApiPop();
+      return true;
+    }
+    return false;
+  }
+
+  async function runPointJob(id: string): Promise<string> {
+    const project = host.getProject();
+    const current = project.breakpoints.find((item) => item.id === id);
+    if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
+    const result = await requestFilm({
+      mode: "revise",
+      prompt: current.prompt.trim(),
+      timeMs: current.timeMs,
+      durationMs: project.durationMs,
+      code: project.code,
+      cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
+      skills: project.skills,
+    });
+    applyFilmResult(result.code, result.cues);
+    return finishedStatus(result.mode, result.steps);
+  }
+
+  async function runClipJob(id: string): Promise<string> {
+    const project = host.getProject();
+    const current = project.clips.find((item) => item.id === id);
+    if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
+    const result = await requestFilm({
+      mode: "revise-clip",
+      prompt: current.prompt.trim(),
+      startMs: current.startMs,
+      endMs: current.endMs,
+      durationMs: project.durationMs,
+      code: project.code,
+      cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
+      skills: project.skills,
+    });
+    applyFilmResult(result.code, result.cues);
+    return finishedStatus(result.mode, result.steps);
+  }
+
+  async function onGenerate() {
+    host.setProject(setPrompt(host.getProject(), host.promptInput.value));
+    host.persist();
+    const project = host.getProject();
+    if (!project.prompt.trim()) {
+      host.setStatus("需要 Prompt", "error");
+      host.paintInspector();
+      return;
+    }
+    if (host.runState.kind()) return;
+    if (host.getHasApiKey() === false) {
+      host.setStatus(host.getModelLabel() ? "未配置 API" : "未配置模型", "error");
+      host.openApiPop();
+      return;
+    }
+    const token = host.runState.begin("create");
+    host.startPendingWatch("整片生成中");
+    host.paintInspector();
+    try {
+      const result = await requestFilm({
+        mode: "create",
+        prompt: project.prompt.trim(),
+        durationMs: project.durationMs,
+        skills: project.skills,
+      });
+      if (!host.runState.isCurrent(token)) return;
+      applyFilmResult(result.code, result.cues);
+      host.setStatus(finishedStatus(result.mode, result.steps), "ok");
+    } catch (error) {
+      if (!host.runState.isCurrent(token)) return;
+      if (handleApiFailure(error)) return;
+      host.setStatus(error instanceof Error ? error.message : "生成失败", "error");
+    } finally {
+      if (host.runState.finish(token)) host.paintInspector();
+    }
+  }
+
+  async function onRevise() {
+    const id = host.getBreakpointId();
+    const point = host.getProject().breakpoints.find((item) => item.id === id);
+    if (!point) return;
+    host.setProject(setBreakpointPrompt(host.getProject(), point.id, host.pointPrompt.value));
+    host.persist();
+    const current = host.getProject().breakpoints.find((item) => item.id === point.id);
+    if (!current || !current.prompt.trim()) {
+      host.setStatus("需要 Prompt", "error");
+      host.paintInspector();
+      return;
+    }
+    if (host.runState.kind()) return;
+    if (!requireApiReady()) return;
+    const token = host.runState.begin("revise");
+    host.runState.setRunningJobKey(`point:${current.id}`);
+    host.startPendingWatch(`修改断点 ${formatTime(current.timeMs)}`);
+    host.paintInspector();
+    try {
+      const message = await runPointJob(current.id);
+      if (!host.runState.isCurrent(token)) return;
+      host.setStatus(message, "ok");
+    } catch (error) {
+      if (!host.runState.isCurrent(token)) return;
+      if (handleApiFailure(error)) return;
+      host.setStatus(error instanceof Error ? error.message : "修改失败", "error");
+    } finally {
+      if (host.runState.finish(token)) host.paintInspector();
+    }
+  }
+
+  async function onReviseClip() {
+    const id = host.getClipId();
+    const clip = host.getProject().clips.find((item) => item.id === id);
+    if (!clip) return;
+    host.setProject(setClipPrompt(host.getProject(), clip.id, host.clipPrompt.value));
+    host.persist();
+    const current = host.getProject().clips.find((item) => item.id === clip.id);
+    if (!current || !current.prompt.trim()) {
+      host.setStatus("需要 Prompt", "error");
+      host.paintInspector();
+      return;
+    }
+    if (host.runState.kind()) return;
+    if (!requireApiReady()) return;
+    const token = host.runState.begin("revise-clip");
+    host.runState.setRunningJobKey(`clip:${current.id}`);
+    host.startPendingWatch(`修改片段 ${formatTime(current.startMs)}–${formatTime(current.endMs)}`);
+    host.paintInspector();
+    try {
+      const message = await runClipJob(current.id);
+      if (!host.runState.isCurrent(token)) return;
+      host.setStatus(message, "ok");
+    } catch (error) {
+      if (!host.runState.isCurrent(token)) return;
+      if (handleApiFailure(error)) return;
+      host.setStatus(error instanceof Error ? error.message : "修改失败", "error");
+    } finally {
+      if (host.runState.finish(token)) host.paintInspector();
+    }
+  }
+
+  async function onRunQueue() {
+    flushSelectedPrompts();
+    host.persist();
+    const jobs = selectedQueueJobs(buildQueueJobs(host.getProject()), host.selectedJobs);
+    if (!jobs.length) {
+      host.setStatus("请勾选有 Prompt 的断点或片段", "error");
+      host.paintInspector();
+      return;
+    }
+    if (host.runState.kind()) return;
+    if (!requireApiReady()) return;
+    const token = host.runState.begin("queue");
+    let done = 0;
+    host.paintInspector();
+    try {
+      for (const job of jobs) {
+        if (!host.runState.isCurrent(token)) return;
+        host.runState.setRunningJobKey(jobKey(job));
+        const label = jobLabel(job, formatTime);
+        host.startPendingWatch(`队列 ${done + 1}/${jobs.length}：${label}`);
+        host.paintInspector();
+        try {
+          if (job.kind === "point") await runPointJob(job.id);
+          else await runClipJob(job.id);
+        } catch (error) {
+          if (!host.runState.isCurrent(token)) return;
+          if (handleApiFailure(error)) return;
+          host.stopPendingWatch();
+          if (job.kind === "point") host.selectBreakpoint(job.id);
+          else host.focusClip(job.id, job.startMs);
+          host.setStatus(`停在 ${label}：${error instanceof Error ? error.message : "修改失败"}`, "error");
+          return;
+        }
+        done += 1;
+        host.selectedJobs.delete(jobKey(job));
+      }
+      if (!host.runState.isCurrent(token)) return;
+      host.stopPendingWatch();
+      host.setStatus(done === 1 ? "一并发完成" : `一并发完成（${done}）`, "ok");
+    } finally {
+      if (host.runState.finish(token)) host.paintInspector();
+    }
+  }
+
+  return {
+    applyFilmResult,
+    flushSelectedPrompts,
+    requireApiReady,
+    handleApiFailure,
+    runPointJob,
+    runClipJob,
+    onGenerate,
+    onRevise,
+    onReviseClip,
+    onRunQueue,
+  };
+}
