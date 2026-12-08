@@ -58,6 +58,7 @@ export type FilmRun = {
 
 export function createFilmRun(host: FilmRunHost): FilmRun {
   function applyFilmResult(code: string, cues: CueDraft[] | null) {
+    // 桌面 Rust 定稿后仍二次 finalize：引擎语法失败抛错，不落盘（见 AGENTS.md）。
     const prepared = finalizeModelCode(code);
     host.setProject(setCode(host.getProject(), prepared));
     if (cues) host.setProject(replaceCues(host.getProject(), cues));

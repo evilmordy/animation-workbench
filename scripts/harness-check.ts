@@ -188,6 +188,21 @@ await check("truncated patch is fed back and then repaired", async () => {
   assert(feedback.includes("括号没有成对"), "syntax observation");
 });
 
+
+await check("engine parse error is fed back then repaired", async () => {
+  // checkStructure 放行、new Function 才拒：证明前端二次解析会回灌 harness。
+  const broken = fenced(
+    "const x = ;\nconst box = document.createElement(\"div\");\nroot.appendChild(box);\nconst tl = createTimeline({ autoplay: false, duration: 10000 });\ntl.add(box, { x: 10, duration: 500 }, 0);\nreturn tl;",
+  );
+  const model = scripted([broken, fenced(FILM)]);
+  const result = await runHarness(createInput(), model.complete);
+  assert(result.ok && result.steps === 2, "engine syntax repaired");
+  if (!result.ok) return;
+  assert(result.code.includes("createTimeline"), "engine syntax result");
+  const feedback = model.seen[1]?.map((message) => message.content).join("\n") ?? "";
+  assert(feedback.includes("无法解析"), "engine parse observation");
+});
+
 await check("gsap is rejected, then a clean program is kept", async () => {
   const banned = fenced(`const box = document.createElement("div");\nroot.appendChild(box);\ngsap.to(box, { x: 120, duration: 400 });\nreturn root;`);
   const model = scripted([banned, fenced(FILM)]);

@@ -8,7 +8,9 @@ import { runFilmFixtures } from "../src/film-fixtures";
 import { timelineCoverageProblem } from "../src/timeline";
 import { findBannedLibrary } from "../src/guard";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
-import { MIN_CLIP_MS, MIN_GAP_MS } from "../src/constants";
+import { MAX_CUE_TITLE, MIN_CLIP_MS, MIN_GAP_MS } from "../src/constants";
+import { scopeProblem } from "../src/patch";
+import { codePointLength, codePointSlice } from "../src/text";
 import { parseFilmResponse } from "../src/film";
 import {
   addBreakpoint,
@@ -257,6 +259,37 @@ assert(shortRange, "short clip rejected");
 
 const filmed = parseFilmResponse('```js\nreturn root;\n```\n```json\n[{"timeMs":0,"title":"开场"},{"timeMs":4000,"title":""}]\n```');
 assert(filmed.code === "return root;" && filmed.cues?.length === 1 && filmed.cues[0].title === "开场", "film cues");
+{
+  const longTitle = "标".repeat(30);
+  const truncated = parseFilmResponse(
+    "```js\nreturn root;\n```\n```json\n" + JSON.stringify([{ timeMs: 0, title: longTitle }]) + "\n```",
+  );
+  const cueTitle = truncated.cues?.[0]?.title ?? "";
+  assert(
+    truncated.cues?.length === 1 &&
+      cueTitle === "标".repeat(MAX_CUE_TITLE) &&
+      codePointLength(cueTitle) === MAX_CUE_TITLE,
+    "cue title truncates by code points",
+  );
+  assert(codePointSlice("😀".repeat(10), 3) === "😀😀😀", "emoji code point slice");
+  // 50 ASCII + 40 汉字 = 90 码位；SEARCH 35 汉字。
+  // 按 UTF-8 字节会 >0.6 误拒；按码位约 0.39，且不足 DELETE_MIN，应放行。
+  const ascii = "a".repeat(50);
+  const chineseTail = "中".repeat(40);
+  const original = ascii + chineseTail;
+  const search = "注".repeat(35);
+  assert(codePointLength(original) === 90 && codePointLength(search) === 35, "fixture lengths");
+  assert(
+    Buffer.byteLength(search, "utf8") > Buffer.byteLength(original, "utf8") * 0.6,
+    "byte ratio would reject",
+  );
+  assert(scopeProblem(original, [{ search, replace: "x" }]) === null, "chinese SEARCH scoped by code points");
+  assert(
+    scopeProblem("码".repeat(100), [{ search: "块".repeat(61), replace: "y".repeat(20) }])?.includes("几乎是整片") === true,
+    "large chinese SEARCH still rejected",
+  );
+}
+
 const bareFilm = parseFilmResponse("```js\nconst items = [1, 2];\nreturn root;\n```");
 assert(bareFilm.cues === null && bareFilm.code.includes("return root;"), "film without cues");
 const emptyCues = parseFilmResponse("```js\nreturn root;\n```\n```json\n[]\n```");

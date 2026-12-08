@@ -1,3 +1,5 @@
+import { codePointLength, codePointSlice } from "./text";
+
 export type Patch = {
   search: string;
   replace: string;
@@ -13,12 +15,12 @@ function clip(text: string): string {
   const lines = text.trim().split(/\r?\n/);
   let shown = lines.slice(0, 3).join("\n");
   if (lines.length > 3) shown += "\n…";
-  if (shown.length > 180) shown = `${shown.slice(0, 180)}…`;
+  if (codePointLength(shown) > 180) shown = `${codePointSlice(shown, 180)}…`;
   return shown;
 }
 
 function compactLength(text: string): number {
-  return text.replace(/\s/g, "").length;
+  return codePointLength(text.replace(/\s/g, ""));
 }
 
 export function hasPatchMarker(raw: string): boolean {
@@ -115,13 +117,15 @@ export function scopeProblem(original: string, patches: Patch[]): string | null 
   if (patches.length > MAX_BLOCKS) {
     return "补丁太多。请收窄到少数几块，不要重写无关结构。";
   }
-  if (original.length < SCOPE_MIN) return null;
+  const originalLen = codePointLength(original);
+  if (originalLen < SCOPE_MIN) return null;
   let total = 0;
   for (let index = 0; index < patches.length; index += 1) {
     const patch = patches[index];
     if (!patch) continue;
-    total += patch.search.length;
-    if (patch.search.length > original.length * BLOCK_RATIO) {
+    const searchLenPoints = codePointLength(patch.search);
+    total += searchLenPoints;
+    if (searchLenPoints > originalLen * BLOCK_RATIO) {
       return `第 ${index + 1} 块 SEARCH 几乎是整片代码。请只框出需要修改的局部。`;
     }
     const searchLen = compactLength(patch.search);
@@ -130,7 +134,7 @@ export function scopeProblem(original: string, patches: Patch[]): string | null 
       return `第 ${index + 1} 块把成段代码删掉了。请保留无关结构，只改要动的语句。`;
     }
   }
-  if (total > original.length * TOTAL_RATIO) {
+  if (total > originalLen * TOTAL_RATIO) {
     return "这些补丁覆盖了整片的大部分。请收窄到需要修改的局部，不要重写无关结构。";
   }
   return null;

@@ -1,5 +1,6 @@
 import { finalizeModelCode } from "./code";
 import { MAX_CUE_TITLE, MAX_CUES } from "./constants";
+import { codePointSlice } from "./text";
 import type { CueDraft } from "./types";
 
 function parseCueArray(text: string): CueDraft[] | null {
@@ -17,7 +18,7 @@ function parseCueArray(text: string): CueDraft[] | null {
     const record = item as { timeMs?: unknown; title?: unknown };
     const timeValue = record.timeMs;
     const timeMs = typeof timeValue === "number" ? timeValue : typeof timeValue === "string" ? Number(timeValue) : NaN;
-    const title = typeof record.title === "string" ? record.title.trim().slice(0, MAX_CUE_TITLE) : "";
+    const title = typeof record.title === "string" ? codePointSlice(record.title.trim(), MAX_CUE_TITLE) : "";
     if (!Number.isFinite(timeMs) || !title) continue;
     cues.push({ timeMs: Math.round(timeMs), title });
   }

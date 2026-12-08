@@ -13,6 +13,7 @@ import {
   MIN_DURATION_MS,
   MIN_GAP_MS,
 } from "./constants";
+import { codePointLength, codePointSlice } from "./text";
 import { isSkillSlug } from "./skills";
 import { clamp } from "./time";
 import type { Breakpoint, Clip, Cue, CueDraft, Project } from "./types";
@@ -212,7 +213,7 @@ export function replaceCues(project: Project, drafts: CueDraft[]): Project {
   const sorted = [...drafts].sort((left, right) => left.timeMs - right.timeMs);
   for (const draft of sorted) {
     if (cues.length >= MAX_CUES) break;
-    const title = draft.title.trim().slice(0, MAX_CUE_TITLE);
+    const title = codePointSlice(draft.title.trim(), MAX_CUE_TITLE);
     const timeMs = Math.round(draft.timeMs);
     if (!title || !Number.isFinite(timeMs) || timeMs < 0 || timeMs > project.durationMs) continue;
     cues.push({ id: createId(), timeMs, title });
@@ -221,7 +222,7 @@ export function replaceCues(project: Project, drafts: CueDraft[]): Project {
 }
 
 export function renameCue(project: Project, id: string, title: string): Project {
-  const next = title.trim().slice(0, MAX_CUE_TITLE);
+  const next = codePointSlice(title.trim(), MAX_CUE_TITLE);
   if (!next) return project;
   const current = project.cues.find((cue) => cue.id === id);
   if (!current || current.title === next) return project;
@@ -313,7 +314,7 @@ function isCue(value: unknown, durationMs: number): value is Cue {
     cue.timeMs <= durationMs &&
     typeof cue.title === "string" &&
     cue.title.trim().length > 0 &&
-    cue.title.length <= MAX_CUE_TITLE
+    codePointLength(cue.title) <= MAX_CUE_TITLE
   );
 }
 

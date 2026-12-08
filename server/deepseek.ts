@@ -11,6 +11,7 @@ import {
   MIN_CLIP_MS,
   MIN_DURATION_MS,
 } from "../src/constants";
+import { codePointSlice } from "../src/text";
 import { PRESET_BASE_INPUT, PRESET_MODEL, buildChatBody, normalizeBaseUrl, scrubText } from "../src/providers";
 import { readSkillSlugs } from "../src/skills";
 import type { CueDraft, GenerateRequest } from "../src/types";
@@ -98,7 +99,7 @@ function readCues(value: unknown): CueDraft[] {
     const record = item as { timeMs?: unknown; title?: unknown };
     if (typeof record.timeMs !== "number" || !Number.isFinite(record.timeMs)) continue;
     if (typeof record.title !== "string") continue;
-    const title = record.title.trim().slice(0, MAX_CUE_TITLE);
+    const title = codePointSlice(record.title.trim(), MAX_CUE_TITLE);
     if (!title) continue;
     cues.push({ timeMs: Math.round(record.timeMs), title });
   }

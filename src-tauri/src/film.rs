@@ -197,8 +197,8 @@ pub fn prepare_code(raw: &str) -> String {
     unwrap_function(&extract_code(raw)).trim().to_string()
 }
 
-/// 与前端 finalizeModelCode 对齐的静态校验。桌面端无法等价执行 `new Function`，
-/// 语法靠 check_structure；前端会额外用引擎解析，因此 Rust 不得放行前端必拒的结构。
+/// 与前端 finalizeModelCode 对齐的静态校验。桌面端不引入完整 JS 解析器（见 AGENTS.md），
+/// 语法靠 check_structure；前端写回前会再跑 `new Function`，因此 Rust 不得放行前端静态必拒的结构。
 pub fn finalize_code(raw: &str) -> Result<String, String> {
     let code = prepare_code(raw);
     if code.is_empty() {
@@ -332,5 +332,17 @@ return tl;
         assert!(prepared.contains("root.textContent"));
         assert!(!prepared.contains("const run"));
         assert!(finalize_code(wrapped).is_ok());
+    }
+
+    #[test]
+    fn truncates_cue_title_by_code_points() {
+        use super::extract_cues;
+        let long: String = "标".repeat(30);
+        let raw = format!(
+            "```js\nreturn tl;\n```\n[{{\"timeMs\":0,\"title\":\"{long}\"}}]"
+        );
+        let cues = extract_cues(&raw).expect("cues");
+        assert_eq!(cues[0].title.chars().count(), 24);
+        assert_eq!(cues[0].title, "标".repeat(24));
     }
 }

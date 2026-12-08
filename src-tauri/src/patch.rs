@@ -143,13 +143,16 @@ pub fn scope_problem(original: &str, patches: &[Patch]) -> Option<String> {
     if patches.len() > MAX_BLOCKS {
         return Some("补丁太多。请收窄到少数几块，不要重写无关结构。".to_string());
     }
-    if original.len() < SCOPE_MIN {
+    // 与前端 codePointLength 对齐：按 Unicode 码位，不用 UTF-8 字节。
+    let original_len = original.chars().count();
+    if original_len < SCOPE_MIN {
         return None;
     }
     let mut total = 0usize;
     for (index, patch) in patches.iter().enumerate() {
-        total += patch.search.len();
-        if patch.search.len() as f64 > original.len() as f64 * 0.6 {
+        let search_points = patch.search.chars().count();
+        total += search_points;
+        if search_points as f64 > original_len as f64 * 0.6 {
             return Some(format!(
                 "第 {} 块 SEARCH 几乎是整片代码。请只框出需要修改的局部。",
                 index + 1
@@ -164,7 +167,7 @@ pub fn scope_problem(original: &str, patches: &[Patch]) -> Option<String> {
             ));
         }
     }
-    if total as f64 > original.len() as f64 * 0.75 {
+    if total as f64 > original_len as f64 * 0.75 {
         return Some(
             "这些补丁覆盖了整片的大部分。请收窄到需要修改的局部，不要重写无关结构。".to_string(),
         );
@@ -182,4 +185,48 @@ pub fn shell_problem(original: &str, next: &str) -> Option<String> {
         return Some("代码被截成空壳。请保留现有结构，只改需要的局部。".to_string());
     }
     None
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{scope_problem, Patch};
+
+    #[test]
+    fn chinese_search_scoped_by_code_points_not_bytes() {
+        // 50 ASCII + 40 汉字 = 90 码位；SEARCH 35 汉字。
+        // 按字节会 >0.6 误拒；按码位约 0.39，且不足 DELETE_MIN，应放行。
+        let ascii = "a".repeat(50);
+        let chinese_tail: String = "中".repeat(40);
+        let original = format!("{ascii}{chinese_tail}");
+        let search: String = "注".repeat(35);
+        assert_eq!(original.chars().count(), 90);
+        assert_eq!(search.chars().count(), 35);
+        assert!(search.len() as f64 > original.len() as f64 * 0.6);
+        let problem = scope_problem(
+            &original,
+            &[Patch {
+                search,
+                replace: "x".into(),
+            }],
+        );
+        assert!(problem.is_none(), "should pass by code points: {problem:?}");
+    }
+
+    #[test]
+    fn chinese_search_still_rejects_when_code_points_too_large() {
+        let original: String = "码".repeat(100);
+        let search: String = "块".repeat(61);
+        let problem = scope_problem(
+            &original,
+            &[Patch {
+                search,
+                replace: "y".repeat(20),
+            }],
+        );
+        assert!(
+            problem.as_deref().unwrap_or("").contains("几乎是整片"),
+            "{problem:?}"
+        );
+    }
 }

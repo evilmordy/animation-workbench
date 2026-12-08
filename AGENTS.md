@@ -26,3 +26,10 @@
 - TypeScript 检查与现有 `pnpm check` / harness / provider 检查要绿。
 - 桌面端 Rust 与前端定稿校验应对齐，不要只改一边放宽。
 - 不要为了跑通测试去改产品行为；系统依赖缺失时记下缺什么，优先保证逻辑单测可编可跑。
+
+## 定稿语法校验
+
+- **前端 / Vite 插件路径**：`finalizeModelCode` 在静态结构检查之外还会用 `new Function` 做引擎解析；失败以「无法解析：…」走 harness 观察回灌，不会静默写入。
+- **桌面 Rust 路径**：`finalize_code` 与前端静态检查对齐（禁库、旧 anime、括号结构、`root`），**不**引入 `oxc_parser` 等完整 JS 解析器（依赖过重）。引擎级语法靠前端二次 `finalizeModelCode`：写回前再验一次，失败只报错、保留原代码，不落盘。
+- 不要为了桌面端语法检查拉进巨大 JS 运行时；结构检查继续双端对齐即可。
+
