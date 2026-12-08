@@ -44,7 +44,7 @@ import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
 import { createCodeHistory } from "../src/history";
 import { createSaveState } from "../src/save-state";
-import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, stepDirection, stepPlayhead, timeMarkers } from "../src/playback";
+import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, snapPlayhead, snapThresholdMs, stepDirection, stepPlayhead, timeMarkers } from "../src/playback";
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
@@ -810,6 +810,34 @@ assert(exported.includes("root.textContent"), "export code");
   assert(advancePlayhead(0, 16 * 2, 12000, null, false).playheadMs === 32, "2x doubles playback advance");
   assert(advancePlayhead(0, 16 * 0.5, 12000, null, false).playheadMs === 8, "0.5x halves playback advance");
   assert(stepPlayhead(0, 1, false, 12000) === 100 && stepPlayhead(0, 1, true, 12000) === 1000, "stepping ignores preview rate");
+}
+
+{
+  // Alt 吸附：阈值 = max(400ms, 时长 1%)。
+  assert(snapThresholdMs(12000) === 400, "short film uses 400ms snap threshold");
+  assert(snapThresholdMs(40000) === 400, "40s film threshold is exactly 400ms");
+  assert(snapThresholdMs(180000) === 1800, "long film uses 1% of duration");
+  assert(snapPlayhead(5000, [], 12000) === 5000, "no markers: playhead unchanged");
+  const markers = timeMarkers(
+    [
+      { id: "b1", timeMs: 2000 },
+      { id: "b2", timeMs: 6000 },
+    ],
+    [
+      { id: "c1", timeMs: 4000 },
+      { id: "c-same", timeMs: 6000 },
+      { id: "c2", timeMs: 9000 },
+    ],
+  );
+  assert(snapPlayhead(2300, markers, 12000) === 2000, "snap to breakpoint within 400ms");
+  assert(snapPlayhead(4200, markers, 12000) === 4000, "snap to cue within 400ms");
+  assert(snapPlayhead(2400, markers, 12000) === 2000, "snap at exactly 400ms threshold");
+  assert(snapPlayhead(2401, markers, 12000) === 2401, "beyond threshold: no snap");
+  assert(snapPlayhead(3000, markers, 12000) === 3000, "midway between markers outside threshold: no snap");
+  assert(snapPlayhead(3000, markers, 180000) === 2000, "long film: 1000ms within 1800ms threshold snaps");
+  assert(snapPlayhead(6300, markers, 12000) === 6000, "coincident cue/breakpoint snaps to that time");
+  assert(markers.find((m) => m.timeMs === 6000)?.kind === "breakpoint", "coincident marker is the breakpoint");
+  assert(snapPlayhead(3000, timeMarkers([{ id: "b", timeMs: 2000 }], [{ id: "c", timeMs: 4000 }]), 180000) === 2000, "equidistant markers pick the earlier one");
 }
 
 console.log("self-check ok");

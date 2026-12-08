@@ -1,6 +1,7 @@
 import { MAX_CUE_TITLE, MIN_CLIP_MS } from "./constants";
 import { idKey } from "./dom";
 import { moveBreakpoint, moveClipEdge, moveCue, renameCue } from "./model";
+import { snapPlayhead, timeMarkers } from "./playback";
 import { formatRulerMark, formatTime } from "./time";
 import type { Project } from "./types";
 
@@ -353,21 +354,26 @@ export function createTimelineUi(host: TimelineUiHost): TimelineUi {
     } catch {
       /* already released */
     }
-    const apply = (clientX: number) => {
-      host.setPlayheadMs(timeFromClientX(clientX));
+    const apply = (clientX: number, altKey: boolean) => {
+      let timeMs = timeFromClientX(clientX);
+      if (altKey) {
+        const project = host.getProject();
+        timeMs = snapPlayhead(timeMs, timeMarkers(project.breakpoints, project.cues), project.durationMs);
+      }
+      host.setPlayheadMs(timeMs);
       host.syncPlayhead();
     };
     const move = (ev: PointerEvent) => {
       if (Math.abs(ev.clientX - originX) > 3) moved = true;
-      if (moved) apply(ev.clientX);
+      if (moved) apply(ev.clientX, ev.altKey);
     };
     const up = (ev: PointerEvent) => {
       host.track.removeEventListener("pointermove", move);
       host.track.removeEventListener("pointerup", up);
       host.track.removeEventListener("pointercancel", up);
-      if (moved) apply(ev.clientX);
+      if (moved) apply(ev.clientX, ev.altKey);
     };
-    apply(event.clientX);
+    apply(event.clientX, event.altKey);
     host.track.addEventListener("pointermove", move);
     host.track.addEventListener("pointerup", up);
     host.track.addEventListener("pointercancel", up);

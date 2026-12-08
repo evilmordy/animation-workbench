@@ -121,3 +121,36 @@ export function previewRateLabel(rate: number): string {
 export function isRateToggleKey(key: string): boolean {
   return key === "\\";
 }
+
+export const SNAP_MIN_MS = 400;
+export const SNAP_RATIO = 0.01;
+
+/** Alt 吸附阈值：max(400ms, 整片时长的 1%)。 */
+export function snapThresholdMs(durationMs: number): number {
+  const duration = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0;
+  return Math.max(SNAP_MIN_MS, duration * SNAP_RATIO);
+}
+
+/**
+ * 按住 Alt 定位播放头时吸附到最近的时间标记（传 timeMarkers 的结果，同刻已是断点优先）。
+ * 距离 ≤ 阈值才吸附；没有落在阈值内的标记则原样返回。等距时取较早的标记。
+ */
+export function snapPlayhead(
+  timeMs: number,
+  markers: readonly TimeMarker[],
+  durationMs: number,
+): number {
+  const at = Number.isFinite(timeMs) ? timeMs : 0;
+  const threshold = snapThresholdMs(durationMs);
+  let best: TimeMarker | null = null;
+  let bestDist = Infinity;
+  for (const marker of markers) {
+    if (!Number.isFinite(marker.timeMs)) continue;
+    const dist = Math.abs(marker.timeMs - at);
+    if (dist <= threshold && dist < bestDist) {
+      best = marker;
+      bestDist = dist;
+    }
+  }
+  return best ? best.timeMs : timeMs;
+}
