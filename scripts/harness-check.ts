@@ -3,6 +3,7 @@ import { AppError } from "../src/errors";
 import { findLegacyAnime } from "../src/guard";
 import {
   MAX_HARNESS_STEPS,
+  interpret,
   openingMessages,
   reviseWindowOf,
   runHarness,
@@ -686,6 +687,48 @@ await check("revise-clip rejects wiping a relative outside node", async () => {
   assert(feedback.includes("圈定范围外") && feedback.includes("10000"), feedback);
   if (!result.ok) return;
   assert(result.code.includes("duration: 200") && result.code.includes('"+=8000"'), "kept relative tail");
+});
+
+
+await check("auto create requires durationMs in json object", async () => {
+  const film = [
+    'const box = document.createElement("div");',
+    "root.appendChild(box);",
+    "const tl = createTimeline({ autoplay: false });",
+    "tl.add(box, { x: 10, duration: 400 }, 200);",
+    "tl.add(box, { x: 20, duration: 800 }, 50000);",
+    "return tl;",
+  ].join("\n");
+  const without = fenced(film, '[{"timeMs":0,"title":"开场"},{"timeMs":50000,"title":"收尾"}]');
+  const withDuration = fenced(
+    film,
+    '{"durationMs":60000,"cues":[{"timeMs":0,"title":"开场"},{"timeMs":50000,"title":"收尾"}]}',
+  );
+  const input: GenerateRequest = {
+    mode: "create",
+    prompt: "自定时长",
+    durationMs: 12_000,
+    durationAuto: true,
+  };
+  const missing = interpret(input, without);
+  assert(!missing.ok && missing.problem.includes("durationMs"), "auto missing duration");
+  const model = scripted([without, withDuration]);
+  const result = await runHarness(input, model.complete);
+  assert(result.ok && result.steps === 2 && result.durationMs === 60_000, "auto reports duration");
+  const autoOpen = openingMessages(input);
+  assert(autoOpen[1]?.content.includes("自定整片时长"), "auto opening prompt");
+});
+
+await check("manual create ignores model durationMs", async () => {
+  const raw = fenced(
+    FILM,
+    '{"durationMs":90000,"cues":[{"timeMs":0,"title":"开场"},{"timeMs":10000,"title":"收尾"}]}',
+  );
+  const outcome = interpret(createInput(), raw);
+  assert(outcome.ok && outcome.durationMs === undefined, "manual ignores model duration");
+  const model = scripted([raw]);
+  const result = await runHarness(createInput(), model.complete);
+  assert(result.ok && result.durationMs === undefined, "manual response omits duration");
 });
 
 console.log("harness-check ok");

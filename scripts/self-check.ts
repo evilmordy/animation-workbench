@@ -29,6 +29,7 @@ import {
   setClipPrompt,
   setCode,
   setDuration,
+  setDurationAuto,
   setSkills,
   duplicateBreakpoint,
   setBreakpointPrompt,
@@ -109,6 +110,7 @@ assert(userMessage.includes("接近片尾") && userMessage.includes("9600"), "us
 assert(SYSTEM_PROMPT.includes("createElementNS") && SYSTEM_PROMPT.includes("图文并茂"), "system dual-column example");
 assert(SYSTEM_PROMPT.includes("板面代谢") && SYSTEM_PROMPT.includes("清场"), "system board metabolism");
 assert(SYSTEM_PROMPT.includes("单段 duration"), "system bans blanket duration");
+assert(SYSTEM_PROMPT.includes("也可以是对象") && SYSTEM_PROMPT.includes("durationMs"), "system allows duration object json");
 assert(userMessage.includes("图文并茂") && userMessage.includes("只有文字淡入的幻灯"), "create asks for visual density");
 assert(!userMessage.includes("segmentCode"), "user message has no code field");
 const reviseMessage = buildUserMessage({
@@ -196,6 +198,11 @@ assert(reasoning, "reasoning without code");
 
 const request = parseGenerateRequest({ mode: "create", prompt: "  淡入  ", durationMs: 12_000 });
 assert(request.mode === "create" && request.prompt === "淡入" && request.durationMs === 12_000, "create request");
+assert(request.mode === "create" && !request.durationAuto, "create default not auto");
+const autoRequest = parseGenerateRequest({ mode: "create", prompt: "淡入", durationAuto: true });
+assert(autoRequest.mode === "create" && autoRequest.durationAuto === true && autoRequest.durationMs === 12_000, "auto create omits scaffold");
+const autoMsg = buildUserMessage({ mode: "create", prompt: "淡入", durationMs: 12_000, durationAuto: true });
+assert(autoMsg.includes("自定整片时长") && autoMsg.includes('"durationMs"') && !autoMsg.includes("整片时长 12000"), "auto create prompt");
 const reviseRequest = parseGenerateRequest({
   mode: "revise",
   prompt: " 加快 ",
@@ -308,6 +315,18 @@ assert(bareFilm.cues === null && bareFilm.code.includes("return root;"), "film w
 const emptyCues = parseFilmResponse("```js\nreturn root;\n```\n```json\n[]\n```");
 assert(emptyCues.cues?.length === 0, "empty cue list");
 
+{
+  const objectFilm = parseFilmResponse(
+    '```js\nreturn root;\n```\n```json\n{"durationMs":90000,"cues":[{"timeMs":0,"title":"开场"},{"timeMs":80000,"title":"收尾"}]}\n```',
+  );
+  assert(
+    objectFilm.cues?.length === 2 && objectFilm.durationMs === 90_000 && objectFilm.cues[0].title === "开场",
+    "film object json with duration",
+  );
+  const arrayCompat = parseFilmResponse('```js\nreturn root;\n```\n```json\n[{"timeMs":0,"title":"开场"}]\n```');
+  assert(arrayCompat.durationMs === null && arrayCompat.cues?.length === 1, "film array json has no duration");
+}
+
 let project = createDefaultProject();
 assert(project.code === "" && project.breakpoints.length === 0 && project.cues.length === 0 && project.clips.length === 0, "empty film");
 const code = "return root;";
@@ -415,6 +434,35 @@ assert(
 const saved = parseProject(JSON.parse(JSON.stringify(project)));
 assert(saved?.code === code && saved.version === 2 && Array.isArray(saved.clips), "roundtrip");
 assert(parseProject({ version: 1, durationMs: 12_000, segments: [] }) === null, "reject segment project");
+{
+  const withAuto = parseProject({
+    version: 2,
+    durationMs: 12_000,
+    durationAuto: true,
+    prompt: "",
+    code: "",
+    cues: [],
+    breakpoints: [],
+    clips: [],
+    skills: [],
+  });
+  assert(withAuto?.durationAuto === true, "parseProject reads durationAuto");
+  const withoutAuto = parseProject({
+    version: 2,
+    durationMs: 12_000,
+    prompt: "",
+    code: "",
+    cues: [],
+    breakpoints: [],
+    clips: [],
+    skills: [],
+  });
+  assert(withoutAuto?.durationAuto === false, "parseProject defaults durationAuto false");
+  assert(createDefaultProject().durationAuto === false, "default project is manual");
+  const flipped = setDurationAuto(createDefaultProject(), true);
+  assert(flipped.durationAuto === true && flipped.durationMs === createDefaultProject().durationMs, "setDurationAuto keeps ms");
+}
+
 
 function mockResponse() {
   return {
@@ -825,6 +873,7 @@ assert(
 const exported = buildFilmHtml({
   version: 2,
   durationMs: 2000,
+  durationAuto: false,
   prompt: "",
   code: "root.textContent = 'ok';\nreturn root;",
   cues: [],
