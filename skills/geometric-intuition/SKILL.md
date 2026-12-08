@@ -5,7 +5,7 @@ description: 几何与坐标系直观。坐标轴、向量、轨迹和面积变�
 
 # 几何直观
 
-用 SVG 放一套可读的坐标系。用 anime.js 4 的 `createTimeline({ autoplay: false })` 把图形变化排成一条连续时间轴，然后 return 它。
+用 SVG 放一套可读的坐标系。用 anime.js 4 的 `createTimeline({ autoplay: false })` 把图形变化排成一条连续时间轴，然后 return 它。讲解时鼓励图文并茂：图形与文字分区同框，不要只甩静态标签。
 
 ## 坐标
 

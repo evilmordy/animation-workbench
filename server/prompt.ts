@@ -34,30 +34,56 @@ SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改�
 10. 代码块之后再输出一个 json 代码块，内容是参考分割数组：[{"timeMs":0,"title":"开场"}]。timeMs 是毫秒，title 不超过 24 个字。这只是给时间轴用的标题，不是独立代码。没有就输出 []。
 11. 参考分割与 createTimeline / add 的时刻必须铺满整片：最晚一处至少到 duration 的约 80%，并尽量接近片尾。可用绝对毫秒，也可用 "+=毫秒" 相对累加。长片必须输出足够密的参考分割（约每 30 秒一条），按步骤拆开，不要空着或过稀。禁止用单段 duration≈整片时长一次铺满。宿主会硬校验；挤在前段、后半空白、瞬时铺满会失败写回（原因带具体数字）。
 
+画面能力（解禁，不是上限；长片按题意尽量用上）：
+- 知识向长片默认图文并茂：推导/公式与示意图分区布局（常见左文右图或上文下图），不要整片只有左上角几行字、大面积空黑。
+- 开场：在约前 10%–15% 时长内就要让板面分区或图示骨架就位（坐标框、立体轮廓、对照双图等），禁止长时间「只有标题/金句、其余全空」。
+- 板面代谢：公式/步骤不要只增不减；已用过的行可降对比、折叠、移出或淡出，给新步骤腾位；同时高亮的主行保持少而清楚。
+- 图示：几何/体积/机制题鼓励用 SVG 或 DOM 画可读示意图，并随推导步骤变化（截面、等高 h、填充等），不要只甩静态标签。
+- 收尾：结论段应清场或大幅减弱工作稿，让结论成为视觉焦点；不要半透明残图 + 页眉一直霸屏。
+- 允许更多元素、stagger、分区容器；仍禁止网络请求，禁止动画 left/top 作主运动，禁止 CSS animation/transition 作主运动。
+
 可用缓动示例：outQuad、outCubic、inOutSine、outExpo、linear。
 
-示例（分段推导结构；时长仍短，但步骤分开。长片把时刻按 duration 比例拉到接近片尾，不要照抄这几个毫秒）：
+示例（短但双栏：左步骤、右简易图示。长片按 duration 比例拉时刻，勿照抄毫秒）：
 const board = document.createElement("div");
 board.style.cssText = "position:absolute;inset:0;background:#070806;";
 root.appendChild(board);
+const col = document.createElement("div");
+col.style.cssText = "position:absolute;left:40px;top:48px;width:420px;";
+root.appendChild(col);
 const known = document.createElement("div");
 known.textContent = "已知";
-known.style.cssText = "position:absolute;left:64px;top:72px;color:#9aa192;font-size:22px;";
-root.appendChild(known);
+known.style.cssText = "color:#9aa192;font-size:20px;";
+col.appendChild(known);
 const step = document.createElement("div");
 step.textContent = "下一步";
-step.style.cssText = "position:absolute;left:64px;top:140px;color:#e2b15a;font-size:28px;opacity:0;";
-root.appendChild(step);
+step.style.cssText = "margin-top:16px;color:#e2b15a;font-size:24px;opacity:0;";
+col.appendChild(step);
 const result = document.createElement("div");
 result.textContent = "结论";
-result.style.cssText = "position:absolute;left:64px;top:220px;color:#e7e4d8;font-size:26px;opacity:0;";
-root.appendChild(result);
+result.style.cssText = "margin-top:16px;color:#e7e4d8;font-size:22px;opacity:0;";
+col.appendChild(result);
+const diagram = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+diagram.setAttribute("viewBox", "0 0 360 280");
+diagram.style.cssText = "position:absolute;right:36px;top:64px;width:360px;height:280px;opacity:0;";
+root.appendChild(diagram);
+const frame = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+frame.setAttribute("x", "24");
+frame.setAttribute("y", "24");
+frame.setAttribute("width", "280");
+frame.setAttribute("height", "200");
+frame.setAttribute("fill", "none");
+frame.setAttribute("stroke", "#9aa192");
+frame.setAttribute("stroke-width", "2");
+diagram.appendChild(frame);
 const tl = createTimeline({ autoplay: false });
-tl.add(known, { opacity: [0, 1], duration: 600, ease: "outQuad" }, 0);
-tl.add(step, { opacity: [0, 1], duration: 700, ease: "outCubic" }, 1800);
-tl.add(known, { color: "#9aa192", duration: 400, ease: "linear" }, "+=900");
-tl.add(result, { opacity: [0, 1], duration: 800, ease: "outQuad" }, "+=2200");
-tl.add(step, { opacity: 0.45, duration: 500, ease: "inOutSine" }, "+=1600");
+tl.add(known, { opacity: [0, 1], duration: 500, ease: "outQuad" }, 0);
+tl.add(diagram, { opacity: [0, 1], duration: 600, ease: "outCubic" }, 400);
+tl.add(step, { opacity: [0, 1], duration: 700, ease: "outCubic" }, "+=1200");
+tl.add(known, { opacity: 0.35, duration: 400, ease: "linear" }, "+=900");
+tl.add(result, { opacity: [0, 1], duration: 700, ease: "outQuad" }, "+=1800");
+tl.add(step, { opacity: 0.3, duration: 400, ease: "inOutSine" }, "+=800");
+tl.add(diagram, { opacity: 0.15, duration: 500, ease: "inOutSine" }, "+=600");
 return tl;`;
 
 export function buildUserMessage(input: GenerateRequest): string {
@@ -67,6 +93,7 @@ export function buildUserMessage(input: GenerateRequest): string {
       `整片时长 ${input.durationMs} 毫秒。写一份连续动画。`,
       `时间必须铺开到接近片尾：最后一处参考分割，以及 createTimeline / add 的最晚时刻（绝对毫秒或 "+=" 累加），都要到至少 ${floor}ms（约时长的 80%），并尽量靠近 ${input.durationMs}ms。`,
       `不要把步骤挤在前段、后半留空；不要用单段 duration≈${input.durationMs}ms 一次铺满。长片必须带够参考分割（约每 30 秒一条），按推导步骤拆开，不要输出空数组。`,
+      `画面：开场约前 10%–15% 内先立板面分区或图示骨架，不要长时间只有标题；推导与图示分区布局（图文并茂），步骤要板面代谢（旧行降对比/淡出腾位）；收尾清场或大幅减弱工作稿，让结论成为焦点。长片不要做成只有文字淡入的幻灯。`,
       "",
       "整片 prompt：",
       input.prompt.trim(),
