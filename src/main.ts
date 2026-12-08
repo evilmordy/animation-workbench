@@ -31,13 +31,14 @@ import {
   clearStoredProject,
   exportDesktopFilm,
   formatByteSize,
-  getWorkspacePath,
+  getWorkspaceInfo,
   listWorkspaceFiles,
   loadDesktopProject,
   loadProject,
   openDesktopFile,
   openWorkspaceFile,
   readWorkspaceFile,
+  restoreLastWorkspace,
   saveDesktopFile,
   saveDesktopProject,
   saveProject,
@@ -139,9 +140,12 @@ const skillList = byId<HTMLDivElement>("skill-list");
 const skillsRefresh = byId<HTMLButtonElement>("skills-refresh");
 const skillsPath = byId<HTMLParagraphElement>("skills-path");
 
+const workspaceChip = byId<HTMLSpanElement>("workspace-chip");
+
 const desktop = isDesktop();
 let desktopReady = !desktop;
 let workspacePath: string | null = null;
+let workspaceName: string | null = null;
 let workspaceRelDir = "";
 let project: Project = desktop ? createDefaultProject() : loadProject();
 let panel: "film" | "point" | "clip" = "film";
@@ -1109,14 +1113,7 @@ async function onGenerate() {
     setStatus(finishedStatus(result.mode, result.steps), "ok");
   } catch (error) {
     if (token !== requestToken) return;
-    if (error instanceof ApiError && error.errorCode === "missing_api_key") {
-      hasApiKey = false;
-      apiUnreachable = false;
-      paintApiState();
-      setStatus("未配置 API", "error");
-      openApiPop();
-      return;
-    }
+    if (handleApiFailure(error)) return;
     setStatus(error instanceof Error ? error.message : "生成失败", "error");
   } finally {
     if (token === requestToken) {
@@ -1205,6 +1202,10 @@ function requireApiReady(): boolean {
 }
 
 function handleApiFailure(error: unknown): boolean {
+  if (error instanceof ApiError && error.errorCode === "cancelled") {
+    setStatus("已取消", "info");
+    return true;
+  }
   if (error instanceof ApiError && error.errorCode === "missing_api_key") {
     hasApiKey = false;
     apiUnreachable = false;
@@ -1578,7 +1579,9 @@ resetButton.addEventListener("click", () => {
           return;
         }
         workspacePath = null;
+        workspaceName = null;
         workspaceRelDir = "";
+        paintWorkspaceChip();
         adoptProject(createDefaultProject());
         return;
       }
@@ -1740,14 +1743,39 @@ async function refreshWorkspaceBrowser() {
   }
 }
 
+function paintWorkspaceChip() {
+  if (!desktop) {
+    workspaceChip.hidden = true;
+    return;
+  }
+  if (!workspacePath) {
+    workspaceChip.hidden = true;
+    workspaceChip.textContent = "";
+    workspaceChip.title = "";
+    return;
+  }
+  const label = workspaceName || workspacePath.split(/[/\\]/).filter(Boolean).pop() || "工作区";
+  workspaceChip.hidden = false;
+  workspaceChip.textContent = label;
+  workspaceChip.title = workspacePath;
+}
+
 async function refreshWorkspacePath() {
   if (!desktop) {
     workspacePath = null;
+    workspaceName = null;
     workspaceRelDir = "";
+    paintWorkspaceChip();
     return;
   }
-  workspacePath = await getWorkspacePath();
-  if (!workspacePath) workspaceRelDir = "";
+  const info = await getWorkspaceInfo();
+  workspacePath = info.path;
+  workspaceName = info.name;
+  if (!workspacePath) {
+    workspaceName = null;
+    workspaceRelDir = "";
+  }
+  paintWorkspaceChip();
 }
 
 async function onOpenProject() {
@@ -1906,18 +1934,44 @@ fitFrame();
 if (desktop) {
   fileSlot.hidden = false;
   void (async () => {
+    let bootMessage = "";
+    let bootTone: "info" | "ok" | "error" | "" = "";
     try {
-      const loaded = await loadDesktopProject();
-      project = loaded.project;
-      if (loaded.corrupt) setStatus("无法读取", "error");
-    } catch {
-      setStatus("无法读取", "error");
+      try {
+        const restored = await restoreLastWorkspace();
+        if (restored) {
+          project = restored.project;
+          workspacePath = restored.path;
+          workspaceName = restored.name;
+          paintWorkspaceChip();
+          bootMessage = `已恢复工作区：${restored.name}`;
+          bootTone = "ok";
+        } else {
+          const loaded = await loadDesktopProject();
+          project = loaded.project;
+          if (loaded.corrupt) {
+            bootMessage = "无法读取自动保存";
+            bootTone = "error";
+          }
+        }
+      } catch (error) {
+        // 路径失效或坏文件：Rust 已清记忆；退回自动保存，不崩。
+        bootMessage = error instanceof Error ? error.message : "无法恢复上次工作区";
+        bootTone = "error";
+        try {
+          const loaded = await loadDesktopProject();
+          project = loaded.project;
+        } catch {
+          project = createDefaultProject();
+        }
+      }
     } finally {
       desktopReady = true;
       enableFileButtons();
     }
     await refreshWorkspacePath();
     syncProject();
+    if (bootMessage) setStatus(bootMessage, bootTone === "ok" ? "ok" : "error");
     await refreshKeyStatus();
     await refreshSkills();
   })();

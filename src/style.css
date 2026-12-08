@@ -77,6 +77,20 @@ button { cursor: pointer; }
   letter-spacing: 0.01em;
 }
 
+.workspace-chip {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  height: 22px;
+  line-height: 20px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .api-slot { position: relative; }
 
 .api-chip {
