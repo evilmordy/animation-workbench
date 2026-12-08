@@ -35,7 +35,7 @@
         <section class="monitor" aria-label="预览">
           <div class="chrome-bar">
             <span>预览</span>
-            <span id="monitor-time" class="mono">0:00.0</span>
+            <span class="time-jump"><span id="monitor-time" class="mono time-jump-label" title="点击输入精确位置" aria-label="当前时间，点击输入精确位置">0:00.0</span><input class="time-jump-input mono" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="跳转到时间（秒或 分:秒）" hidden /></span>
           </div>
           <div class="stage-view">
             <div id="frame" class="frame">
@@ -141,7 +141,7 @@
           </button>
           <button id="preview-rate" type="button" class="icon-btn rate-btn" data-tip="预览倍速 1×，点击或按 \ 切换 0.5× / 1× / 2×" aria-label="预览倍速 1×">1×</button>
           <div class="counter">
-            <span id="now">0:00.0</span><span class="counter-total"> / <span id="total">0:12.0</span></span>
+            <span class="time-jump"><span id="now" class="time-jump-label" title="点击输入精确位置" aria-label="当前时间，点击输入精确位置">0:00.0</span><input class="time-jump-input" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="跳转到时间（秒或 分:秒）" hidden /></span><span class="counter-total"> / <span id="total">0:12.0</span></span>
           </div>
           <span class="tl-sep" aria-hidden="true"></span>
           <button id="add-breakpoint" type="button" class="icon-btn" data-tip="在播放头添加断点" aria-label="添加断点">

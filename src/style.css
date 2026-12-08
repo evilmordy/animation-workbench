@@ -803,6 +803,27 @@ textarea:focus,
 
 .counter-total { color: #8b909a; }
 
+/* 点击时间显示：原地换成短输入框输入精确位置（秒或 分:秒），沿用 mono 计数器字样。 */
+.time-jump { display: inline-flex; align-items: center; }
+.time-jump-label { cursor: text; border-radius: 2px; }
+.time-jump-label:hover { color: #ffffff; text-decoration: underline dotted; text-underline-offset: 3px; }
+.time-jump-input {
+  box-sizing: content-box;
+  width: 7ch;
+  height: 18px;
+  margin: 0;
+  padding: 0 3px;
+  border: 1px solid #6e8298;
+  border-radius: 3px;
+  background: var(--field);
+  color: inherit;
+  font: inherit;
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", "Source Code Pro", monospace;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.time-jump-input:focus { outline: none; }
+
 .rate-btn {
   width: auto;
   min-width: 30px;

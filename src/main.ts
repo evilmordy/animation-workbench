@@ -40,7 +40,7 @@ import { byId, blocksShortcut, surfaceMessage } from "./dom";
 import { NO_FILM_CODE_MESSAGE, SHORTCUT_HELP_ROWS, copyCodeStatus, hasFilmCode, helpKeyAction, isDeleteSelectionKey, writeClipboardText } from "./shortcuts";
 import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
 import { isDesktop } from "./tauri";
-import { formatTime } from "./time";
+import { formatTime, parseTimeInput } from "./time";
 import type { Clip, HostToPreview, PreviewToHost, Project } from "./types";
 
 const frame = byId<HTMLDivElement>("frame");
@@ -867,6 +867,72 @@ seekInput.addEventListener("input", () => {
   playheadMs = Number(seekInput.value);
   syncPlayhead();
 });
+
+/**
+ * 点击时间显示（底部 #now 或监视器 #monitor-time）：原地换成短输入框，预填当前时间。
+ * Enter 解析并跳转（播放中先暂停）；Esc 取消；blur 时没改就取消，改了按 Enter 处理。
+ * 非法输入状态栏报错并恢复显示。输入框聚焦时 blocksShortcut 已让全局快捷键不抢。
+ */
+type TimeJumpSlot = { label: HTMLElement; input: HTMLInputElement; initial: string };
+
+const timeJumpSlots: TimeJumpSlot[] = [nowEl, monitorTime].map((label) => {
+  const input = label.parentElement?.querySelector<HTMLInputElement>(".time-jump-input");
+  if (!input) throw new Error("页面缺少时间输入框");
+  return { label, input, initial: "" };
+});
+
+function closeTimeJump(slot: TimeJumpSlot, reason: "enter" | "blur" | "cancel") {
+  if (slot.input.hidden) return;
+  const text = slot.input.value;
+  // 先收起输入框再 blur，blur 回调看到 hidden 就不会重复处理。
+  slot.input.hidden = true;
+  slot.label.hidden = false;
+  if (document.activeElement === slot.input) slot.input.blur();
+  const unchanged = text.trim() === slot.initial;
+  // blur 且没改：取消。Enter 且没改：仍算确认跳转，播放中先暂停。
+  // 注意不能用共享标记区分来源：收起时调用 input.blur() 会同步触发 blur 回调。
+  if (reason === "cancel" || (unchanged && reason === "blur")) return;
+  if (unchanged) {
+    if (playing) stopPlaying();
+    return;
+  }
+  const target = parseTimeInput(text, project.durationMs);
+  if (target === null) {
+    setStatus("时间格式不对，可用 12、12.5、1:05、1:05.2", "error");
+    return;
+  }
+  if (playing) stopPlaying();
+  playheadMs = target;
+  syncPlayhead();
+}
+
+function openTimeJump(slot: TimeJumpSlot) {
+  if (!slot.input.hidden) return;
+  for (const other of timeJumpSlots) closeTimeJump(other, "cancel");
+  slot.initial = formatTime(playheadMs);
+  slot.input.value = slot.initial;
+  slot.label.hidden = true;
+  slot.input.hidden = false;
+  slot.input.focus();
+  slot.input.select();
+}
+
+for (const slot of timeJumpSlots) {
+  slot.label.addEventListener("click", () => openTimeJump(slot));
+  slot.input.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeTimeJump(slot, "enter");
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeTimeJump(slot, "cancel");
+    }
+  });
+  slot.input.addEventListener("blur", () => closeTimeJump(slot, "blur"));
+}
 
 addButton.addEventListener("click", () => applyAdd(playheadMs));
 addClipButton.addEventListener("click", () => {
