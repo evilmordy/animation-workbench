@@ -1,6 +1,8 @@
 import type { SkillCatalog, SkillInfo, SkillSource } from "./skills";
 import type { CueDraft, GenerateRequest } from "./types";
 import { invokeCommand, isDesktop, readFailure } from "./tauri";
+import { runAgent, type AgentTools, type ProcessSink } from "./agent";
+import type { ChatMessage, TurnResult } from "./agent-protocol";
 
 export class ApiError extends Error {
   readonly errorCode: string;
@@ -294,6 +296,7 @@ export async function fetchSkillsDir(): Promise<string> {
 let filmAbort: AbortController | null = null;
 
 export function abortFilmRequest() {
+  markAgentCancelled();
   filmAbort?.abort();
   filmAbort = null;
   if (isDesktop()) {
@@ -324,4 +327,108 @@ export async function requestFilm(input: GenerateRequest): Promise<FilmResult> {
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) throw failureMessage(payload, "生成失败");
   return readFilmResult(payload);
+}
+
+// ---- 前端 agent 循环：准备开场消息、逐轮请求模型、执行工具、校验。浏览器与桌面共用。 ----
+
+let agentCancelled = false;
+let turnAbort: AbortController | null = null;
+
+export function markAgentCancelled() {
+  agentCancelled = true;
+  turnAbort?.abort();
+  turnAbort = null;
+}
+
+async function agentCall(body: Record<string, unknown>): Promise<unknown> {
+  if (agentCancelled) throw new ApiError("已取消", "cancelled");
+  if (isDesktop()) {
+    try {
+      return await invokeCommand<unknown>("generate", { request: body });
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      const failure = readFailure(error);
+      if (failure?.code === "cancelled") throw new ApiError(failure.message || "已取消", "cancelled");
+      throw failureMessage(error, "无法连接生成服务");
+    }
+  }
+  const controller = new AbortController();
+  turnAbort = controller;
+  let response: Response;
+  try {
+    response = await fetch("/api/generate", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (controller.signal.aborted || agentCancelled) throw new ApiError("已取消", "cancelled");
+    throw new ApiError("无法连接生成服务", "network");
+  } finally {
+    if (turnAbort === controller) turnAbort = null;
+  }
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw failureMessage(payload, "生成失败");
+  return payload;
+}
+
+function readOpening(payload: unknown): ChatMessage[] {
+  const messages = payload && typeof payload === "object" ? (payload as { messages?: unknown }).messages : null;
+  if (!Array.isArray(messages) || messages.length === 0) throw new ApiError("没有返回内容", "bad_response");
+  return messages as ChatMessage[];
+}
+
+function readTurn(payload: unknown): TurnResult {
+  const body = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  const toolCalls: TurnResult["toolCalls"] = [];
+  if (Array.isArray(body.toolCalls)) {
+    for (const item of body.toolCalls) {
+      if (!item || typeof item !== "object") continue;
+      const call = item as { id?: unknown; name?: unknown; arguments?: unknown };
+      if (typeof call.name !== "string") continue;
+      toolCalls.push({
+        id: typeof call.id === "string" ? call.id : "",
+        name: call.name,
+        arguments: typeof call.arguments === "string" ? call.arguments : "",
+      });
+    }
+  }
+  return {
+    content: typeof body.content === "string" ? body.content : "",
+    reasoning: typeof body.reasoning === "string" ? body.reasoning : "",
+    toolCalls,
+    notes: Array.isArray(body.notes) ? body.notes.filter((note): note is string => typeof note === "string") : [],
+    toolsDisabled: body.toolsDisabled === true,
+    imagesDisabled: body.imagesDisabled === true,
+  };
+}
+
+export async function runFilmAgent(
+  input: GenerateRequest,
+  tools: AgentTools,
+  sink: ProcessSink,
+): Promise<FilmResult> {
+  agentCancelled = false;
+  const opening = readOpening(await agentCall({ phase: "prepare", request: input }));
+  const result = await runAgent(
+    input,
+    async (turn) => {
+      const reply = readTurn(await agentCall({ phase: "turn", messages: turn.messages, tools: turn.tools }));
+      if (agentCancelled) throw new ApiError("已取消", "cancelled");
+      return reply;
+    },
+    [],
+    tools,
+    sink,
+    opening,
+  );
+  if (!result.ok) throw new ApiError(result.message, "harness");
+  return {
+    code: result.code,
+    cues: result.cues,
+    steps: result.steps,
+    mode: result.mode,
+    ...(typeof result.durationMs === "number" ? { durationMs: result.durationMs } : {}),
+  };
 }
