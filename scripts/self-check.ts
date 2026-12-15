@@ -8,7 +8,6 @@ import { runFilmFixtures } from "../src/film-fixtures";
 import { timelineCoverageProblem } from "../src/timeline";
 import { parseTimeInput } from "../src/time";
 import { findBannedLibrary } from "../src/guard";
-import { MISSING_API_KEY_MESSAGE } from "../src/messages";
 import { MAX_CUE_TITLE, MIN_CLIP_MS, MIN_GAP_MS } from "../src/constants";
 import { scopeProblem } from "../src/patch";
 import { codePointLength, codePointSlice } from "../src/text";
@@ -490,7 +489,7 @@ try {
   );
   assert(handledStatus && statusResponse.statusCode === 200, "status status");
   const statusBody = JSON.parse(statusResponse.body) as { hasApiKey: boolean; model: string };
-  assert(statusBody.hasApiKey === false && statusBody.model === "deepseek-flash", "status body");
+  assert(statusBody.hasApiKey === false && statusBody.model === "", "status body: first start has no active model");
 
   const missingResponse = mockResponse();
   const handledMissing = await handleApi(
@@ -501,7 +500,7 @@ try {
   assert(handledMissing && missingResponse.statusCode === 400, "missing status");
   const missingBody = JSON.parse(missingResponse.body) as { message: string; error: string };
   assert(missingBody.error === "missing_api_key", "missing code");
-  assert(missingBody.message === MISSING_API_KEY_MESSAGE, "missing message");
+  assert(missingBody.message === "未配置模型", "missing message: first start is unconfigured");
 
   const ignored = await handleApi(
     { method: "GET", url: "/index.html" } as IncomingMessage,
