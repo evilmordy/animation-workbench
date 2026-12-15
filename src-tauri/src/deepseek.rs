@@ -1,6 +1,7 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use serde::Serialize;
 use crate::error::CommandError;
 use crate::providers::{self, NetStatus, NormalizedBase};
 
@@ -354,5 +355,368 @@ mod tests {
         assert_eq!(error.to_string(), "没有返回代码");
         let json = serde_json::to_string(&error).expect("json");
         assert!(json.contains("\"error\":\"upstream\""));
+    }
+}
+
+// ---- 单轮对话：前端 agent 循环逐轮调用，工具由前端执行。与 server/deepseek.ts 的 completeTurn 对齐。 ----
+
+const TURN_MESSAGE_CHARS: usize = 24_000_000;
+
+fn agent_tools() -> serde_json::Value {
+    serde_json::json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "capture_frames",
+                "description": "截取当前成片在指定时刻的画面，返回截图。用来检查叠字、残影、黑屏、元素位置等问题。一次最多 4 个时刻。当前还没有成片代码时截到的是空画面。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "timesMs": {
+                            "type": "array",
+                            "items": { "type": "number" },
+                            "description": "要截图的时刻，单位毫秒，最多 4 个"
+                        }
+                    },
+                    "required": ["timesMs"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_preview_errors",
+                "description": "读取当前成片在预览里运行时报出的错误。没有错误时返回空。",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        }
+    ])
+}
+
+pub fn parse_turn_request(body: &serde_json::Value) -> Result<(Vec<serde_json::Value>, bool), CommandError> {
+    let bad = || CommandError::new("请求格式不对", "bad_request");
+    let items = body.get("messages").and_then(serde_json::Value::as_array).ok_or_else(bad)?;
+    if items.is_empty() {
+        return Err(bad());
+    }
+    let mut total = 0usize;
+    for item in items {
+        let role = item.get("role").and_then(serde_json::Value::as_str).unwrap_or("");
+        if !matches!(role, "system" | "user" | "assistant" | "tool") || !item.is_object() {
+            return Err(bad());
+        }
+        total += item.get("content").map(|content| content.to_string().len()).unwrap_or(0);
+    }
+    if total > TURN_MESSAGE_CHARS {
+        return Err(CommandError::new("请求太大了", "bad_request"));
+    }
+    let tools = body.get("tools").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    Ok((items.clone(), tools))
+}
+
+fn parts_have_image(content: Option<&serde_json::Value>) -> bool {
+    content
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|parts| parts.iter().any(|part| part.get("type").and_then(serde_json::Value::as_str) == Some("image_url")))
+}
+
+fn has_image_parts(messages: &[serde_json::Value]) -> bool {
+    messages.iter().any(|message| parts_have_image(message.get("content")))
+}
+
+fn has_tool_image_parts(messages: &[serde_json::Value]) -> bool {
+    messages.iter().any(|message| {
+        message.get("role").and_then(serde_json::Value::as_str) == Some("tool") && parts_have_image(message.get("content"))
+    })
+}
+
+fn has_reasoning(messages: &[serde_json::Value]) -> bool {
+    messages.iter().any(|message| message.get("reasoning_content").is_some())
+}
+
+fn content_text(content: Option<&serde_json::Value>) -> String {
+    content.map(content_to_string).unwrap_or_default()
+}
+
+fn move_tool_images_to_user(messages: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for message in messages {
+        let is_tool = message.get("role").and_then(serde_json::Value::as_str) == Some("tool");
+        if !is_tool || !parts_have_image(message.get("content")) {
+            out.push(message.clone());
+            continue;
+        }
+        let parts = message.get("content").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+        let images: Vec<serde_json::Value> = parts
+            .iter()
+            .filter(|part| part.get("type").and_then(serde_json::Value::as_str) == Some("image_url"))
+            .cloned()
+            .collect();
+        let mut tool = message.clone();
+        tool["content"] = serde_json::Value::String(content_text(message.get("content")));
+        out.push(tool);
+        let mut user_parts = vec![serde_json::json!({ "type": "text", "text": "以上工具返回的截图：" })];
+        user_parts.extend(images);
+        out.push(serde_json::json!({ "role": "user", "content": user_parts }));
+    }
+    out
+}
+
+fn strip_images(messages: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    messages
+        .iter()
+        .map(|message| {
+            if !message.get("content").is_some_and(serde_json::Value::is_array) {
+                return message.clone();
+            }
+            let mut next = message.clone();
+            let text = content_text(message.get("content"));
+            next["content"] = serde_json::Value::String(if text.is_empty() { "（截图已省略）".to_string() } else { text });
+            next
+        })
+        .collect()
+}
+
+fn strip_reasoning(messages: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    messages
+        .iter()
+        .map(|message| {
+            let mut next = message.clone();
+            if let Some(map) = next.as_object_mut() {
+                map.remove("reasoning_content");
+            }
+            next
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnResult {
+    pub ok: bool,
+    pub content: String,
+    pub reasoning: String,
+    pub tool_calls: Vec<TurnToolCall>,
+    pub notes: Vec<String>,
+    pub tools_disabled: bool,
+    pub images_disabled: bool,
+}
+
+pub fn read_model_reply(payload: &serde_json::Value) -> (String, String, Vec<TurnToolCall>) {
+    let Some(message) = payload
+        .get("choices")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))
+        .filter(|message| message.is_object())
+    else {
+        return (String::new(), String::new(), Vec::new());
+    };
+    let content = content_text(message.get("content")).trim().to_string();
+    let mut reasoning = String::new();
+    for key in ["reasoning_content", "reasoning"] {
+        match message.get(key) {
+            Some(serde_json::Value::String(text)) if !text.trim().is_empty() => {
+                reasoning = text.trim().to_string();
+                break;
+            }
+            Some(value) if value.is_object() => {
+                if let Some(text) = value.get("content").and_then(serde_json::Value::as_str) {
+                    if !text.trim().is_empty() {
+                        reasoning = text.trim().to_string();
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut calls = Vec::new();
+    if let Some(items) = message.get("tool_calls").and_then(serde_json::Value::as_array) {
+        for (index, item) in items.iter().enumerate() {
+            let name = item
+                .get("function")
+                .and_then(|function| function.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            let id = item
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("call_{index}"));
+            let arguments = match item.get("function").and_then(|function| function.get("arguments")) {
+                Some(serde_json::Value::String(text)) => text.clone(),
+                Some(value) if value.is_object() => value.to_string(),
+                _ => String::new(),
+            };
+            calls.push(TurnToolCall { id, name: name.to_string(), arguments });
+        }
+    }
+    (content, reasoning, calls)
+}
+
+struct Attempt {
+    status: u16,
+    payload: Option<serde_json::Value>,
+    detail: String,
+}
+
+async fn post_chat(chat_url: &str, key: &str, body: &serde_json::Value) -> Result<Attempt, CommandError> {
+    let response = match with_auth(client().post(chat_url), key).json(body).send().await {
+        Ok(response) => response,
+        Err(error) if error.is_timeout() => return Err(CommandError::new("请求超时", "timeout")),
+        Err(_) => return Err(CommandError::new("无法连接", "upstream")),
+    };
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    let payload = serde_json::from_str::<serde_json::Value>(&text).ok();
+    let mut detail = payload
+        .as_ref()
+        .and_then(|value| {
+            let error = value.get("error")?;
+            if let Some(text) = error.as_str() {
+                return Some(text.to_string());
+            }
+            error
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+                .or_else(|| value.get("message").and_then(serde_json::Value::as_str).map(str::to_string))
+        })
+        .unwrap_or_default();
+    detail = scrub(&detail, key);
+    Ok(Attempt { status, payload, detail })
+}
+
+fn raise_attempt(attempt: &Attempt) -> CommandError {
+    explain_status(attempt.status, &attempt.detail, "")
+}
+
+fn short_detail(detail: &str) -> String {
+    if detail.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", detail.chars().take(120).collect::<String>())
+    }
+}
+
+async fn complete_turn_inner(
+    chat_url: &str,
+    model: &str,
+    key: &str,
+    mut messages: Vec<serde_json::Value>,
+    want_tools: bool,
+) -> Result<TurnResult, CommandError> {
+    let mut notes: Vec<String> = Vec::new();
+    let mut thinking = true;
+    let mut tools = want_tools;
+    let mut tools_disabled = false;
+    let mut images_disabled = false;
+    let mut moved_images = false;
+    let mut dropped_reasoning = false;
+    for _ in 0..7 {
+        let mut body = serde_json::json!({ "model": model, "messages": messages, "stream": false });
+        if thinking {
+            body["thinking"] = serde_json::json!({ "type": "enabled" });
+            body["reasoning_effort"] = serde_json::json!("max");
+        }
+        if tools {
+            body["tools"] = agent_tools();
+            body["tool_choice"] = serde_json::json!("auto");
+        }
+        let attempt = post_chat(chat_url, key, &body).await?;
+        if (200..300).contains(&attempt.status) {
+            let Some(payload) = attempt.payload else {
+                return Err(CommandError::new("返回内容无法识别", "upstream"));
+            };
+            let (content, reasoning, tool_calls) = read_model_reply(&payload);
+            return Ok(TurnResult {
+                ok: true,
+                content,
+                reasoning,
+                tool_calls,
+                notes,
+                tools_disabled,
+                images_disabled,
+            });
+        }
+        if matches!(attempt.status, 401 | 403 | 429) {
+            return Err(raise_attempt(&attempt));
+        }
+        let why = short_detail(&attempt.detail);
+        let lower = attempt.detail.to_lowercase();
+        let says_images = ["image", "vision", "multimodal"].iter().any(|word| lower.contains(word))
+            || attempt.detail.contains("图片")
+            || attempt.detail.contains("图像");
+        let mentions_reasoning = lower.contains("reasoning");
+        // 拒绝原因没提图片，但请求里带着放在 tool 消息里的截图时，先试着把截图挪到 user 消息。
+        let mentions_images = says_images
+            || (!moved_images && has_tool_image_parts(&messages) && !mentions_reasoning && !thinking);
+        if thinking && !says_images && !mentions_reasoning {
+            thinking = false;
+            notes.push(format!("服务商拒绝了带 thinking 的请求{why}，已去掉 thinking 重试。"));
+            continue;
+        }
+        if !dropped_reasoning && has_reasoning(&messages) && (mentions_reasoning || (!mentions_images && !tools)) {
+            dropped_reasoning = true;
+            messages = strip_reasoning(&messages);
+            notes.push(format!("回传思考内容被拒绝{why}，已去掉回传的思考内容重试。"));
+            continue;
+        }
+        if tools && !mentions_images {
+            tools = false;
+            tools_disabled = true;
+            notes.push(format!("当前模型或服务商不接受工具调用{why}，已退回纯文字流程。"));
+            continue;
+        }
+        if !moved_images && has_tool_image_parts(&messages) {
+            moved_images = true;
+            messages = move_tool_images_to_user(&messages);
+            notes.push(format!("截图放在工具消息里被拒绝{why}，已改放到随后的 user 消息重试。"));
+            continue;
+        }
+        if !images_disabled && has_image_parts(&messages) {
+            images_disabled = true;
+            messages = strip_images(&messages);
+            notes.push(format!("当前模型或服务商不接受图片{why}，已退回纯文字，截图不再发送。"));
+            continue;
+        }
+        return Err(raise_attempt(&attempt));
+    }
+    Err(CommandError::new("请求失败", "upstream"))
+}
+
+pub async fn complete_turn_until(
+    chat_url: &str,
+    model: &str,
+    key: &str,
+    messages: Vec<serde_json::Value>,
+    tools: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<TurnResult, CommandError> {
+    use std::sync::atomic::Ordering;
+    tokio::select! {
+        biased;
+        result = complete_turn_inner(chat_url, model, key, messages, tools) => result,
+        _ = async {
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        } => Err(CommandError::new("已取消", "cancelled")),
     }
 }

@@ -112,7 +112,7 @@ assertNoSecret(legacyView, LEGACY, "legacy view");
 const envView = toPublic(defaultEngine(), ENV_KEY);
 assert(envView.providers[0]?.hasKey === true, "env hasKey");
 assertNoSecret(envView, ENV_KEY, "env view");
-assert(activeGate(envView).ready && activeGate(envView).label === "deepseek-flash", "env gate");
+assert(!activeGate(envView).ready && activeGate(envView).label === "", "env does not activate deepseek on first start");
 assert(!activeGate(toPublic(defaultEngine(), "")).ready, "empty gate");
 
 engine = saveProvider(engine, { name: "  硅基流动  ", baseUrl: "https://api.siliconflow.cn/v1/", model: "Qwen/Qwen2.5", apiKey: SECRET }, "p1111111111111111");
@@ -156,10 +156,10 @@ const presetDeleted = deleteFromEngine(presetWithBoth, PRESET_ID, (account) => {
 assert(removedAccounts.join() === accountsFor(PRESET_ID).join(), "preset delete clears legacy too");
 assert(presetDeleted.secrets[LEGACY_ACCOUNT] === undefined, "preset gone");
 assert(!presetDeleted.catalog.providers.some((provider) => provider.id === PRESET_ID), "preset removed");
-assert(presetDeleted.catalog.activeId === "openai", "delete active falls to next preset");
+assert(presetDeleted.catalog.activeId === "", "delete keeps unselected active");
 
 const factory = defaultEngine().catalog;
-assert(factory.activeId === PRESET_ID, "factory active is deepseek");
+assert(factory.activeId === "", "factory starts with no active provider");
 assert(factory.providers.map((provider) => provider.id).join() === "deepseek,openai,openrouter,siliconflow", "factory presets");
 assert(
   factory.providers.map((provider) => provider.baseUrl).join() ===

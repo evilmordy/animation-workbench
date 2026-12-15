@@ -272,7 +272,7 @@ pub fn preset_base_url() -> String {
         .base_url
 }
 
-/// 出厂预设：都是 OpenAI 兼容接口，不带密钥。默认激活仍是 DeepSeek。
+/// 出厂预设：都是 OpenAI 兼容接口，不带密钥。首次启动不激活任何一项，由用户在设置里选。
 /// 环境变量只兜底 DeepSeek（见 resolve_secret）。与前端 FACTORY_PRESETS 对齐。
 const FACTORY_PRESETS: [(&str, &str, &str, &str); 4] = [
     (PRESET_ID, PRESET_NAME, PRESET_BASE, PRESET_MODEL),
@@ -283,7 +283,7 @@ const FACTORY_PRESETS: [(&str, &str, &str, &str); 4] = [
 
 pub fn default_catalog() -> Catalog {
     Catalog {
-        active_id: PRESET_ID.to_string(),
+        active_id: String::new(),
         providers: FACTORY_PRESETS
             .iter()
             .map(|(id, name, base, model)| Provider {
@@ -678,7 +678,8 @@ pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
     if providers.is_empty() {
         return Err(());
     }
-    let active_id = if providers.iter().any(|provider| provider.id == active_id) {
+    // 空 activeId 表示「未选择」，不要回落到第一项（出厂第一项是 DeepSeek）。
+    let active_id = if active_id.is_empty() || providers.iter().any(|provider| provider.id == active_id) {
         active_id
     } else {
         providers[0].id.clone()
@@ -949,7 +950,7 @@ mod tests {
         assert!(preset.get(LEGACY_ACCOUNT).expect("legacy").is_none());
         assert!(!deleted.providers.iter().any(|provider| provider.id == PRESET_ID));
         assert_eq!(deleted.providers.len(), default_catalog().providers.len() - 1);
-        assert_eq!(deleted.active_id, "openai");
+        assert_eq!(deleted.active_id, "");
 
         let failing = MemoryStore::new();
         failing.insert(&account_for(PRESET_ID), SECRET);
@@ -966,7 +967,7 @@ mod tests {
         assert!(clearing.get(&account_for(PRESET_ID)).expect("cleared").is_none());
         assert!(clearing.get(LEGACY_ACCOUNT).expect("legacy cleared").is_none());
         let factory = default_catalog();
-        assert_eq!(factory.active_id, PRESET_ID);
+        assert_eq!(factory.active_id, "");
         let ids: Vec<&str> = factory.providers.iter().map(|provider| provider.id.as_str()).collect();
         assert_eq!(ids, ["deepseek", "openai", "openrouter", "siliconflow"]);
         let bases: Vec<&str> = factory.providers.iter().map(|provider| provider.base_url.as_str()).collect();

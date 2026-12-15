@@ -8,7 +8,7 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::deepseek::{self, complete_until};
 use crate::error::CommandError;
-use crate::harness::{self, HarnessOutcome};
+use crate::harness::{self};
 use crate::keystore::KeyringStore;
 use crate::project_store::{self, autosave_path};
 use crate::providers::{self, ModelsResult, ProbeInput, PublicCatalog, SaveInput, TestResult};
@@ -238,11 +238,31 @@ pub async fn test_provider(
 pub async fn generate(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
-    request: harness::GenerateBody,
-) -> Result<HarnessOutcome, CommandError> {
+    request: serde_json::Value,
+) -> Result<serde_json::Value, CommandError> {
     session.generate_cancel.store(false, Ordering::SeqCst);
     let cancel = session.generate_cancel.clone();
-    let input = harness::parse_body(request)?;
+    let phase = request
+        .get("phase")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if phase == "turn" {
+        let (messages, tools) = deepseek::parse_turn_request(&request)?;
+        let (key, chat_url, model) = active_chat_target(&app, &session)?;
+        session.generate_cancel.store(false, Ordering::SeqCst);
+        let cancel = session.generate_cancel.clone();
+        let result = deepseek::complete_turn_until(&chat_url, &model, &key, messages, tools, &cancel).await?;
+        return serde_json::to_value(result).map_err(|_| CommandError::new("生成服务内部错误。", "internal"));
+    }
+    let body_value = if phase == "prepare" {
+        request.get("request").cloned().unwrap_or(serde_json::Value::Null)
+    } else {
+        request.clone()
+    };
+    let body: harness::GenerateBody =
+        serde_json::from_value(body_value).map_err(|_| CommandError::new("请求格式不对", "bad_request"))?;
+    let input = harness::parse_body(body)?;
     let (key, chat_url, model, thinking) = {
         let _guard = lock(&session.providers);
         let (_path, catalog) = load_providers(&app)?;
@@ -265,7 +285,18 @@ pub async fn generate(
     let user = skills::user_skills_dir(&app)?;
     let loaded = skills::load_skill_texts(&builtin, Some(&user), input.skills())
         .map_err(|message| CommandError::new(message, "bad_request"))?;
-    harness::run_harness(&input, &loaded, move |messages| {
+    if phase == "prepare" {
+        let system = skills::compose_system_prompt(crate::prompt::SYSTEM_PROMPT, &loaded)
+            .map_err(|message| CommandError::new(message, "bad_request"))?;
+        return Ok(serde_json::json!({
+            "ok": true,
+            "messages": [
+                { "role": "system", "content": system },
+                { "role": "user", "content": crate::prompt::build_user_message(&input) },
+            ],
+        }));
+    }
+    let outcome = harness::run_harness(&input, &loaded, move |messages| {
         let messages = messages.to_vec();
         let key = key.clone();
         let chat_url = chat_url.clone();
@@ -276,7 +307,30 @@ pub async fn generate(
             complete_until(&chat_url, &model, &key, thinking, &messages, &cancel).await
         }
     })
-    .await
+    .await?;
+    serde_json::to_value(outcome).map_err(|_| CommandError::new("生成服务内部错误。", "internal"))
+}
+
+fn active_chat_target(
+    app: &tauri::AppHandle,
+    session: &tauri::State<'_, Session>,
+) -> Result<(String, String, String), CommandError> {
+    let _guard = lock(&session.providers);
+    let (_path, catalog) = load_providers(app)?;
+    let provider = catalog
+        .providers
+        .iter()
+        .find(|provider| provider.id == catalog.active_id)
+        .ok_or_else(|| CommandError::new("未配置模型", "missing_api_key"))?;
+    if provider.model.trim().is_empty() {
+        return Err(CommandError::new("未配置模型", "missing_api_key"));
+    }
+    let normalized = providers::normalize_base_url(&provider.base_url)?;
+    let key = providers::resolve_secret(&KeyringStore, &provider.id, &env_key())?.unwrap_or_default();
+    if key.is_empty() && !normalized.local {
+        return Err(CommandError::new("未配置 API", "missing_api_key"));
+    }
+    Ok((key, normalized.chat_url, provider.model.clone()))
 }
 
 #[tauri::command]
