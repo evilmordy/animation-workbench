@@ -45,6 +45,12 @@ export type InspectorHost = {
   reviseButton: HTMLButtonElement;
   runQueueButton: HTMLButtonElement;
   cancelRunButton: HTMLButtonElement;
+  cancelQueueButton: HTMLButtonElement;
+  pointQueueCheck: HTMLInputElement;
+  clipQueueCheck: HTMLInputElement;
+  jobSelectReady: HTMLButtonElement;
+  jobClearSelect: HTMLButtonElement;
+  queueSummary: HTMLElement;
   deleteButton: HTMLButtonElement;
   loopButton: HTMLButtonElement;
   jobPanel: HTMLElement;
@@ -154,6 +160,22 @@ export function createInspector(host: InspectorHost): Inspector {
 
     const pendingKind = host.runState.kind();
     const pending = pendingKind !== null;
+    const jobs = buildQueueJobs(project);
+    const queueable = selectedQueueJobs(jobs, host.selectedJobs);
+    const readyCount = jobs.filter((job) => job.prompt.trim().length > 0).length;
+
+    const paintQueueToggle = (check: HTMLInputElement, key: string | null, prompt: string) => {
+      const hasPrompt = prompt.trim().length > 0;
+      check.checked = key !== null && hasPrompt && host.selectedJobs.has(key);
+      check.disabled = pending || key === null || !hasPrompt;
+      const label = check.parentElement;
+      if (label) {
+        label.classList.toggle("is-disabled", check.disabled);
+        label.title = key === null ? "先在时间轴选中" : hasPrompt ? "把这一项加入一并发" : "先写 Prompt 才能加入队列";
+      }
+    };
+    paintQueueToggle(host.pointQueueCheck, point ? `point:${point.id}` : null, point?.prompt ?? "");
+    paintQueueToggle(host.clipQueueCheck, clip ? `clip:${clip.id}` : null, clip?.prompt ?? "");
     host.generateButton.disabled = pending || project.prompt.trim().length === 0;
     host.generateButton.textContent =
       pendingKind === "create" ? "生成中" : project.code.trim() ? "重新生成" : "生成";
@@ -169,11 +191,32 @@ export function createInspector(host: InspectorHost): Inspector {
         : clipEdit
           ? "修改片段"
           : "修改";
-    const queueable = selectedQueueJobs(buildQueueJobs(project), host.selectedJobs);
+    const queueRunning = pendingKind === "queue";
     host.runQueueButton.disabled = pending || queueable.length === 0;
-    host.runQueueButton.textContent = pendingKind === "queue" ? "排队中" : "一并发";
-    host.cancelRunButton.hidden = !pending;
+    host.runQueueButton.textContent = queueRunning
+      ? "排队中"
+      : queueable.length > 0
+        ? `一并发 ${queueable.length} 项`
+        : "一并发";
+    host.runQueueButton.title =
+      queueable.length > 0 || pending
+        ? "按时间顺序依次修改勾选项"
+        : readyCount > 0
+          ? "先勾选要修改的项，或点「全选」"
+          : "先给断点或片段写 Prompt";
+    host.cancelQueueButton.hidden = !queueRunning;
+    host.cancelRunButton.hidden = !pending || queueRunning;
     host.cancelRunButton.disabled = !pending;
+    host.jobSelectReady.disabled = pending || readyCount === 0 || queueable.length === readyCount;
+    host.jobClearSelect.disabled = pending || queueable.length === 0;
+    host.queueSummary.textContent =
+      jobs.length === 0
+        ? "还没有断点或片段"
+        : queueable.length > 0
+          ? `已勾选 ${queueable.length} / ${readyCount} 项`
+          : readyCount > 0
+            ? `未勾选 · ${readyCount} 项可排队`
+            : "各项都还没有 Prompt";
     host.deleteButton.disabled = pending || (clipEdit ? !clip : !point);
 
     if (panel !== "film") {
@@ -268,6 +311,24 @@ export function createInspector(host: InspectorHost): Inspector {
 
     host.clipStartInput.addEventListener("change", () => commitClipEdge("start", host.clipStartInput));
     host.clipEndInput.addEventListener("change", () => commitClipEdge("end", host.clipEndInput));
+
+    const bindQueueToggle = (check: HTMLInputElement, key: () => string | null) => {
+      check.addEventListener("change", () => {
+        const k = key();
+        if (!k) return;
+        if (check.checked) host.selectedJobs.add(k);
+        else host.selectedJobs.delete(k);
+        paint();
+      });
+    };
+    bindQueueToggle(host.pointQueueCheck, () => {
+      const id = host.getBreakpointId();
+      return id ? `point:${id}` : null;
+    });
+    bindQueueToggle(host.clipQueueCheck, () => {
+      const id = host.getClipId();
+      return id ? `clip:${id}` : null;
+    });
   }
 
   return {

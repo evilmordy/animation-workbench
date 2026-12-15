@@ -76,7 +76,13 @@
           <div id="point-panel" class="panel" hidden>
             <div class="chrome-bar">
               <span>断点</span>
-              <span id="point-time" class="mono">—</span>
+              <span class="bar-end">
+                <label class="queue-toggle" title="把这个断点加入一并发">
+                  <input id="point-queue" type="checkbox" />
+                  <span>加入队列</span>
+                </label>
+                <span id="point-time" class="mono">—</span>
+              </span>
             </div>
             <label class="field-label" for="point-prompt">Prompt</label>
             <textarea id="point-prompt" spellcheck="false"></textarea>
@@ -84,10 +90,16 @@
           <div id="clip-panel" class="panel" hidden>
             <div class="chrome-bar">
               <span>片段</span>
-              <span class="clip-bounds">
+              <span class="bar-end">
+                <label class="queue-toggle" title="把这个片段加入一并发">
+                  <input id="clip-queue" type="checkbox" />
+                  <span>加入队列</span>
+                </label>
+                <span class="clip-bounds">
                 <input id="clip-start" type="number" min="0" max="180" step="0.1" aria-label="起点（秒）" />
                 <span aria-hidden="true">–</span>
                 <input id="clip-end" type="number" min="0" max="180" step="0.1" aria-label="终点（秒）" />
+                </span>
               </span>
             </div>
             <label class="field-label" for="clip-prompt">Prompt</label>
@@ -96,19 +108,32 @@
           <div id="job-panel" class="job-panel" hidden>
             <div class="chrome-bar">
               <span>Prompt 队列</span>
-              <button id="job-select-ready" type="button" class="btn btn-ghost" title="勾选有 Prompt 的项">勾选有内容</button>
+              <span class="bar-end">
+                <button id="job-select-ready" type="button" class="btn btn-ghost btn-sm" title="勾选所有有 Prompt 的断点和片段">全选</button>
+                <button id="job-clear-select" type="button" class="btn btn-ghost btn-sm" title="取消所有勾选">清空</button>
+              </span>
             </div>
             <div id="job-list" class="job-list" role="list"></div>
+            <div class="queue-row">
+              <span id="queue-summary" class="queue-summary">未勾选</span>
+              <span class="spacer"></span>
+              <button id="cancel-queue" type="button" class="btn btn-ghost" hidden title="取消当前队列">取消</button>
+              <button id="run-queue" type="button" class="btn btn-primary" title="按时间顺序依次修改勾选项">一并发</button>
+            </div>
           </div>
           <div class="action-row">
-            <button id="generate" type="button" class="btn btn-primary">生成</button>
-            <button id="revise" type="button" class="btn btn-primary" hidden>修改</button>
-            <button id="run-queue" type="button" class="btn btn-ghost" hidden title="按时间顺序排队修改勾选项">一并发</button>
-            <button id="cancel-run" type="button" class="btn btn-ghost" hidden title="取消当前生成或队列">取消</button>
-            <button id="undo-code" type="button" class="btn btn-ghost" disabled title="撤销上一次生成或修改，最多 10 步（Ctrl+Z）">撤销</button>
-            <button id="redo-code" type="button" class="btn btn-ghost" disabled title="重做刚撤销的一步（Ctrl+Shift+Z / Ctrl+Y）">重做</button>
-            <button id="copy-code" type="button" class="btn btn-ghost" title="复制成片代码到剪贴板">复制代码</button>
-            <button id="delete-breakpoint" type="button" class="btn btn-ghost" hidden>删除</button>
+            <div class="action-group">
+              <button id="generate" type="button" class="btn btn-primary">生成</button>
+              <button id="revise" type="button" class="btn btn-primary" hidden>修改</button>
+              <button id="cancel-run" type="button" class="btn btn-ghost" hidden title="取消当前生成或修改">取消</button>
+              <button id="delete-breakpoint" type="button" class="btn btn-ghost" hidden>删除</button>
+            </div>
+            <span class="spacer"></span>
+            <div class="action-group">
+              <button id="undo-code" type="button" class="btn btn-ghost" disabled title="撤销上一次生成或修改，最多 10 步（Ctrl+Z）">撤销</button>
+              <button id="redo-code" type="button" class="btn btn-ghost" disabled title="重做刚撤销的一步（Ctrl+Shift+Z / Ctrl+Y）">重做</button>
+              <button id="copy-code" type="button" class="btn btn-ghost" title="复制成片代码到剪贴板">复制代码</button>
+            </div>
             <p id="status" class="status" role="status"></p>
           </div>
         </aside>

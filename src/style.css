@@ -332,18 +332,19 @@ button { cursor: pointer; }
 .provider-note[data-tone="error"] { color: var(--err); }
 
 .job-panel {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
-  max-height: 168px;
+  max-height: 46%;
   border-top: 1px solid var(--line);
   background: var(--panel);
 }
 
 .job-list {
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 4px 6px 8px;
+  padding: 4px 6px 6px;
 }
 
 .job-list:empty::before {
@@ -360,7 +361,7 @@ button { cursor: pointer; }
   gap: 6px;
   align-items: start;
   width: 100%;
-  padding: 4px 6px;
+  padding: 5px 6px;
   border: 0;
   border-radius: 3px;
   background: transparent;
@@ -690,19 +691,88 @@ textarea:focus,
 
 .action-row {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 42px;
+  padding: 8px 10px;
+}
+
+.action-row > .spacer { min-width: 0; }
+
+.action-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.action-row .status {
+  flex-basis: 100%;
+}
+
+.action-row .status:empty { display: none; }
+
+.btn-sm {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.bar-end {
+  display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 42px;
-  padding: 8px 12px;
+  min-width: 0;
+}
+
+.queue-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.queue-toggle input {
+  margin: 0;
+  accent-color: #9aafc4;
+}
+
+.queue-toggle.is-disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+.queue-row {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 8px;
+  border-top: 1px solid var(--line);
+}
+
+.queue-summary {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .btn {
+  flex: 0 0 auto;
   height: 26px;
   padding: 0 10px;
   border-radius: 3px;
   border: 1px solid transparent;
   background: transparent;
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .btn-primary {

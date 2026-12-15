@@ -69,12 +69,14 @@ const generateButton = byId<HTMLButtonElement>("generate");
 const reviseButton = byId<HTMLButtonElement>("revise");
 const runQueueButton = byId<HTMLButtonElement>("run-queue");
 const cancelRunButton = byId<HTMLButtonElement>("cancel-run");
+const cancelQueueButton = byId<HTMLButtonElement>("cancel-queue");
 const undoButton = byId<HTMLButtonElement>("undo-code");
 const redoButton = byId<HTMLButtonElement>("redo-code");
 const copyCodeButton = byId<HTMLButtonElement>("copy-code");
 const jobPanel = byId<HTMLDivElement>("job-panel");
 const jobList = byId<HTMLDivElement>("job-list");
 const jobSelectReady = byId<HTMLButtonElement>("job-select-ready");
+const jobClearSelect = byId<HTMLButtonElement>("job-clear-select");
 const playButton = byId<HTMLButtonElement>("play");
 const stepBackButton = byId<HTMLButtonElement>("step-back");
 const stepForwardButton = byId<HTMLButtonElement>("step-forward");
@@ -914,6 +916,12 @@ inspector = createInspector({
   reviseButton,
   runQueueButton,
   cancelRunButton,
+  cancelQueueButton,
+  pointQueueCheck: byId<HTMLInputElement>("point-queue"),
+  clipQueueCheck: byId<HTMLInputElement>("clip-queue"),
+  jobSelectReady,
+  jobClearSelect,
+  queueSummary: byId<HTMLSpanElement>("queue-summary"),
   deleteButton,
   loopButton,
   jobPanel,
@@ -1519,6 +1527,9 @@ runQueueButton.addEventListener("click", () => {
 cancelRunButton.addEventListener("click", () => {
   cancelPendingWork();
 });
+cancelQueueButton.addEventListener("click", () => {
+  cancelPendingWork();
+});
 undoButton.addEventListener("click", () => {
   undoLastCode();
 });
@@ -1530,5 +1541,9 @@ copyCodeButton.addEventListener("click", () => {
 });
 jobSelectReady.addEventListener("click", () => {
   selectReadyJobs(selectedJobs, project);
+  paintInspector();
+});
+jobClearSelect.addEventListener("click", () => {
+  selectedJobs.clear();
   paintInspector();
 });
