@@ -164,7 +164,7 @@ export function presetBaseUrl(): string {
   return normalizeBaseUrl(PRESET_BASE_INPUT).baseUrl;
 }
 
-// 出厂预设：都是 OpenAI 兼容接口，不带密钥。默认激活仍是 DeepSeek。
+// 出厂预设：都是 OpenAI 兼容接口，不带密钥。首次启动不激活任何一项，由用户在设置里选。
 // 环境变量只兜底 DeepSeek（见 resolveSecret）。
 export const FACTORY_PRESETS: readonly ProviderDraft[] = [
   { id: PRESET_ID, name: PRESET_NAME, baseUrl: PRESET_BASE_INPUT, model: PRESET_MODEL },
@@ -176,7 +176,7 @@ export const FACTORY_PRESETS: readonly ProviderDraft[] = [
 export function defaultEngine(): Engine {
   return {
     catalog: {
-      activeId: PRESET_ID,
+      activeId: "",
       providers: FACTORY_PRESETS.map((preset) => ({
         ...preset,
         baseUrl: normalizeBaseUrl(preset.baseUrl).baseUrl,

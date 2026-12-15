@@ -37,6 +37,8 @@ import {
 } from "./storage";
 import { mountDesktopWorkspace, type DesktopWorkspace } from "./desktop-workspace";
 import { createFilmRun, type FilmRun } from "./film-run";
+import { captureFrames, clearPreviewError, notePreviewError, previewErrors } from "./capture-host";
+import { mountProcessPanel } from "./process-panel";
 import { createInspector, type Inspector } from "./inspector";
 import { selectReadyJobs } from "./prompt-queue";
 import { createRunState } from "./run-state";
@@ -313,6 +315,7 @@ function sendFilm(force = false) {
   const payload = JSON.stringify({ code: project.code, durationMs: project.durationMs });
   if (!force && payload === lastFilm) return;
   const nextRevision = revision + 1;
+  clearPreviewError();
   const sent = post({
     type: "film",
     revision: nextRevision,
@@ -836,6 +839,8 @@ function redoLastCode() {
   paintUndoButton();
 }
 
+mountProcessPanel(byId<HTMLElement>("process-slot"));
+
 filmRun = createFilmRun({
   getProject: () => project,
   setProject: (next) => {
@@ -871,6 +876,11 @@ filmRun = createFilmRun({
   stopPendingWatch,
   selectBreakpoint,
   focusClip,
+  agentTools: {
+    captureFrames: (timesMs) => captureFrames(project.code, project.durationMs, timesMs),
+    previewErrors,
+    durationMs: () => project.durationMs,
+  },
 });
 
 inspector = createInspector({
@@ -1429,6 +1439,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     return;
   }
   if (data.type === "error" && data.revision === revision && typeof data.message === "string") {
+    notePreviewError(data.message);
     setStatus(data.message, "error");
   }
 });

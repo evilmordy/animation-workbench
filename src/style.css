@@ -1568,3 +1568,69 @@ textarea:focus-visible {
   color: var(--faint);
   font-size: 11px;
 }
+
+.process-slot {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.process-panel {
+  border-top: 1px solid var(--line);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+}
+
+.process-panel[hidden] { display: none; }
+
+.process-panel > summary {
+  cursor: pointer;
+  padding: 6px 10px;
+  color: var(--muted);
+  user-select: none;
+}
+
+.process-body {
+  overflow: auto;
+  max-height: 260px;
+  padding: 0 10px 8px;
+}
+
+.process-label {
+  margin: 6px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.process-round {
+  border-left: 2px solid var(--line);
+  padding: 2px 0 4px 8px;
+  margin: 4px 0;
+}
+
+.process-round-head {
+  color: var(--muted);
+}
+
+.process-text {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.process-note {
+  margin: 2px 0;
+  color: var(--muted);
+}
+
+.process-problem {
+  margin: 2px 0;
+  color: #ffb4a2;
+}
