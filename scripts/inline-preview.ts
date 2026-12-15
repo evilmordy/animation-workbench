@@ -7,16 +7,18 @@ import { build, type Plugin } from "vite";
  * 所以把 preview 入口连同依赖打成一份 IIFE，内联进 preview.html，不再发外部脚本请求。
  */
 export function inlinePreview(root: string): Plugin {
-  let pending: Promise<string> | null = null;
-  const bundle = () =>
-    (pending ??= build({
+  const bundles = new Map<string, Promise<string>>();
+  const bundle = (entry: string, name: string) => {
+    let pending = bundles.get(entry);
+    if (!pending) {
+      pending = build({
       configFile: false,
       root,
       logLevel: "error",
       build: {
         write: false,
         minify: true,
-        lib: { entry: path.resolve(root, "src/preview.ts"), formats: ["iife"], name: "awbPreview" },
+        lib: { entry: path.resolve(root, entry), formats: ["iife"], name },
       },
     }).then((result) => {
       const outputs = (Array.isArray(result) ? result : [result]).flatMap((item) =>
@@ -25,17 +27,22 @@ export function inlinePreview(root: string): Plugin {
       const chunk = outputs.find((item) => item.type === "chunk");
       if (!chunk || chunk.type !== "chunk") throw new Error("预览脚本打包失败");
       return chunk.code;
-    }));
+    });
+      bundles.set(entry, pending);
+    }
+    return pending;
+  };
   return {
     name: "awb-inline-preview",
     handleHotUpdate() {
-      pending = null;
+      bundles.clear();
     },
     transformIndexHtml: {
       order: "post",
       async handler(html, ctx) {
-        if (path.basename(ctx.filename) !== "preview.html") return html;
-        const code = (await bundle()).replace(/<\/script/gi, "<\\/script");
+        const page = path.basename(ctx.filename);
+        if (page !== "preview.html" && page !== "capture.html") return html;
+        const code = (await bundle(page === "capture.html" ? "src/capture.ts" : "src/preview.ts", "awbPreview")).replace(/<\/script/gi, "<\\/script");
         return html
           .replace(/<script\b[^>]*\bsrc="[^"]*"[^>]*><\/script>\s*/g, "")
           .replace(/<link\b[^>]*\brel="modulepreload"[^>]*>\s*/g, "")
