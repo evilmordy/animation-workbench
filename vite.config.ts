@@ -17,6 +17,7 @@ export default defineConfig(({ mode }) => {
         input: {
           main: path.resolve(root, "index.html"),
           preview: path.resolve(root, "preview.html"),
+          capture: path.resolve(root, "capture.html"),
         },
       },
     },

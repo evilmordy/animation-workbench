@@ -13,6 +13,19 @@ import {
   MIN_DURATION_MS,
 } from "../src/constants";
 import { codePointSlice } from "../src/text";
+import {
+  AGENT_TOOLS,
+  hasImageParts,
+  hasReasoning,
+  hasToolImageParts,
+  moveToolImagesToUser,
+  readModelReply,
+  stripImages,
+  stripReasoning,
+  type ChatMessage,
+  type ContentPart,
+  type TurnResult,
+} from "../src/agent-protocol";
 import { PRESET_BASE_INPUT, PRESET_MODEL, buildChatBody, normalizeBaseUrl, scrubText } from "../src/providers";
 import { readSkillSlugs } from "../src/skills";
 import type { CueDraft, GenerateRequest } from "../src/types";
@@ -254,4 +267,172 @@ export async function generateFilm(
   const loaded = await loadSkillTexts(builtinDir, userDir, input.skills ?? []);
   if (!loaded.ok) throw new AppError(loaded.message, 400, "bad_request");
   return runHarness(input, (messages) => completeChat(target, messages, secrets), loaded.skills);
+}
+
+// ---- 单轮对话：前端 agent 循环逐轮调用，工具由前端执行 ----
+
+const TURN_MESSAGE_CHARS = 24_000_000;
+
+function readTurnMessages(value: unknown): ChatMessage[] {
+  if (!Array.isArray(value) || value.length === 0) throw new AppError("请求格式不对", 400, "bad_request");
+  const out: ChatMessage[] = [];
+  let total = 0;
+  for (const item of value) {
+    if (!item || typeof item !== "object") throw new AppError("请求格式不对", 400, "bad_request");
+    const record = item as Record<string, unknown>;
+    const role = record.role;
+    if (role !== "system" && role !== "user" && role !== "assistant" && role !== "tool") {
+      throw new AppError("请求格式不对", 400, "bad_request");
+    }
+    const message: ChatMessage = { role, content: null };
+    if (typeof record.content === "string" || record.content === null || record.content === undefined) {
+      message.content = typeof record.content === "string" ? record.content : null;
+    } else if (Array.isArray(record.content)) {
+      const parts: ContentPart[] = [];
+      for (const part of record.content) {
+        if (!part || typeof part !== "object") continue;
+        const p = part as { type?: unknown; text?: unknown; image_url?: { url?: unknown } };
+        if (p.type === "text" && typeof p.text === "string") parts.push({ type: "text", text: p.text });
+        if (p.type === "image_url" && typeof p.image_url?.url === "string" && p.image_url.url.startsWith("data:image/")) {
+          parts.push({ type: "image_url", image_url: { url: p.image_url.url } });
+        }
+      }
+      message.content = parts;
+    } else {
+      throw new AppError("请求格式不对", 400, "bad_request");
+    }
+    if (typeof record.reasoning_content === "string") message.reasoning_content = record.reasoning_content;
+    if (role === "tool" && typeof record.tool_call_id === "string") message.tool_call_id = record.tool_call_id;
+    if (role === "assistant" && Array.isArray(record.tool_calls)) {
+      message.tool_calls = record.tool_calls as ChatMessage["tool_calls"];
+    }
+    total += JSON.stringify(message.content ?? "").length;
+    out.push(message);
+  }
+  if (total > TURN_MESSAGE_CHARS) throw new AppError("请求太大了", 400, "bad_request");
+  return out;
+}
+
+export function parseTurnRequest(value: unknown): { messages: ChatMessage[]; tools: boolean } {
+  const body = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  return { messages: readTurnMessages(body.messages), tools: body.tools === true };
+}
+
+type Attempt = { status: number; payload: unknown; detail: string };
+
+async function postChat(target: ChatTarget, body: Record<string, unknown>, secrets: string[]): Promise<Attempt> {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (target.key) headers.authorization = `Bearer ${target.key}`;
+  let response: Response;
+  try {
+    response = await fetch(target.chatUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(1_200_000),
+      redirect: "manual",
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") throw new AppError("请求超时", 504, "timeout");
+    throw new AppError("无法连接", 502, "upstream");
+  }
+  const text = await response.text().catch(() => "");
+  let payload: unknown = null;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    payload = null;
+  }
+  let detail = "";
+  if (payload && typeof payload === "object") {
+    const err = (payload as { error?: unknown }).error;
+    if (typeof err === "string") detail = err;
+    else if (err && typeof err === "object" && typeof (err as { message?: unknown }).message === "string") {
+      detail = (err as { message: string }).message;
+    } else if (typeof (payload as { message?: unknown }).message === "string") {
+      detail = (payload as { message: string }).message;
+    }
+  }
+  return { status: response.status, payload, detail: scrubText(detail, [target.key, ...secrets]) };
+}
+
+function raiseAttempt(attempt: Attempt): never {
+  if (attempt.status === 401 || attempt.status === 403) throw new AppError("密钥被拒绝", 502, "upstream");
+  if (attempt.status === 429) throw new AppError("请求过于频繁", 502, "upstream");
+  throw new AppError(
+    attempt.detail ? `请求失败：${attempt.detail}` : `请求失败（${attempt.status}）`,
+    502,
+    "upstream",
+  );
+}
+
+function shortDetail(detail: string): string {
+  return detail ? `（${detail.slice(0, 120)}）` : "";
+}
+
+export async function completeTurn(
+  target: ChatTarget,
+  input: { messages: ChatMessage[]; tools: boolean },
+  secrets: string[] = [],
+): Promise<TurnResult> {
+  if (!target.model.trim()) throw new AppError("未配置模型", 400, "missing_api_key");
+  if (!target.key.trim() && !target.local) throw new AppError(MISSING_API_KEY_MESSAGE, 400, "missing_api_key");
+  const notes: string[] = [];
+  let messages = input.messages;
+  let thinking = true;
+  let tools = input.tools;
+  let toolsDisabled = false;
+  let imagesDisabled = false;
+  let movedImages = false;
+  let droppedReasoning = false;
+  for (let attemptIndex = 0; attemptIndex < 7; attemptIndex += 1) {
+    const body = buildChatBody(target.model, messages as unknown as { role: string; content: string }[], thinking);
+    if (tools) {
+      body.tools = AGENT_TOOLS;
+      body.tool_choice = "auto";
+    }
+    const attempt = await postChat(target, body, secrets);
+    if (attempt.status >= 200 && attempt.status < 300) {
+      if (attempt.payload === null) throw new AppError("返回内容无法识别", 502, "upstream");
+      return { ...readModelReply(attempt.payload), notes, toolsDisabled, imagesDisabled };
+    }
+    if (attempt.status === 401 || attempt.status === 403 || attempt.status === 429) raiseAttempt(attempt);
+    const why = shortDetail(attempt.detail);
+    // 拒绝原因没提图片，但请求里带着放在 tool 消息里的截图时，先试着把截图挪到 user 消息。
+    const mentionsImages =
+      /image|vision|multimodal|图片|图像/i.test(attempt.detail) ||
+      (!movedImages && hasToolImageParts(messages) && !/reasoning/i.test(attempt.detail) && !thinking);
+    const mentionsReasoning = /reasoning/i.test(attempt.detail);
+    if (thinking && !/image|vision|multimodal|图片|图像/i.test(attempt.detail) && !mentionsReasoning) {
+      thinking = false;
+      notes.push(`服务商拒绝了带 thinking 的请求${why}，已去掉 thinking 重试。`);
+      continue;
+    }
+    if (!droppedReasoning && hasReasoning(messages) && (mentionsReasoning || (!mentionsImages && !tools))) {
+      droppedReasoning = true;
+      messages = stripReasoning(messages);
+      notes.push(`回传思考内容被拒绝${why}，已去掉回传的思考内容重试。`);
+      continue;
+    }
+    if (tools && !mentionsImages) {
+      tools = false;
+      toolsDisabled = true;
+      notes.push(`当前模型或服务商不接受工具调用${why}，已退回纯文字流程。`);
+      continue;
+    }
+    if (!movedImages && hasToolImageParts(messages)) {
+      movedImages = true;
+      messages = moveToolImagesToUser(messages);
+      notes.push(`截图放在工具消息里被拒绝${why}，已改放到随后的 user 消息重试。`);
+      continue;
+    }
+    if (!imagesDisabled && hasImageParts(messages)) {
+      imagesDisabled = true;
+      messages = stripImages(messages);
+      notes.push(`当前模型或服务商不接受图片${why}，已退回纯文字，截图不再发送。`);
+      continue;
+    }
+    raiseAttempt(attempt);
+  }
+  throw new AppError("请求失败", 502, "upstream");
 }

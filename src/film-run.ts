@@ -1,4 +1,6 @@
-import { ApiError, requestFilm } from "./api";
+import { ApiError, runFilmAgent } from "./api";
+import type { AgentTools } from "./agent";
+import { processSink, startProcessGroup } from "./process-panel";
 import { finalizeModelCode } from "./code";
 import { finishedStatus } from "./messages";
 import {
@@ -43,6 +45,7 @@ export type FilmRunHost = {
   stopPendingWatch: () => void;
   selectBreakpoint: (id: string) => void;
   focusClip: (id: string, timeMs: number | null) => void;
+  agentTools: AgentTools;
 };
 
 export type FilmRun = {
@@ -115,7 +118,8 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     const project = host.getProject();
     const current = project.breakpoints.find((item) => item.id === id);
     if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
-    const result = await requestFilm({
+    startProcessGroup(`断点 ${formatTime(current.timeMs)}`, host.runState.kind() === "queue");
+    const result = await runFilmAgent({
       mode: "revise",
       prompt: current.prompt.trim(),
       timeMs: current.timeMs,
@@ -123,7 +127,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       code: project.code,
       cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
       skills: project.skills,
-    });
+    }, host.agentTools, processSink());
     applyFilmResult(result.code, result.cues);
     return finishedStatus(result.mode, result.steps);
   }
@@ -132,7 +136,8 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     const project = host.getProject();
     const current = project.clips.find((item) => item.id === id);
     if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
-    const result = await requestFilm({
+    startProcessGroup(`片段 ${formatTime(current.startMs)}–${formatTime(current.endMs)}`, host.runState.kind() === "queue");
+    const result = await runFilmAgent({
       mode: "revise-clip",
       prompt: current.prompt.trim(),
       startMs: current.startMs,
@@ -141,7 +146,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       code: project.code,
       cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
       skills: project.skills,
-    });
+    }, host.agentTools, processSink());
     applyFilmResult(result.code, result.cues);
     return finishedStatus(result.mode, result.steps);
   }
@@ -162,16 +167,17 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       return;
     }
     const token = host.runState.begin("create");
+    startProcessGroup("整片", false);
     host.startPendingWatch("整片生成中");
     host.paintInspector();
     try {
-      const result = await requestFilm({
+      const result = await runFilmAgent({
         mode: "create",
         prompt: project.prompt.trim(),
         durationMs: project.durationMs,
         ...(project.durationAuto ? { durationAuto: true as const } : {}),
         skills: project.skills,
-      });
+      }, host.agentTools, processSink());
       if (!host.runState.isCurrent(token)) return;
       applyFilmResult(result.code, result.cues, result.durationMs);
       host.setStatus(finishedStatus(result.mode, result.steps), "ok");

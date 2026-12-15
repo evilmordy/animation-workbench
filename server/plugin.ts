@@ -4,7 +4,9 @@ import { AppError } from "../src/errors";
 import { MISSING_API_KEY_MESSAGE } from "../src/messages";
 import { ProviderError } from "../src/providers";
 import { activeGate } from "../src/providers";
-import { generateFilm, parseGenerateRequest, repoSkillsDir } from "./deepseek";
+import { completeTurn, generateFilm, parseGenerateRequest, parseTurnRequest, repoSkillsDir } from "./deepseek";
+import { openingMessages } from "../src/harness";
+import { loadSkillTexts } from "./skills";
 import { createProviderStore, type ProviderStore } from "./provider-store";
 import { listSkills } from "./skills";
 
@@ -64,10 +66,10 @@ function sendFailure(res: ServerResponse, error: unknown, store: ProviderStore) 
   sendJson(res, 500, { message: "生成服务内部错误。", error: "internal" });
 }
 
-async function readJson(req: IncomingMessage, res: ServerResponse): Promise<unknown | undefined> {
+async function readJson(req: IncomingMessage, res: ServerResponse, limit?: number): Promise<unknown | undefined> {
   let raw = "";
   try {
-    raw = await readBody(req);
+    raw = await readBody(req, limit);
   } catch (error) {
     if (error instanceof AppError) {
       sendJson(res, error.status, { message: error.message, error: error.errorCode });
@@ -163,8 +165,24 @@ export async function handleApi(
       sendJson(res, 400, { message: MISSING_API_KEY_MESSAGE, error: "missing_api_key" });
       return true;
     }
-    const parsed = await readJson(req, res);
+    const parsed = await readJson(req, res, 32_000_000);
     if (parsed === undefined) return true;
+    const phase = parsed && typeof parsed === "object" ? (parsed as { phase?: unknown }).phase : undefined;
+    if (phase === "prepare" || phase === "turn") {
+      try {
+        if (phase === "turn") {
+          sendJson(res, 200, { ok: true, ...(await completeTurn(target, parseTurnRequest(parsed), [target.key])) });
+          return true;
+        }
+        const input = parseGenerateRequest((parsed as { request?: unknown }).request);
+        const loaded = await loadSkillTexts(skillsDir, null, input.skills ?? []);
+        if (!loaded.ok) throw new AppError(loaded.message, 400, "bad_request");
+        sendJson(res, 200, { ok: true, messages: openingMessages(input, loaded.skills) });
+      } catch (error) {
+        sendFailure(res, error, store);
+      }
+      return true;
+    }
     try {
       const film = await generateFilm(target, parseGenerateRequest(parsed), [target.key], skillsDir);
       if (!film.ok) {
