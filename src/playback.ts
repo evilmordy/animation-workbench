@@ -97,6 +97,21 @@ export function adjacentMarker(
   return null;
 }
 
+/** 播放头之后 / 之前最近的断点；只看断点，不含参考分割。没有则 null（按钮据此禁用）。 */
+export function adjacentBreakpoint(
+  breakpoints: readonly { id: string; timeMs: number }[],
+  playheadMs: number,
+  direction: -1 | 1,
+): { id: string; timeMs: number } | null {
+  const sorted = breakpoints.filter((point) => Number.isFinite(point.timeMs)).sort((left, right) => left.timeMs - right.timeMs);
+  const at = Number.isFinite(playheadMs) ? playheadMs : 0;
+  if (direction === 1) return sorted.find((point) => point.timeMs > at + 0.5) ?? null;
+  for (let i = sorted.length - 1; i >= 0; i -= 1) {
+    if (sorted[i].timeMs < at - 0.5) return sorted[i];
+  }
+  return null;
+}
+
 /** [ 上一个标记，] 下一个标记。按打出的字符判断，德式等布局上同一物理键是 ü / + 时不抢。 */
 export function markerJumpDirection(key: string): -1 | 0 | 1 {
   if (key === "[") return -1;

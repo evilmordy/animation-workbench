@@ -71,7 +71,8 @@ export function buildFilmHtml(project: Project): string {
         cursor: pointer;
       }
       button:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 1px; }
-      .step, .rate { padding: 6px 10px; font-variant-numeric: tabular-nums; }
+      .jump, .rate { padding: 6px 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      button:disabled { opacity: 0.4; cursor: default; }
       input[type="range"] { flex: 1; }
       .mono { font-variant-numeric: tabular-nums; min-width: 5.5em; }
     </style>
@@ -79,9 +80,11 @@ export function buildFilmHtml(project: Project): string {
   <body>
     <div id="stage"></div>
     <div class="controls">
-      <button id="step-back" class="step" type="button" title="后退 0.1 秒（←，Shift 1 秒）" aria-label="后退 0.1 秒">◀|&nbsp;0.1s</button>
+      <button id="jump-start" class="jump" type="button" title="跳到片头（Home）" aria-label="片头">片头</button>
+      <button id="prev-breakpoint" class="jump" type="button" title="跳到上一个断点" aria-label="上一个断点">上一个断点</button>
       <button id="play" type="button">播放</button>
-      <button id="step-forward" class="step" type="button" title="前进 0.1 秒（→，Shift 1 秒）" aria-label="前进 0.1 秒">|▶&nbsp;0.1s</button>
+      <button id="next-breakpoint" class="jump" type="button" title="跳到下一个断点" aria-label="下一个断点">下一个断点</button>
+      <button id="jump-end" class="jump" type="button" title="跳到片尾（End）" aria-label="片尾">片尾</button>
       <button id="rate" class="rate" type="button" title="倍速 1×，点击或按 \\ 切换 0.5× / 1× / 2×" aria-label="倍速 1×">1×</button>
       <input id="seek" type="range" min="0" max="${durationMs}" value="0" step="1" />
       <span id="time" class="mono">0:00.0</span>
@@ -96,8 +99,13 @@ ${runtime}
       const code = ${codeLiteral};
       const stage = document.getElementById("stage");
       const playButton = document.getElementById("play");
-      const stepBackButton = document.getElementById("step-back");
-      const stepForwardButton = document.getElementById("step-forward");
+      const jumpStartButton = document.getElementById("jump-start");
+      const prevBreakpointButton = document.getElementById("prev-breakpoint");
+      const nextBreakpointButton = document.getElementById("next-breakpoint");
+      const jumpEndButton = document.getElementById("jump-end");
+      const breakpoints = ${JSON.stringify(
+        [...(project.breakpoints ?? [])].map((point) => Math.round(point.timeMs)).filter((t) => Number.isFinite(t)).sort((a, b) => a - b),
+      )};
       const rateButton = document.getElementById("rate");
       const RATES = [0.5, 1, 2];
       const STEP_MS = 100;
@@ -175,7 +183,28 @@ ${runtime}
       function paint() {
         seekInput.value = String(playhead);
         timeLabel.textContent = formatTime(playhead);
+        jumpStartButton.disabled = playhead <= 0;
+        jumpEndButton.disabled = playhead >= durationMs;
+        prevBreakpointButton.disabled = adjacentBreakpoint(-1) === null;
+        nextBreakpointButton.disabled = adjacentBreakpoint(1) === null;
         seek(playhead);
+      }
+
+      function adjacentBreakpoint(direction) {
+        if (direction === 1) {
+          const next = breakpoints.find((time) => time > playhead + 0.5);
+          return next === undefined ? null : next;
+        }
+        for (let i = breakpoints.length - 1; i >= 0; i -= 1) {
+          if (breakpoints[i] < playhead - 0.5) return breakpoints[i];
+        }
+        return null;
+      }
+
+      function jumpTo(time) {
+        stop();
+        playhead = Math.max(0, Math.min(durationMs, time));
+        paint();
       }
 
       function stop() {
@@ -218,12 +247,10 @@ ${runtime}
         raf = requestAnimationFrame(tick);
       }
 
-      /** 步进是绝对时间，不受倍速影响；播放中步进先暂停。 */
+      /** 键盘 ← / → 步进是绝对时间，不受倍速影响；播放中步进先暂停。 */
       function stepBy(direction, large) {
-        stop();
         const step = large ? STEP_LARGE_MS : STEP_MS;
-        playhead = Math.max(0, Math.min(durationMs, playhead + direction * step));
-        paint();
+        jumpTo(playhead + direction * step);
       }
 
       function cycleRate() {
@@ -246,8 +273,16 @@ ${runtime}
       }
 
       playButton.addEventListener("click", togglePlay);
-      stepBackButton.addEventListener("click", (event) => stepBy(-1, event.shiftKey));
-      stepForwardButton.addEventListener("click", (event) => stepBy(1, event.shiftKey));
+      jumpStartButton.addEventListener("click", () => jumpTo(0));
+      jumpEndButton.addEventListener("click", () => jumpTo(durationMs));
+      prevBreakpointButton.addEventListener("click", () => {
+        const target = adjacentBreakpoint(-1);
+        if (target !== null) jumpTo(target);
+      });
+      nextBreakpointButton.addEventListener("click", () => {
+        const target = adjacentBreakpoint(1);
+        if (target !== null) jumpTo(target);
+      });
       rateButton.addEventListener("click", cycleRate);
       seekInput.addEventListener("input", () => {
         stop();
@@ -271,6 +306,11 @@ ${runtime}
         if (event.key === "\\\\") {
           event.preventDefault();
           cycleRate();
+          return;
+        }
+        if (event.key === "Home" || event.key === "End") {
+          event.preventDefault();
+          jumpTo(event.key === "Home" ? 0 : durationMs);
         }
       });
     </script>

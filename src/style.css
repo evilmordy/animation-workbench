@@ -902,6 +902,14 @@ textarea:focus,
 }
 .time-jump-input:focus { outline: none; }
 
+.jump-btn {
+  width: auto;
+  padding: 0 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
 .rate-btn {
   width: auto;
   min-width: 30px;

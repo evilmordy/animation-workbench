@@ -61,6 +61,8 @@ SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改�
 - 图示：几何/体积/机制题鼓励用 SVG 或 DOM 画可读示意图，并随推导步骤变化（截面、等高 h、填充等），不要只甩静态标签。
 - 收尾：结论段应清场或大幅减弱工作稿，让结论成为视觉焦点；不要半透明残图 + 页眉一直霸屏。
 - 允许更多元素、stagger、分区容器；仍禁止网络请求，禁止动画 left/top 作主运动，禁止 CSS animation/transition 作主运动。
+- 节奏与幕间过渡：单个阶段或推导步骤完成后，停顿保持短促紧凑（约 400–800ms，重要公式或转折最多约 1 秒），随即干脆过渡到下一桥段；退场、淡出或切换动画本身约 300–600ms，不要拖成几秒的慢渐变，也不要在每一幕后空等 2–3 秒。只有全片结尾的结论可以稍长定格（约 1–1.5 秒）。
+- 把时间轴铺到接近片尾，是让推导步骤依次分布到整片、内容本身足够充实；不要靠拉长停顿或慢渐变来凑时长。用户自定时长时，按内容实际需要的节奏给出 durationMs，宁可短一些，也不要在幕间硬塞空白等待。
 
 可用工具与推荐闭环（当宿主提供工具时）：
 - 写完初版或局部补丁后，优先调 run_draft(code/patch, durationMs?, cues?) 在隔离环境试跑并查语法、时间轴与运行报错（绝不覆盖用户当前成片）。
@@ -105,10 +107,10 @@ diagram.appendChild(frame);
 const tl = createTimeline({ autoplay: false });
 tl.add(known, { opacity: [0, 1], duration: 500, ease: "outQuad" }, 0);
 tl.add(diagram, { opacity: [0, 1], duration: 600, ease: "outCubic" }, 400);
-tl.add(step, { opacity: [0, 1], duration: 700, ease: "outCubic" }, "+=1200");
-tl.add(known, { opacity: 0.35, duration: 400, ease: "linear" }, "+=900");
-tl.add(result, { opacity: [0, 1], duration: 700, ease: "outQuad" }, "+=1800");
-tl.add(step, { opacity: 0.3, duration: 400, ease: "inOutSine" }, "+=800");
+tl.add(step, { opacity: [0, 1], duration: 700, ease: "outCubic" }, "+=600");
+tl.add(known, { opacity: 0.35, duration: 400, ease: "linear" }, "+=700");
+tl.add(result, { opacity: [0, 1], duration: 700, ease: "outQuad" }, "+=700");
+tl.add(step, { opacity: 0.3, duration: 400, ease: "inOutSine" }, "+=600");
 tl.add(diagram, { opacity: 0.15, duration: 500, ease: "inOutSine" }, "+=600");
 return tl;"##;
 
@@ -122,13 +124,13 @@ pub fn build_user_message(input: &GenerateInput) -> String {
         } => {
             if *duration_auto {
                 format!(
-                    "按时长内容自定整片时长，须在 2000–180000 毫秒之间。\n在 json 代码块里输出对象：{{\"durationMs\":90000,\"cues\":[{{\"timeMs\":0,\"title\":\"开场\"}}]}}（durationMs 为整片毫秒；cues 为参考分割）。\n时间轴与参考分割按该 durationMs 铺到至少约 80%、接近片尾；禁止单段 duration≈整片一次铺满。长片约每 30 秒一条参考分割，按推导步骤拆开，不要输出空 cues。\n画面：开场约前 10%–15% 内先立板面分区或图示骨架，不要长时间只有标题；推导与图示分区布局（图文并茂），步骤要板面代谢（旧行降对比/淡出腾位）；收尾清场或大幅减弱工作稿，让结论成为焦点。长片不要做成只有文字淡入的幻灯。\n\n整片 prompt：\n{}\n\n代码放在 js 代码块里。时长与参考分割放在后面的 json 对象代码块里。",
+                    "按时长内容自定整片时长，须在 2000–180000 毫秒之间。\n在 json 代码块里输出对象：{{\"durationMs\":90000,\"cues\":[{{\"timeMs\":0,\"title\":\"开场\"}}]}}（durationMs 为整片毫秒；cues 为参考分割）。\n时间轴与参考分割按该 durationMs 铺到至少约 80%、接近片尾；禁止单段 duration≈整片一次铺满。长片约每 30 秒一条参考分割，按推导步骤拆开，不要输出空 cues。\n画面：开场约前 10%–15% 内先立板面分区或图示骨架，不要长时间只有标题；推导与图示分区布局（图文并茂），步骤要板面代谢（旧行降对比/淡出腾位）；收尾清场或大幅减弱工作稿，让结论成为焦点。长片不要做成只有文字淡入的幻灯。\n节奏：每步完成后只短暂停顿约 400–800ms（重要公式/转折最多约 1 秒）就干脆进入下一步；退场/切换约 300–600ms，不要慢渐变，不要每幕后空等 2–3 秒；只有结尾结论可定格约 1–1.5 秒。铺到片尾靠步骤依次展开，不靠幕间空白凑时长。\n\n整片 prompt：\n{}\n\n代码放在 js 代码块里。时长与参考分割放在后面的 json 对象代码块里。",
                     prompt.trim()
                 )
             } else {
                 let floor = ((*duration_ms as f64) * 0.8).floor() as i64;
                 format!(
-                    "整片时长 {duration_ms} 毫秒。写一份连续动画。\n时间必须铺开到接近片尾：最后一处参考分割，以及 createTimeline / add 的最晚时刻（绝对毫秒或 \"+=\" 累加），都要到至少 {floor}ms（约时长的 80%），并尽量靠近 {duration_ms}ms。\n不要把步骤挤在前段、后半留空；不要用单段 duration≈{duration_ms}ms 一次铺满。长片必须带够参考分割（约每 30 秒一条），按推导步骤拆开，不要输出空数组。\n画面：开场约前 10%–15% 内先立板面分区或图示骨架，不要长时间只有标题；推导与图示分区布局（图文并茂），步骤要板面代谢（旧行降对比/淡出腾位）；收尾清场或大幅减弱工作稿，让结论成为焦点。长片不要做成只有文字淡入的幻灯。\n\n整片 prompt：\n{}\n\n代码放在 js 代码块里。参考分割放在后面的 json 代码块里。",
+                    "整片时长 {duration_ms} 毫秒。写一份连续动画。\n时间必须铺开到接近片尾：最后一处参考分割，以及 createTimeline / add 的最晚时刻（绝对毫秒或 \"+=\" 累加），都要到至少 {floor}ms（约时长的 80%），并尽量靠近 {duration_ms}ms。\n不要把步骤挤在前段、后半留空；不要用单段 duration≈{duration_ms}ms 一次铺满。长片必须带够参考分割（约每 30 秒一条），按推导步骤拆开，不要输出空数组。\n画面：开场约前 10%–15% 内先立板面分区或图示骨架，不要长时间只有标题；推导与图示分区布局（图文并茂），步骤要板面代谢（旧行降对比/淡出腾位）；收尾清场或大幅减弱工作稿，让结论成为焦点。长片不要做成只有文字淡入的幻灯。\n节奏：每步完成后只短暂停顿约 400–800ms（重要公式/转折最多约 1 秒）就干脆进入下一步；退场/切换约 300–600ms，不要慢渐变，不要每幕后空等 2–3 秒；只有结尾结论可定格约 1–1.5 秒。铺到片尾靠步骤依次展开，不靠幕间空白凑时长。\n\n整片 prompt：\n{}\n\n代码放在 js 代码块里。参考分割放在后面的 json 代码块里。",
                     prompt.trim()
                 )
             }

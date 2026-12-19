@@ -44,7 +44,7 @@ import { createRunState } from "./editor-state";
 import { createTimelineUi, isRulerDoubleClick, timelineZoomLabel, type TimelineUi } from "./timeline-ui";
 import { byId, blocksShortcut, surfaceMessage } from "./dom";
 import { NO_FILM_CODE_MESSAGE, SHORTCUT_HELP_ROWS, copyCodeStatus, hasFilmCode, helpKeyAction, isDeleteSelectionKey, writeClipboardText } from "./shortcuts";
-import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, nudgeMarkerTarget, nudgeMarkerTime, previewRateLabel, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
+import { adjacentBreakpoint, adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, nudgeMarkerTarget, nudgeMarkerTime, previewRateLabel, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
 import { isDesktop } from "./tauri";
 import { formatTime, parseTimeInput } from "./time";
 import type { Clip, HostToPreview, PreviewToHost, Project } from "./types";
@@ -79,8 +79,10 @@ const jobList = byId<HTMLDivElement>("job-list");
 const jobSelectReady = byId<HTMLButtonElement>("job-select-ready");
 const jobClearSelect = byId<HTMLButtonElement>("job-clear-select");
 const playButton = byId<HTMLButtonElement>("play");
-const stepBackButton = byId<HTMLButtonElement>("step-back");
-const stepForwardButton = byId<HTMLButtonElement>("step-forward");
+const jumpStartButton = byId<HTMLButtonElement>("jump-start");
+const prevBreakpointButton = byId<HTMLButtonElement>("prev-breakpoint");
+const nextBreakpointButton = byId<HTMLButtonElement>("next-breakpoint");
+const jumpEndButton = byId<HTMLButtonElement>("jump-end");
 const previewRateButton = byId<HTMLButtonElement>("preview-rate");
 const playIcon = playButton.querySelector<Element>(".icon-play");
 const pauseIcon = playButton.querySelector<Element>(".icon-pause");
@@ -354,6 +356,7 @@ function syncPlayhead() {
   playButton.setAttribute("aria-label", playing ? "暂停" : "播放");
   playButton.setAttribute("aria-pressed", playing ? "true" : "false");
   playButton.dataset.tip = playing ? "暂停（空格）" : "播放（空格）";
+  paintJumpButtons();
   sendTime();
 }
 
@@ -976,8 +979,34 @@ function cyclePreviewRate() {
 previewRateButton.addEventListener("click", () => cyclePreviewRate());
 paintPreviewRate();
 
-stepBackButton.addEventListener("click", (event) => stepBy(-1, event.shiftKey));
-stepForwardButton.addEventListener("click", (event) => stepBy(1, event.shiftKey));
+function jumpTo(timeMs: number) {
+  if (playing) stopPlaying();
+  playheadMs = timeMs;
+  syncPlayhead();
+}
+
+/** 「上一个 / 下一个断点」：只在断点之间跳，只移动播放头，不切换右侧面板。 */
+function jumpBreakpoint(direction: -1 | 1) {
+  const target = adjacentBreakpoint(project.breakpoints, playheadMs, direction);
+  if (target) jumpTo(target.timeMs);
+}
+
+function paintJumpButtons() {
+  const hasPoints = project.breakpoints.length > 0;
+  const prev = adjacentBreakpoint(project.breakpoints, playheadMs, -1);
+  const next = adjacentBreakpoint(project.breakpoints, playheadMs, 1);
+  jumpStartButton.disabled = playheadMs <= 0;
+  jumpEndButton.disabled = playheadMs >= project.durationMs;
+  prevBreakpointButton.disabled = prev === null;
+  nextBreakpointButton.disabled = next === null;
+  prevBreakpointButton.dataset.tip = prev ? "跳到上一个断点" : hasPoints ? "前面没有断点" : "还没有断点";
+  nextBreakpointButton.dataset.tip = next ? "跳到下一个断点" : hasPoints ? "后面没有断点" : "还没有断点";
+}
+
+jumpStartButton.addEventListener("click", () => jumpTo(0));
+jumpEndButton.addEventListener("click", () => jumpTo(project.durationMs));
+prevBreakpointButton.addEventListener("click", () => jumpBreakpoint(-1));
+nextBreakpointButton.addEventListener("click", () => jumpBreakpoint(1));
 
 seekInput.addEventListener("input", () => {
   playheadMs = Number(seekInput.value);

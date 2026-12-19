@@ -49,7 +49,7 @@ import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
 import { createCodeHistory } from "../src/editor-state";
 import { createSaveState, shouldWarnBeforeLeave } from "../src/editor-state";
-import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, nudgeMarkerTarget, nudgeMarkerTime, snapPlayhead, snapThresholdMs, stepDirection, stepPlayhead, timeMarkers, STEP_LARGE_MS, STEP_MS } from "../src/playback";
+import { adjacentBreakpoint, adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, nudgeMarkerTarget, nudgeMarkerTime, snapPlayhead, snapThresholdMs, stepDirection, stepPlayhead, timeMarkers, STEP_LARGE_MS, STEP_MS } from "../src/playback";
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";
 import { APP_TITLE, documentTitleFor } from "../src/desktop-workspace";
@@ -887,20 +887,25 @@ assert(exported.includes("createTimeline"), "export createTimeline");
 assert(exported.includes("root.textContent"), "export code");
 
 {
-  // 导出成片：播放旁后退 / 前进 0.1s 与倍速按钮，键盘步进与倍速
+  // 导出成片：片头 / 上一个断点 / 播放 / 下一个断点 / 片尾 与倍速按钮，键盘步进与倍速
   const controlsStart = exported.indexOf('<div class="controls">');
   const controls = exported.slice(controlsStart, exported.indexOf("</div>", controlsStart));
-  const order = ["id=\"step-back\"", "id=\"play\"", "id=\"step-forward\"", "id=\"rate\"", "id=\"seek\""].map((id) => controls.indexOf(id));
-  assert(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), "export controls order: step-back, play, step-forward, rate, seek");
-  assert(controls.includes('aria-label="后退 0.1 秒"') && controls.includes('aria-label="前进 0.1 秒"'), "export step buttons labelled 0.1s");
+  const order = ["id=\"jump-start\"", "id=\"prev-breakpoint\"", "id=\"play\"", "id=\"next-breakpoint\"", "id=\"jump-end\"", "id=\"rate\"", "id=\"seek\""].map((id) => controls.indexOf(id));
+  assert(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), "export controls order: jump-start, prev-breakpoint, play, next-breakpoint, jump-end, rate, seek");
+  assert(!exported.includes("step-back") && !exported.includes("step-forward") && !controls.includes("0.1"), "export no longer has 0.1s step buttons");
+  assert(exported.includes("const breakpoints = [];"), "export embeds breakpoint times (none here)");
+  const withPoints = buildFilmHtml({ version: 2, durationMs: 9000, durationAuto: false, prompt: "", code: "root.textContent = 'ok';", cues: [], breakpoints: [{ id: "b2", timeMs: 6000, prompt: "" }, { id: "b1", timeMs: 1500, prompt: "" }], clips: [], skills: [] });
+  assert(withPoints.includes("const breakpoints = [1500,6000];"), "export embeds sorted breakpoint times");
   assert(controls.includes('aria-label="倍速 1×">1×</button>'), "export rate button defaults to 1×");
   assert(exported.includes("const RATES = [0.5, 1, 2];") && exported.includes("rate = RATES[(index + 1) % RATES.length];"), "export rate cycles 0.5 -> 1 -> 2 -> 0.5");
   assert(exported.includes("let rate = 1;"), "export rate starts at 1");
   assert(exported.includes("playhead + (now - last) * rate"), "export playback scales by rate");
   assert(exported.includes("const STEP_MS = 100;") && exported.includes("const STEP_LARGE_MS = 1000;"), "export step sizes 0.1s / 1s");
   assert(exported.includes("const step = large ? STEP_LARGE_MS : STEP_MS;"), "export step ignores rate");
-  const stepByBody = exported.slice(exported.indexOf("function stepBy("), exported.indexOf("function cycleRate("));
-  assert(stepByBody.includes("stop();"), "export step pauses playback first");
+  const jumpBody = exported.slice(exported.indexOf("function jumpTo("), exported.indexOf("function stepBy("));
+  assert(jumpBody.includes("stop();"), "export jumps pause playback first");
+  assert(exported.includes('jumpStartButton.addEventListener("click", () => jumpTo(0));'), "export 片头 jumps to 0");
+  assert(exported.includes('jumpEndButton.addEventListener("click", () => jumpTo(durationMs));'), "export 片尾 jumps to duration");
   const seekBody = exported.slice(exported.indexOf('seekInput.addEventListener("input"'));
   assert(seekBody.slice(0, seekBody.indexOf("});")).includes("stop();"), "export seek drag pauses playback first");
   const keyBody = exported.slice(exported.indexOf('window.addEventListener("keydown"'));
@@ -985,6 +990,18 @@ assert(exported.includes("root.textContent"), "export code");
   assert(markerJumpDirection("[") === -1 && markerJumpDirection("]") === 1, "brackets jump markers");
   assert(markerJumpDirection("{") === 0 && markerJumpDirection("}") === 0, "shift brackets are not marker keys");
   assert(markerJumpDirection("n") === 0 && markerJumpDirection("ArrowLeft") === 0, "other keys are not marker keys");
+  const points = [
+    { id: "p2", timeMs: 6000 },
+    { id: "p1", timeMs: 2000 },
+    { id: "p3", timeMs: 9000 },
+  ];
+  assert(adjacentBreakpoint(points, 0, 1)?.id === "p1", "next breakpoint from start");
+  assert(adjacentBreakpoint(points, 2000, 1)?.id === "p2", "next breakpoint skips the one under playhead");
+  assert(adjacentBreakpoint(points, 2000.2, -1) === null, "standing on a breakpoint: no previous before first");
+  assert(adjacentBreakpoint(points, 6000, -1)?.id === "p1", "previous breakpoint skips the one under playhead");
+  assert(adjacentBreakpoint(points, 7000, -1)?.id === "p2", "previous breakpoint before playhead");
+  assert(adjacentBreakpoint(points, 9000, 1) === null, "no next breakpoint past last");
+  assert(adjacentBreakpoint([], 3000, 1) === null && adjacentBreakpoint([], 3000, -1) === null, "no breakpoints: no target");
 }
 
 {
