@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect, Plugin } from "vite";
-import { AppError } from "../src/errors";
-import { MISSING_API_KEY_MESSAGE } from "../src/messages";
+import { AppError } from "../src/shared";
+import { MISSING_API_KEY_MESSAGE } from "../src/shared";
 import { ProviderError } from "../src/providers";
 import { activeGate } from "../src/providers";
 import { completeTurn, generateFilm, parseGenerateRequest, parseTurnRequest, repoSkillsDir } from "./deepseek";
@@ -122,7 +122,15 @@ export async function handleApi(
       return true;
     }
     try {
-      sendJson(res, 200, await listSkills(skillsDir));
+      const slug = url.searchParams.get("slug")?.trim() ?? "";
+      if (slug) {
+        const loaded = await loadSkillTexts(skillsDir, null, [slug]);
+        if (!loaded.ok) throw new AppError(loaded.message, 404, "not_found");
+        const skill = loaded.skills[0];
+        sendJson(res, 200, { slug, name: skill.name, body: skill.body });
+      } else {
+        sendJson(res, 200, await listSkills(skillsDir));
+      }
     } catch (error) {
       sendFailure(res, error, store);
     }

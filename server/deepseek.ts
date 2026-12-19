@@ -1,7 +1,7 @@
 import path from "node:path";
-import { AppError } from "../src/errors";
+import { AppError } from "../src/shared";
 import { runHarness, type HarnessResult, type ModelTurn } from "../src/harness";
-import { MISSING_API_KEY_MESSAGE } from "../src/messages";
+import { MISSING_API_KEY_MESSAGE } from "../src/shared";
 import {
   MAX_CODE_CHARS,
   MAX_CUE_TITLE,
@@ -11,8 +11,8 @@ import {
   MAX_PROMPT_CHARS,
   MIN_CLIP_MS,
   MIN_DURATION_MS,
-} from "../src/constants";
-import { codePointSlice } from "../src/text";
+} from "../src/shared";
+import { codePointSlice } from "../src/shared";
 import {
   AGENT_TOOLS,
   hasImageParts,
@@ -200,55 +200,15 @@ export async function completeChat(target: ChatTarget, messages: ModelTurn[], se
   }
   const total = messages.reduce((sum, message) => sum + message.content.length, 0);
   if (total > MAX_MESSAGE_CHARS) throw new AppError("请求太大了", 400, "bad_request");
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (target.key) headers.authorization = `Bearer ${target.key}`;
-  let response: Response;
-  try {
-    response = await fetch(target.chatUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(
-        buildChatBody(
-          target.model,
-          messages.map((message) => ({ role: message.role, content: message.content })),
-          target.thinking,
-        ),
-      ),
-      signal: AbortSignal.timeout(1_200_000),
-      redirect: "manual",
-    });
-  } catch (error) {
-    if (error instanceof Error && error.name === "TimeoutError") {
-      throw new AppError("请求超时", 504, "timeout");
-    }
-    throw new AppError("无法连接", 502, "upstream");
-  }
-
-  if (!response.ok) {
-    let detail = "";
-    try {
-      const payload = (await response.json()) as { error?: { message?: unknown } };
-      detail = typeof payload.error?.message === "string" ? payload.error.message : "";
-    } catch {
-      detail = "";
-    }
-    detail = scrubText(detail, [target.key, ...secrets]);
-    if (response.status === 401 || response.status === 403) {
-      throw new AppError("密钥被拒绝", 502, "upstream");
-    }
-    if (response.status === 429) {
-      throw new AppError("请求过于频繁", 502, "upstream");
-    }
-    throw new AppError(detail ? `请求失败：${detail}` : `请求失败（${response.status}）`, 502, "upstream");
-  }
-
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new AppError("返回内容无法识别", 502, "upstream");
-  }
-  return extractMessageContent(payload);
+  const body = buildChatBody(
+    target.model,
+    messages.map((message) => ({ role: message.role, content: message.content })),
+    target.thinking,
+  );
+  const attempt = await postChat(target, body, secrets);
+  if (attempt.status < 200 || attempt.status >= 300) raiseAttempt(attempt);
+  if (attempt.payload === null) throw new AppError("返回内容无法识别", 502, "upstream");
+  return extractMessageContent(attempt.payload);
 }
 
 export function repoSkillsDir(): string {

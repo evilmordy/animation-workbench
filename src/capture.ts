@@ -1,32 +1,15 @@
-import {
-  animate,
-  createTimeline,
-  stagger,
-  type AnimationParams,
-  type TargetsParam,
-  type TimelineParams,
-} from "animejs";
-import { finalizeModelCode } from "./code";
-import { STAGE_HEIGHT, STAGE_WIDTH } from "./constants";
-import { findBannedLibrary } from "./guard";
+import type {
+  CapturedFrame,
+  LayoutFrameReport,
+  LayoutOverflow,
+  LayoutOverlap,
+  LayoutZeroSvg,
+} from "./agent-protocol";
+import { STAGE_HEIGHT, STAGE_WIDTH } from "./shared";
+import { mountStageFilm, type MountedStage } from "./stage-runtime";
 
-// 隐藏截图页：sandbox="allow-scripts"（与预览一样的隔离，拿不到主界面的存储和密钥）。
-// 之前实验里 sandbox 下 foreignObject 截图失败，是因为用了 blob: 地址；换成 data: 地址后在 sandbox 里也能截。
-// 页面自己运行成片代码并跳到指定时刻，所以截图不影响用户正在看的预览。
-
-type Seekable = {
-  pause: () => void;
-  seek: (time: number, muteCallbacks?: boolean | number) => void;
-};
-
-const SHADOW_CSS = [
-  ":host { display: block; width: 100%; height: 100%; }",
-  "* { box-sizing: border-box; }",
-  ".root { position: relative; width: 100%; height: 100%; overflow: hidden; color: #f3f4f6;",
-  '  font-family: "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif; }',
-  ".note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;",
-  "  padding: 28px; text-align: center; font-size: 14px; line-height: 1.4; color: #ffb4a2; }",
-].join("\n");
+// 隐藏隔离页：sandbox="allow-scripts"（无 allow-same-origin，拿不到主界面的存储和密钥）。
+// 负责三项隔离操作：capture（截 PNG）、trial（试跑草稿捕获运行时错误）、inspect（量化布局检查）。
 
 const stageElement = document.querySelector<HTMLElement>("#stage");
 if (!stageElement) throw new Error("截图页缺少舞台。");
@@ -38,83 +21,11 @@ function post(message: unknown) {
   window.parent.postMessage(message, "*");
 }
 
-function remember(created: Seekable[], value: unknown) {
-  if (Array.isArray(value)) {
-    value.forEach((item) => remember(created, item));
-    return;
-  }
-  if (!value || typeof value !== "object") return;
-  const candidate = value as Partial<Seekable>;
-  if (typeof candidate.seek !== "function" || typeof candidate.pause !== "function") return;
-  if (created.includes(candidate as Seekable)) return;
-  candidate.pause();
-  created.push(candidate as Seekable);
-}
-
-function runFilm(root: HTMLElement, duration: number, code: string): (ms: number) => void {
-  const created: Seekable[] = [];
-  const animateTracked = (targets: TargetsParam, parameters: AnimationParams) => {
-    const animation = animate(targets, { ...parameters, autoplay: false });
-    animation.pause();
-    remember(created, animation);
-    return animation;
-  };
-  const timelineTracked = (parameters?: TimelineParams) => {
-    const timeline = createTimeline({ ...(parameters ?? {}), autoplay: false });
-    timeline.pause();
-    remember(created, timeline);
-    return timeline;
-  };
-  const fn = new Function(
-    "root",
-    "duration",
-    "animate",
-    "createTimeline",
-    "stagger",
-    '"use strict";\n' + code,
-  ) as (
-    root: HTMLElement,
-    duration: number,
-    animateFn: typeof animateTracked,
-    timelineFn: typeof timelineTracked,
-    staggerFn: typeof stagger,
-  ) => unknown;
-  remember(created, fn(root, duration, animateTracked, timelineTracked, stagger));
-  return (ms: number) => {
-    const time = Math.max(0, Math.min(duration, ms));
-    for (const item of created) item.seek(time, true);
-  };
-}
-
-type Mounted = { seek: (ms: number) => void; shadow: ShadowRoot; error: string };
-
-function mount(code: string, durationMs: number): Mounted {
+function mount(code: string, durationMs: number): MountedStage {
   stage.replaceChildren();
-  const host = document.createElement("div");
-  host.className = "layer";
-  const shadow = host.attachShadow({ mode: "open" });
-  const style = document.createElement("style");
-  style.textContent = SHADOW_CSS;
-  const root = document.createElement("div");
-  root.className = "root";
-  shadow.append(style, root);
-  stage.append(host);
-  let seek = (_ms: number) => {};
-  let error = "";
-  const source = code.trim();
-  if (source) {
-    const banned = findBannedLibrary(source);
-    if (banned) {
-      error = "已拒绝：" + banned;
-    } else {
-      try {
-        seek = runFilm(root, durationMs, finalizeModelCode(source));
-      } catch (err) {
-        error = err instanceof Error ? err.message : "运行失败";
-      }
-    }
-  }
-  return { seek, shadow, error };
+  const mounted = mountStageFilm(code, durationMs);
+  stage.append(mounted.host);
+  return mounted;
 }
 
 async function inlineImages(original: Element, clone: Element) {
@@ -154,7 +65,6 @@ async function inlineImages(original: Element, clone: Element) {
 }
 
 async function snapshot(shadow: ShadowRoot): Promise<string> {
-  // ShadowRoot 本身不能 cloneNode，逐个复制子节点。
   const clone = document.createElement("div");
   shadow.childNodes.forEach((node) => clone.append(node.cloneNode(true)));
   await inlineImages(shadow as unknown as Element, clone);
@@ -195,43 +105,298 @@ async function snapshot(shadow: ShadowRoot): Promise<string> {
   return out.toDataURL("image/png");
 }
 
+const SKIP_TAGS = new Set([
+  "style", "script", "defs", "clippath", "mask", "lineargradient",
+  "radialgradient", "stop", "pattern", "marker", "title", "desc", "metadata",
+]);
+const SVG_BOX_TAGS = new Set(["svg", "rect", "circle", "ellipse", "polygon", "image"]);
+const SVG_STROKE_TAGS = new Set(["line", "path", "polyline", "text"]);
+const SVG_GRAPHIC_TAGS = new Set([...SVG_BOX_TAGS, ...SVG_STROKE_TAGS, "use"]);
+
+function describeElement(el: Element): string {
+  const tag = el.tagName.toLowerCase();
+  const id = el.id ? "#" + el.id : "";
+  const cls = typeof el.className === "string" && el.className.trim()
+    ? "." + el.className.trim().split(/\s+/).slice(0, 2).join(".")
+    : "";
+  return tag + id + cls;
+}
+
+function directText(el: Element): string {
+  let out = "";
+  for (const node of el.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE && node.nodeValue) out += node.nodeValue;
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
+function snippet(text: string): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  return clean.length > 28 ? clean.slice(0, 28) + "…" : clean;
+}
+
+function effectiveVisibility(el: Element, root: HTMLElement): { visible: boolean; opacity: number } {
+  let opacity = 1;
+  let cur: Element | null = el;
+  while (cur && cur !== root) {
+    const style = window.getComputedStyle(cur);
+    if (style.display === "none" || style.visibility === "hidden") return { visible: false, opacity: 0 };
+    const op = parseFloat(style.opacity);
+    if (Number.isFinite(op)) opacity *= op;
+    if (opacity <= 0.02) return { visible: false, opacity };
+    cur = cur.parentElement;
+  }
+  return { visible: opacity > 0.02, opacity };
+}
+
+function hasVisiblePaint(el: Element, tag: string): boolean {
+  if (SVG_GRAPHIC_TAGS.has(tag)) return true;
+  if (tag === "img" || tag === "canvas" || tag === "video" || tag === "hr") return true;
+  const style = window.getComputedStyle(el);
+  const bg = style.backgroundColor;
+  const hasBg = Boolean(bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent");
+  const hasBorder =
+    parseFloat(style.borderTopWidth) > 0 ||
+    parseFloat(style.borderRightWidth) > 0 ||
+    parseFloat(style.borderBottomWidth) > 0 ||
+    parseFloat(style.borderLeftWidth) > 0;
+  return hasBg || hasBorder || style.backgroundImage !== "none";
+}
+
+function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
+  const stageRect = root.getBoundingClientRect();
+  const overflows: LayoutOverflow[] = [];
+  const zeroSizeSvgs: LayoutZeroSvg[] = [];
+  const textBlocks: { el: Element; element: string; text: string; left: number; top: number; right: number; bottom: number }[] = [];
+  let visibleCount = 0;
+
+  const elements = [...root.querySelectorAll("*")];
+  for (const el of elements) {
+    const tag = el.tagName.toLowerCase();
+    if (SKIP_TAGS.has(tag)) continue;
+    const vis = effectiveVisibility(el, root);
+    if (!vis.visible) continue;
+
+    const r = el.getBoundingClientRect();
+    const left = r.left - stageRect.left;
+    const top = r.top - stageRect.top;
+    const right = r.right - stageRect.left;
+    const bottom = r.bottom - stageRect.top;
+    const width = r.width;
+    const height = r.height;
+
+    if (SVG_BOX_TAGS.has(tag) && (width <= 0.5 || height <= 0.5)) {
+      if (zeroSizeSvgs.length < 12) {
+        zeroSizeSvgs.push({ element: describeElement(el), width: Math.round(width), height: Math.round(height) });
+      }
+      continue;
+    }
+    if (SVG_STROKE_TAGS.has(tag) && width <= 0.5 && height <= 0.5) {
+      if (zeroSizeSvgs.length < 12) {
+        zeroSizeSvgs.push({ element: describeElement(el), width: Math.round(width), height: Math.round(height) });
+      }
+      continue;
+    }
+    if (width <= 0.5 || height <= 0.5) continue;
+
+    const dText = directText(el);
+    const fullText = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+    const isBackdrop =
+      !dText &&
+      !SVG_GRAPHIC_TAGS.has(tag) &&
+      width >= STAGE_WIDTH * 0.95 &&
+      height >= STAGE_HEIGHT * 0.95;
+
+    if (!isBackdrop && (dText.length > 0 || hasVisiblePaint(el, tag))) {
+      visibleCount += 1;
+    }
+
+    // 越界检查（2px 容差；跳过纯布局包装器，只报可见内容块/图形/文本）
+    const outLeft = left < -2 ? Math.round(-left) : 0;
+    const outTop = top < -2 ? Math.round(-top) : 0;
+    const outRight = right > STAGE_WIDTH + 2 ? Math.round(right - STAGE_WIDTH) : 0;
+    const outBottom = bottom > STAGE_HEIGHT + 2 ? Math.round(bottom - STAGE_HEIGHT) : 0;
+    if ((outLeft || outTop || outRight || outBottom) && !isBackdrop && (dText.length > 0 || hasVisiblePaint(el, tag))) {
+      if (overflows.length < 12) {
+        overflows.push({
+          element: describeElement(el),
+          text: snippet(dText || fullText),
+          outPx: { left: outLeft, top: outTop, right: outRight, bottom: outBottom },
+          rect: { left: Math.round(left), top: Math.round(top), width: Math.round(width), height: Math.round(height) },
+        });
+      }
+    }
+
+    // 可见文本块收集：SVG <text>、含直接文本节点的块、或叶子文本元素
+    const isTextLeaf =
+      tag === "text"
+        ? fullText.length > 0
+        : dText.length > 0 ||
+          (fullText.length > 0 && ![...el.children].some((child) => (child.textContent ?? "").trim().length > 0));
+    if (isTextLeaf) {
+      textBlocks.push({
+        el,
+        element: describeElement(el),
+        text: snippet(dText || fullText),
+        left,
+        top,
+        right,
+        bottom,
+      });
+    }
+  }
+
+  const overlaps: LayoutOverlap[] = [];
+  for (let i = 0; i < textBlocks.length && overlaps.length < 12; i += 1) {
+    const a = textBlocks[i];
+    for (let j = i + 1; j < textBlocks.length && overlaps.length < 12; j += 1) {
+      const b = textBlocks[j];
+      if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+      const ix = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+      const iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+      if (ix > 4 && iy > 4 && ix * iy > 40) {
+        overlaps.push({
+          a: { element: a.element, text: a.text },
+          b: { element: b.element, text: b.text },
+          overlapWidth: Math.round(ix),
+          overlapHeight: Math.round(iy),
+          overlapArea: Math.round(ix * iy),
+        });
+      }
+    }
+  }
+
+  return {
+    timeMs,
+    emptyStage: visibleCount === 0,
+    visibleCount,
+    overflows,
+    overlaps,
+    zeroSizeSvgs,
+  };
+}
+
 let chain: Promise<void> = Promise.resolve();
 
 window.addEventListener("message", (event: MessageEvent) => {
   if (event.source !== window.parent) return;
-  const data = event.data as { type?: unknown; id?: unknown; code?: unknown; durationMs?: unknown; timesMs?: unknown } | null;
-  if (!data || data.type !== "capture" || typeof data.id !== "number") return;
+  const data = event.data as {
+    type?: unknown;
+    id?: unknown;
+    code?: unknown;
+    durationMs?: unknown;
+    timesMs?: unknown;
+  } | null;
+  if (!data || typeof data.id !== "number") return;
   const id = data.id;
   const code = typeof data.code === "string" ? data.code : "";
   const durationMs = Number(data.durationMs) || 0;
   const times = Array.isArray(data.timesMs) ? data.timesMs.map((item) => Number(item) || 0) : [];
-  chain = chain.then(async () => {
-    const frames: { timeMs: number; png?: string; error?: string }[] = [];
-    let mounted: Mounted | null = null;
-    try {
-      mounted = mount(code, durationMs);
-    } catch (err) {
-      mounted = null;
-      const message = err instanceof Error ? err.message : "运行失败";
-      for (const timeMs of times) frames.push({ timeMs, error: message });
-    }
-    if (mounted) {
-      for (const timeMs of times) {
-        if (mounted.error) {
-          frames.push({ timeMs, error: mounted.error });
-          continue;
-        }
-        try {
-          mounted.seek(timeMs);
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          frames.push({ timeMs, png: await snapshot(mounted.shadow) });
-        } catch (err) {
-          frames.push({ timeMs, error: err instanceof Error ? err.message : "截图失败" });
+
+  if (data.type === "capture") {
+    chain = chain.then(async () => {
+      const frames: CapturedFrame[] = [];
+      let mounted: MountedStage | null = null;
+      try {
+        mounted = mount(code, durationMs);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "运行失败";
+        for (const timeMs of times) frames.push({ timeMs, error: message });
+      }
+      if (mounted) {
+        for (const timeMs of times) {
+          if (mounted.error) {
+            frames.push({ timeMs, error: mounted.error });
+            continue;
+          }
+          try {
+            mounted.seek(timeMs);
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            frames.push({ timeMs, png: await snapshot(mounted.shadow) });
+          } catch (err) {
+            frames.push({ timeMs, error: err instanceof Error ? err.message : "截图失败" });
+          }
         }
       }
-    }
-    post({ type: "captured", id, frames });
-  });
+      post({ type: "captured", id, frames });
+    });
+    return;
+  }
+
+  if (data.type === "trial") {
+    chain = chain.then(async () => {
+      const runtimeErrors: string[] = [];
+      const onError = (ev: ErrorEvent) => {
+        if (ev.message) runtimeErrors.push(ev.message);
+      };
+      const onReject = (ev: PromiseRejectionEvent) => {
+        runtimeErrors.push(ev.reason instanceof Error ? ev.reason.message : String(ev.reason ?? "未处理的 Promise 异常"));
+      };
+      window.addEventListener("error", onError);
+      window.addEventListener("unhandledrejection", onReject);
+      try {
+        const mounted = mount(code, durationMs);
+        if (mounted.error) {
+          runtimeErrors.push(mounted.error);
+        } else {
+          for (const timeMs of times) {
+            try {
+              mounted.seek(timeMs);
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            } catch (err) {
+              runtimeErrors.push(`${timeMs}ms: ${err instanceof Error ? err.message : "运行失败"}`);
+            }
+          }
+        }
+      } catch (err) {
+        runtimeErrors.push(err instanceof Error ? err.message : "运行失败");
+      } finally {
+        window.removeEventListener("error", onError);
+        window.removeEventListener("unhandledrejection", onReject);
+      }
+      post({ type: "trial-done", id, ok: runtimeErrors.length === 0, runtimeErrors });
+    });
+    return;
+  }
+
+  if (data.type === "inspect") {
+    chain = chain.then(async () => {
+      const frames: LayoutFrameReport[] = [];
+      let mounted: MountedStage | null = null;
+      try {
+        mounted = mount(code, durationMs);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "运行失败";
+        for (const timeMs of times) {
+          frames.push({ timeMs, emptyStage: true, visibleCount: 0, overflows: [], overlaps: [], zeroSizeSvgs: [], error: message });
+        }
+      }
+      if (mounted) {
+        for (const timeMs of times) {
+          if (mounted.error) {
+            frames.push({ timeMs, emptyStage: true, visibleCount: 0, overflows: [], overlaps: [], zeroSizeSvgs: [], error: mounted.error });
+            continue;
+          }
+          try {
+            mounted.seek(timeMs);
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            frames.push(inspectFrame(mounted.root, timeMs));
+          } catch (err) {
+            frames.push({
+              timeMs,
+              emptyStage: true,
+              visibleCount: 0,
+              overflows: [],
+              overlaps: [],
+              zeroSizeSvgs: [],
+              error: err instanceof Error ? err.message : "布局检查失败",
+            });
+          }
+        }
+      }
+      post({ type: "inspected", id, frames });
+    });
+  }
 });
 
 post({ type: "capture-ready" });

@@ -1,48 +1,75 @@
-import type { ProcessRound, ProcessSink } from "./agent";
+import type { ProcessRound, ProcessSink, ProcessToolEntry } from "./agent";
 
-type Group = { label: string; notes: string[]; rounds: ProcessRound[] };
+// 过程面板：把每轮思考、工具调用（试跑结果/布局问题数/帧缩略图/Skill）与校验状态折叠展示。
 
-let groups: Group[] = [];
+type Group = {
+  label: string;
+  entries: ({ kind: "note"; text: string } | { kind: "tool"; entry: ProcessToolEntry } | { kind: "round"; round: ProcessRound; index: number })[];
+  roundCount: number;
+};
+
 let panel: HTMLDetailsElement | null = null;
-let body: HTMLElement | null = null;
+let body: HTMLDivElement | null = null;
+let groups: Group[] = [];
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
-  node.className = className;
+  if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
 }
 
+function renderTool(entry: ProcessToolEntry): HTMLDivElement {
+  const box = el("div", `process-tool is-${entry.status}`);
+  const head = el("div", "process-tool-head");
+  head.append(el("span", "process-tool-name", entry.name), el("span", "process-tool-summary", entry.summary));
+  box.append(head);
+  if (entry.frames && entry.frames.length > 0) {
+    const strip = el("div", "process-thumbs");
+    for (const frame of entry.frames) {
+      const fig = el("figure", "process-thumb");
+      const img = document.createElement("img");
+      img.src = frame.png;
+      img.alt = `${frame.timeMs}ms`;
+      fig.append(img, el("figcaption", "", `${frame.timeMs}ms`));
+      strip.append(fig);
+    }
+    box.append(strip);
+  }
+  return box;
+}
+
 function paint() {
   if (!panel || !body) return;
-  const count = groups.reduce((sum, group) => sum + group.rounds.length, 0);
   panel.hidden = groups.length === 0;
-  const summary = panel.querySelector("summary");
-  if (summary) summary.textContent = count > 0 ? "过程（" + count + " 轮）" : "过程";
   body.replaceChildren();
   for (const group of groups) {
-    const section = el("section", "process-group");
-    if (groups.length > 1 || group.label !== "整片") section.append(el("h3", "process-label", group.label));
-    for (const note of group.notes) section.append(el("p", "process-note", note));
-    group.rounds.forEach((round, index) => {
-      const item = el("div", "process-round");
-      item.append(el("div", "process-round-head", "第 " + (index + 1) + " 次回复 · 校验第 " + round.step + " 轮"));
-      if (round.thinking) {
-        const think = el("details", "process-thinking");
-        think.append(el("summary", "", "思考"));
-        think.append(el("pre", "process-text", round.thinking));
-        item.append(think);
+    const section = el("div", "process-group");
+    section.append(el("div", "process-label", group.label));
+    for (const item of group.entries) {
+      if (item.kind === "note") {
+        section.append(el("p", "process-note", item.text));
+      } else if (item.kind === "tool") {
+        section.append(renderTool(item.entry));
+      } else {
+        const { round, index } = item;
+        const box = el("div", "process-round");
+        box.append(el("div", "process-round-head", `第 ${index} 次回复 · 校验第 ${round.step} 轮`));
+        if (round.thinking) {
+          const think = el("details", "process-thinking");
+          think.append(el("summary", "", "思考"), el("pre", "process-text", round.thinking));
+          box.append(think);
+        }
+        if (round.output) {
+          const out = el("details", "process-output");
+          out.append(el("summary", "", "输出"), el("pre", "process-text", round.output));
+          box.append(out);
+        }
+        for (const note of round.notes) box.append(el("p", "process-note", note));
+        if (round.problem) box.append(el("p", "process-problem", "打回：" + round.problem));
+        section.append(box);
       }
-      if (round.output) {
-        const out = el("details", "process-output");
-        out.append(el("summary", "", "输出"));
-        out.append(el("pre", "process-text", round.output));
-        item.append(out);
-      }
-      for (const note of round.notes) item.append(el("p", "process-note", note));
-      if (round.problem) item.append(el("p", "process-problem", "打回：" + round.problem));
-      section.append(item);
-    });
+    }
     body.append(section);
   }
   body.scrollTop = body.scrollHeight;
@@ -61,23 +88,29 @@ export function mountProcessPanel(host: HTMLElement) {
 
 export function startProcessGroup(label: string, append: boolean) {
   if (!append) groups = [];
-  groups.push({ label, notes: [], rounds: [] });
+  groups.push({ label, entries: [], roundCount: 0 });
   if (panel) panel.open = true;
   paint();
 }
 
 export function processSink(): ProcessSink {
   const group = () => {
-    if (groups.length === 0) groups.push({ label: "整片", notes: [], rounds: [] });
+    if (groups.length === 0) groups.push({ label: "整片", entries: [], roundCount: 0 });
     return groups[groups.length - 1];
   };
   return {
     note(text) {
-      group().notes.push(text);
+      group().entries.push({ kind: "note", text });
+      paint();
+    },
+    tool(entry) {
+      group().entries.push({ kind: "tool", entry });
       paint();
     },
     round(round) {
-      group().rounds.push(round);
+      const g = group();
+      g.roundCount += 1;
+      g.entries.push({ kind: "round", round, index: g.roundCount });
       paint();
     },
   };

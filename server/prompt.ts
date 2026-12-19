@@ -1,4 +1,4 @@
-import { STAGE_HEIGHT, STAGE_WIDTH } from "../src/constants";
+import { STAGE_HEIGHT, STAGE_WIDTH } from "../src/shared";
 import type { GenerateRequest } from "../src/types";
 
 export const SYSTEM_PROMPT = `你是 HTML 动画作者。为整部动画写一份连续代码，动画库只用 anime.js 4。
@@ -41,6 +41,12 @@ SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改�
 - 图示：几何/体积/机制题鼓励用 SVG 或 DOM 画可读示意图，并随推导步骤变化（截面、等高 h、填充等），不要只甩静态标签。
 - 收尾：结论段应清场或大幅减弱工作稿，让结论成为视觉焦点；不要半透明残图 + 页眉一直霸屏。
 - 允许更多元素、stagger、分区容器；仍禁止网络请求，禁止动画 left/top 作主运动，禁止 CSS animation/transition 作主运动。
+
+可用工具与推荐闭环（当宿主提供工具时）：
+- 写完初版或局部补丁后，优先调 run_draft(code/patch, durationMs?, cues?) 在隔离环境试跑并查语法、时间轴与运行报错（绝不覆盖用户当前成片）。
+- 试跑暂存为 draft 后，用 inspect_layout(timesMs, target="draft") 抽 4–6 个关键时刻（开场、建图、中段、高潮、片尾）量化检查是否叠字、越界、空白帧或零尺寸 SVG；支持看图时也可配合 capture_frames(timesMs, target="draft") 视觉抽帧（修改旧片前可看 target="current"）。
+- 需要查阅画法规范时，可先 list_skills() 再 read_skill(slug) 按需读取；排查当前预览报错可用 get_preview_errors()。
+- 发现问题就局部修并再验，确认干净后再输出最终 js + json 代码块（或 SEARCH/REPLACE 补丁）。
 
 可用缓动示例：outQuad、outCubic、inOutSine、outExpo、linear。
 

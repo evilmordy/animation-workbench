@@ -1,20 +1,31 @@
 import {
   MAX_CAPTURE_FRAMES,
+  MAX_INSPECT_TIMES,
   MAX_TOOL_ROUNDS,
+  type CapturedFrame,
   type ChatMessage,
   type ContentPart,
+  type DraftTrialResult,
+  type LayoutFrameReport,
   type ToolCall,
   type TurnResult,
 } from "./agent-protocol";
+import { finalizeModelCode } from "./film-code";
 import {
   interpret,
   MAX_HARNESS_STEPS,
   openingMessages,
+  reviseWindowOf,
   summarizeFailure,
   type HarnessResult,
 } from "./harness";
-import type { SkillText } from "./skills";
-import type { GenerateRequest } from "./types";
+import { applyPatches, parsePatches, scopeProblem, shellProblem } from "./patch";
+import { MAX_CUE_TITLE, MAX_CUES, MAX_DURATION_MS, MIN_DURATION_MS, STAGE_HEIGHT, STAGE_WIDTH, codePointSlice } from "./shared";
+import type { SkillCatalog, SkillText } from "./skills";
+import { outsideWindowTimelineProblem, timelineCoverageProblem } from "./timeline";
+import type { CueDraft, GenerateRequest } from "./types";
+
+export type { CapturedFrame, DraftTrialResult, LayoutFrameReport };
 
 export type TurnRequest = {
   messages: ChatMessage[];
@@ -23,12 +34,22 @@ export type TurnRequest = {
 
 export type TurnComplete = (request: TurnRequest) => Promise<TurnResult>;
 
-export type CapturedFrame = { timeMs: number; png?: string; error?: string };
-
 export type AgentTools = {
-  captureFrames: (timesMs: number[]) => Promise<CapturedFrame[]>;
+  captureFrames: (code: string, durationMs: number, timesMs: number[]) => Promise<CapturedFrame[]>;
+  trialDraft: (code: string, durationMs: number, timesMs: number[]) => Promise<DraftTrialResult>;
+  inspectLayout: (code: string, durationMs: number, timesMs: number[]) => Promise<LayoutFrameReport[]>;
   previewErrors: () => string[];
+  listSkills: () => Promise<SkillCatalog>;
+  readSkill: (slug: string) => Promise<string>;
+  currentCode: () => string;
   durationMs: () => number;
+};
+
+export type ProcessToolEntry = {
+  name: string;
+  status: "ok" | "warn" | "error";
+  summary: string;
+  frames?: { timeMs: number; png: string }[];
 };
 
 export type ProcessRound = {
@@ -42,6 +63,13 @@ export type ProcessRound = {
 export type ProcessSink = {
   note: (text: string) => void;
   round: (round: ProcessRound) => void;
+  tool?: (entry: ProcessToolEntry) => void;
+};
+
+type SessionDraft = {
+  code: string;
+  durationMs: number;
+  cues: CueDraft[] | null;
 };
 
 function observation(problem: string): string {
@@ -57,51 +85,302 @@ function outputSummary(reply: TurnResult): string {
   return text.length > 600 ? text.slice(0, 600) + "…" : text;
 }
 
-function readTimes(args: string, durationMs: number): number[] {
-  let parsed: unknown = null;
+function parseJsonArgs(args: string): Record<string, unknown> {
   try {
-    parsed = JSON.parse(args || "{}");
+    const parsed: unknown = JSON.parse(args || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    if (Array.isArray(parsed)) return { timesMs: parsed };
   } catch {
-    parsed = null;
+    // ignore malformed json
   }
-  const record = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
-  const raw = Array.isArray(record.timesMs) ? record.timesMs : Array.isArray(parsed) ? parsed : [record.timeMs];
+  return {};
+}
+
+function readTimes(record: Record<string, unknown>, durationMs: number, limit: number): number[] {
+  const raw = Array.isArray(record.timesMs) ? record.timesMs : [record.timeMs];
   const times: number[] = [];
   for (const item of raw) {
     const value = typeof item === "string" ? Number(item) : item;
     if (typeof value !== "number" || !Number.isFinite(value)) continue;
     times.push(Math.round(Math.max(0, Math.min(durationMs, value))));
-    if (times.length >= MAX_CAPTURE_FRAMES) break;
+    if (times.length >= limit) break;
   }
   return times;
 }
 
+function readDraftCues(value: unknown): CueDraft[] | null {
+  if (!Array.isArray(value)) return null;
+  const cues: CueDraft[] = [];
+  for (const item of value) {
+    if (cues.length >= MAX_CUES) break;
+    if (!item || typeof item !== "object") continue;
+    const rec = item as { timeMs?: unknown; title?: unknown };
+    const t = typeof rec.timeMs === "number" ? rec.timeMs : typeof rec.timeMs === "string" ? Number(rec.timeMs) : NaN;
+    const title = typeof rec.title === "string" ? codePointSlice(rec.title.trim(), MAX_CUE_TITLE) : "";
+    if (!Number.isFinite(t) || !title) continue;
+    cues.push({ timeMs: Math.round(t), title });
+  }
+  return cues;
+}
+
+function resolveTarget(
+  record: Record<string, unknown>,
+  draft: SessionDraft | null,
+  tools: AgentTools,
+): { ok: true; target: "current" | "draft"; code: string; durationMs: number } | { ok: false; message: string } {
+  const requested = record.target === "current" || record.target === "draft" ? record.target : draft ? "draft" : "current";
+  if (requested === "draft") {
+    if (!draft) return { ok: false, message: "还没有试跑通过的草稿，请先调用 run_draft。" };
+    return { ok: true, target: "draft", code: draft.code, durationMs: draft.durationMs };
+  }
+  return { ok: true, target: "current", code: tools.currentCode(), durationMs: tools.durationMs() };
+}
+
+type ToolOutcome = {
+  text: string;
+  images: { timeMs: number; png: string }[];
+  entry: ProcessToolEntry;
+  nextDraft?: SessionDraft;
+};
+
 async function runTool(
   call: ToolCall,
+  input: GenerateRequest,
   tools: AgentTools,
+  draft: SessionDraft | null,
   imagesAllowed: boolean,
-): Promise<{ text: string; images: { timeMs: number; png: string }[] }> {
+): Promise<ToolOutcome> {
+  const record = parseJsonArgs(call.arguments);
+
   if (call.name === "get_preview_errors") {
     const errors = tools.previewErrors();
-    return { text: errors.length ? "预览运行错误：\n" + errors.join("\n") : "预览没有报错。", images: [] };
+    const text = errors.length ? "预览运行错误：\n" + errors.join("\n") : "预览没有报错。";
+    return {
+      text,
+      images: [],
+      entry: { name: call.name, status: errors.length ? "warn" : "ok", summary: errors.length ? `${errors.length} 条预览错误` : "无报错" },
+    };
   }
+
+  if (call.name === "list_skills") {
+    try {
+      const catalog = await tools.listSkills();
+      const payload = {
+        selectedByUser: input.skills ?? [],
+        skills: catalog.skills.map((s) => ({ slug: s.slug, name: s.name, description: s.description, source: s.source })),
+      };
+      return {
+        text: JSON.stringify(payload, null, 2),
+        images: [],
+        entry: { name: call.name, status: "ok", summary: `共 ${catalog.skills.length} 个可用 Skill` },
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "无法读取风格列表";
+      return {
+        text: "读取 Skill 列表失败：" + msg,
+        images: [],
+        entry: { name: call.name, status: "error", summary: msg },
+      };
+    }
+  }
+
+  if (call.name === "read_skill") {
+    const slug = typeof record.slug === "string" ? record.slug.trim() : "";
+    if (!slug) {
+      return {
+        text: "缺少 slug 参数。请先调用 list_skills 获取可用的 slug。",
+        images: [],
+        entry: { name: call.name, status: "error", summary: "缺少 slug" },
+      };
+    }
+    try {
+      const body = await tools.readSkill(slug);
+      return {
+        text: `# Skill: ${slug}\n\n${body}`,
+        images: [],
+        entry: { name: call.name, status: "ok", summary: `已读取 ${slug}` },
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "读取 Skill 失败";
+      return {
+        text: "读取 Skill 失败：" + msg,
+        images: [],
+        entry: { name: call.name, status: "error", summary: `${slug}：${msg}` },
+      };
+    }
+  }
+
+  if (call.name === "run_draft") {
+    const validationErrors: string[] = [];
+    const warnings: string[] = [];
+    const rawPatch = typeof record.patch === "string" ? record.patch.trim() : "";
+    const rawCode = typeof record.code === "string" ? record.code.trim() : "";
+    const cues = readDraftCues(record.cues);
+    const reqDuration = typeof record.durationMs === "number" && Number.isFinite(record.durationMs)
+      ? Math.round(record.durationMs)
+      : null;
+    const autoCreate = input.mode === "create" && input.durationAuto === true;
+    let effectiveDuration = input.durationMs;
+    if (autoCreate) {
+      if (reqDuration !== null && reqDuration >= MIN_DURATION_MS && reqDuration <= MAX_DURATION_MS) {
+        effectiveDuration = reqDuration;
+      } else {
+        warnings.push("自定时长模式建议传 2000–180000 之间的 durationMs，当前按默认时长试跑。");
+      }
+    }
+
+    let candidate = "";
+    if (rawPatch) {
+      const base = draft?.code ?? (input.mode === "create" ? "" : input.code);
+      if (!base.trim()) {
+        const result = { ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: ["当前没有可打补丁的基础代码，请改传完整 code。"], warnings };
+        return { text: JSON.stringify(result, null, 2), images: [], entry: { name: call.name, status: "error", summary: "缺少基础代码" } };
+      }
+      const parsed = parsePatches(rawPatch);
+      if (!parsed.ok) {
+        const result = { ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: [parsed.problem], warnings };
+        return { text: JSON.stringify(result, null, 2), images: [], entry: { name: call.name, status: "error", summary: parsed.problem } };
+      }
+      const applied = applyPatches(base, parsed.patches);
+      if (!applied.ok) {
+        const result = { ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: [applied.problem], warnings };
+        return { text: JSON.stringify(result, null, 2), images: [], entry: { name: call.name, status: "error", summary: applied.problem } };
+      }
+      if (input.mode !== "create" && !draft) {
+        const scope = scopeProblem(base, parsed.patches);
+        if (scope) validationErrors.push(scope);
+      }
+      candidate = applied.code;
+    } else if (rawCode) {
+      candidate = rawCode;
+    } else {
+      const result = { ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: ["请提供 code 或 patch 参数。"], warnings };
+      return { text: JSON.stringify(result, null, 2), images: [], entry: { name: call.name, status: "error", summary: "缺少 code/patch" } };
+    }
+
+    let finalized = "";
+    try {
+      finalized = finalizeModelCode(candidate);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "代码校验失败";
+      const result = { ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: [msg], warnings };
+      return { text: JSON.stringify(result, null, 2), images: [], entry: { name: call.name, status: "error", summary: msg } };
+    }
+
+    if (input.mode !== "create" && input.code.trim()) {
+      const shell = shellProblem(input.code, finalized);
+      if (shell) validationErrors.push(shell);
+      const window = reviseWindowOf(input);
+      if (window) {
+        const outside = outsideWindowTimelineProblem(input.code, finalized, window.startMs, window.endMs);
+        if (outside) validationErrors.push(outside);
+      }
+    }
+    const coverage = timelineCoverageProblem(effectiveDuration, finalized, cues);
+    if (coverage) validationErrors.push(coverage);
+
+    const sampleTimes = [0, Math.round(effectiveDuration * 0.5), Math.max(0, effectiveDuration - 50)];
+    const trial = await tools.trialDraft(finalized, effectiveDuration, sampleTimes);
+    const savedAsDraft = trial.ok;
+    const ok = trial.ok && validationErrors.length === 0;
+    const result = {
+      ok,
+      savedAsDraft,
+      durationMs: effectiveDuration,
+      runtimeErrors: trial.runtimeErrors,
+      validationErrors,
+      warnings,
+    };
+    const summary = !trial.ok
+      ? `运行报错（${trial.runtimeErrors[0] ?? "运行失败"}）`
+      : validationErrors.length > 0
+        ? `试跑已暂存，但有 ${validationErrors.length} 项校验问题`
+        : `试跑通过（${Math.round(effectiveDuration / 1000)}s，已暂存 draft）`;
+    return {
+      text: JSON.stringify(result, null, 2),
+      images: [],
+      entry: { name: call.name, status: ok ? "ok" : trial.ok ? "warn" : "error", summary },
+      ...(savedAsDraft ? { nextDraft: { code: finalized, durationMs: effectiveDuration, cues } } : {}),
+    };
+  }
+
+  if (call.name === "inspect_layout") {
+    const resolved = resolveTarget(record, draft, tools);
+    if (!resolved.ok) {
+      return { text: resolved.message, images: [], entry: { name: call.name, status: "error", summary: resolved.message } };
+    }
+    const times = readTimes(record, resolved.durationMs, MAX_INSPECT_TIMES);
+    if (times.length === 0) {
+      return { text: "没有给出有效的 timesMs（毫秒）。", images: [], entry: { name: call.name, status: "error", summary: "缺少有效时刻" } };
+    }
+    const frames = await tools.inspectLayout(resolved.code, resolved.durationMs, times);
+    let overlapCount = 0;
+    let overflowCount = 0;
+    let emptyCount = 0;
+    let zeroSvgCount = 0;
+    let errorCount = 0;
+    for (const f of frames) {
+      overlapCount += f.overlaps.length;
+      overflowCount += f.overflows.length;
+      zeroSvgCount += f.zeroSizeSvgs.length;
+      if (f.emptyStage) emptyCount += 1;
+      if (f.error) errorCount += 1;
+    }
+    const issues: string[] = [];
+    if (overlapCount) issues.push(`${overlapCount} 处叠字`);
+    if (overflowCount) issues.push(`${overflowCount} 处越界`);
+    if (emptyCount) issues.push(`${emptyCount} 帧空白`);
+    if (zeroSvgCount) issues.push(`${zeroSvgCount} 处零尺寸 SVG`);
+    if (errorCount) issues.push(`${errorCount} 帧出错`);
+    const summary = `${resolved.target}（${times.length} 时刻）：` + (issues.length ? issues.join("、") : "0 问题");
+    const payload = {
+      target: resolved.target,
+      durationMs: resolved.durationMs,
+      stage: { width: STAGE_WIDTH, height: STAGE_HEIGHT },
+      frames,
+    };
+    return {
+      text: JSON.stringify(payload, null, 2),
+      images: [],
+      entry: { name: call.name, status: errorCount ? "error" : issues.length ? "warn" : "ok", summary },
+    };
+  }
+
   if (call.name === "capture_frames") {
-    const times = readTimes(call.arguments, tools.durationMs());
-    if (times.length === 0) return { text: "没有给出有效的 timesMs（毫秒）。", images: [] };
-    const frames = await tools.captureFrames(times);
-    const images = imagesAllowed
-      ? frames.filter((frame) => frame.png).map((frame) => ({ timeMs: frame.timeMs, png: frame.png as string }))
-      : [];
+    const resolved = resolveTarget(record, draft, tools);
+    if (!resolved.ok) {
+      return { text: resolved.message, images: [], entry: { name: call.name, status: "error", summary: resolved.message } };
+    }
+    const times = readTimes(record, resolved.durationMs, MAX_CAPTURE_FRAMES);
+    if (times.length === 0) {
+      return { text: "没有给出有效的 timesMs（毫秒）。", images: [], entry: { name: call.name, status: "error", summary: "缺少有效时刻" } };
+    }
+    const frames = await tools.captureFrames(resolved.code, resolved.durationMs, times);
+    const captured = frames
+      .filter((frame): frame is { timeMs: number; png: string } => typeof frame.png === "string" && frame.png.length > 0)
+      .map((frame) => ({ timeMs: frame.timeMs, png: frame.png }));
+    const images = imagesAllowed ? captured : [];
     const lines = frames.map((frame) =>
       frame.png
         ? imagesAllowed
-          ? frame.timeMs + "ms：已截图"
-          : frame.timeMs + "ms：截到了图，但当前模型不能看图，图片没有发送"
-        : frame.timeMs + "ms：截图失败" + (frame.error ? "（" + frame.error + "）" : ""),
+          ? `${frame.timeMs}ms（${resolved.target}）：已截图`
+          : `${frame.timeMs}ms（${resolved.target}）：截到了图，但当前模型不能看图，图片没有发送`
+        : `${frame.timeMs}ms（${resolved.target}）：截图失败${frame.error ? "（" + frame.error + "）" : ""}`,
     );
-    return { text: lines.join("\n"), images };
+    const okCount = captured.length;
+    const summary = `${resolved.target}：已截 ${okCount}/${frames.length} 帧`;
+    return {
+      text: lines.join("\n"),
+      images,
+      entry: { name: call.name, status: okCount === frames.length ? "ok" : okCount > 0 ? "warn" : "error", summary, frames: captured },
+    };
   }
-  return { text: "没有这个工具：" + call.name, images: [] };
+
+  return {
+    text: "没有这个工具：" + call.name,
+    images: [],
+    entry: { name: call.name, status: "error", summary: "未知工具" },
+  };
 }
 
 function assistantMessage(reply: TurnResult): ChatMessage {
@@ -132,7 +411,9 @@ export async function runAgent(
   let toolsEnabled = true;
   let imagesAllowed = true;
   let toolRounds = 0;
+  let draft: SessionDraft | null = null;
   let lastProblem = "仍未通过校验";
+
   for (let step = 1; step <= MAX_HARNESS_STEPS; step += 1) {
     let raw = "";
     let thinking = "";
@@ -150,13 +431,15 @@ export async function runAgent(
             messages.push({ role: "tool", tool_call_id: call.id, content: "工具调用次数已达上限，请直接输出代码。" });
             continue;
           }
-          const result = await runTool(call, tools, imagesAllowed);
-          const parts: ContentPart[] = [{ type: "text", text: result.text }];
-          for (const image of result.images) parts.push({ type: "image_url", image_url: { url: image.png } });
-          messages.push({ role: "tool", tool_call_id: call.id, content: parts.length > 1 ? parts : result.text });
-          sink.note("执行 " + call.name + "：" + result.text.replace(/\n/g, "；"));
+          const outcome = await runTool(call, input, tools, draft, imagesAllowed);
+          if (outcome.nextDraft) draft = outcome.nextDraft;
+          const parts: ContentPart[] = [{ type: "text", text: outcome.text }];
+          for (const image of outcome.images) parts.push({ type: "image_url", image_url: { url: image.png } });
+          messages.push({ role: "tool", tool_call_id: call.id, content: parts.length > 1 ? parts : outcome.text });
+          if (sink.tool) sink.tool(outcome.entry);
+          else sink.note("执行 " + call.name + "：" + outcome.entry.summary);
         }
-        if (toolRounds > MAX_TOOL_ROUNDS) {
+        if (toolRounds >= MAX_TOOL_ROUNDS) {
           toolsEnabled = false;
           sink.note("工具调用已达 " + MAX_TOOL_ROUNDS + " 次上限，后续不再提供工具。");
         }
@@ -168,7 +451,13 @@ export async function runAgent(
     }
     const outcome = interpret(input, raw);
     if (outcome.ok) {
-      sink.round({ step, thinking, output: raw.trim() ? (raw.length > 600 ? raw.slice(0, 600) + "…" : raw) : "（没有输出正文）", problem: "", notes: ["校验通过"] });
+      sink.round({
+        step,
+        thinking,
+        output: raw.trim() ? (raw.length > 600 ? raw.slice(0, 600) + "…" : raw) : "（没有输出正文）",
+        problem: "",
+        notes: ["校验通过"],
+      });
       return {
         ok: true,
         code: outcome.code,
@@ -179,7 +468,13 @@ export async function runAgent(
       };
     }
     lastProblem = outcome.problem;
-    sink.round({ step, thinking, output: raw.trim() ? (raw.length > 600 ? raw.slice(0, 600) + "…" : raw) : "（没有输出正文）", problem: outcome.problem, notes: [] });
+    sink.round({
+      step,
+      thinking,
+      output: raw.trim() ? (raw.length > 600 ? raw.slice(0, 600) + "…" : raw) : "（没有输出正文）",
+      problem: outcome.problem,
+      notes: [],
+    });
     messages.push({ role: "assistant", content: raw });
     messages.push({ role: "user", content: observation(outcome.problem) });
   }

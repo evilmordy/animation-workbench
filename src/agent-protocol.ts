@@ -1,4 +1,4 @@
-// 模型一轮回复与对话消息的公共形状。浏览器插件与前端 agent 循环共用。
+// 模型一轮回复、工具定义与隔离检查结果的公共类型。浏览器插件与前端 agent 循环共用。
 
 export type ContentPart =
   | { type: "text"; text: string }
@@ -30,16 +30,116 @@ export type TurnResult = ModelReply & {
   imagesDisabled: boolean;
 };
 
-export const MAX_TOOL_ROUNDS = 6;
+export type CapturedFrame = { timeMs: number; png?: string; error?: string };
+
+export type DraftTrialResult = {
+  ok: boolean;
+  runtimeErrors: string[];
+};
+
+export type LayoutOverflow = {
+  element: string;
+  text: string;
+  outPx: { left: number; top: number; right: number; bottom: number };
+  rect: { left: number; top: number; width: number; height: number };
+};
+
+export type LayoutOverlap = {
+  a: { element: string; text: string };
+  b: { element: string; text: string };
+  overlapWidth: number;
+  overlapHeight: number;
+  overlapArea: number;
+};
+
+export type LayoutZeroSvg = {
+  element: string;
+  width: number;
+  height: number;
+};
+
+export type LayoutFrameReport = {
+  timeMs: number;
+  emptyStage: boolean;
+  visibleCount: number;
+  overflows: LayoutOverflow[];
+  overlaps: LayoutOverlap[];
+  zeroSizeSvgs: LayoutZeroSvg[];
+  error?: string;
+};
+
+export const MAX_TOOL_ROUNDS = 12;
 export const MAX_CAPTURE_FRAMES = 4;
+export const MAX_INSPECT_TIMES = 6;
 
 export const AGENT_TOOLS = [
   {
     type: "function",
     function: {
+      name: "run_draft",
+      description:
+        "把草稿代码（或基于当前代码/最新草稿的 SEARCH/REPLACE 补丁）放进隔离环境试跑，并运行语法、禁库与时间轴覆盖校验；绝不覆盖用户当前成片。试跑无运行时错误后会暂存为本次会话的 draft，供后续 inspect_layout 和 capture_frames 检查。",
+      parameters: {
+        type: "object",
+        properties: {
+          code: {
+            type: "string",
+            description: "完整函数体 JS 代码（新建整片或整体重写时提供）",
+          },
+          patch: {
+            type: "string",
+            description: "SEARCH/REPLACE 局部补丁文本（修改已有代码或最新草稿时提供）",
+          },
+          durationMs: {
+            type: "number",
+            description: "草稿总时长（毫秒），自定时长新建时建议提供",
+          },
+          cues: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                timeMs: { type: "number" },
+                title: { type: "string" },
+              },
+              required: ["timeMs", "title"],
+            },
+            description: "可选参考分割列表，用于一并检查时间轴与分割覆盖",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "inspect_layout",
+      description:
+        "在 960×540 隔离舞台中跳到指定时刻，量化测量可见 DOM/SVG 的边界框，返回是否空白舞台、越界元素、可见文本/块重叠、零尺寸 SVG。纯 JSON 返回，非视觉模型也能精确排查叠字、残影、越界和黑屏。一次最多 6 个时刻。",
+      parameters: {
+        type: "object",
+        properties: {
+          timesMs: {
+            type: "array",
+            items: { type: "number" },
+            description: "要检查的时刻，单位毫秒，最多 6 个",
+          },
+          target: {
+            type: "string",
+            enum: ["current", "draft"],
+            description: "检查对象：current 表示用户当前成片，draft 表示最近一次 run_draft 暂存的草稿。省略时若已有 draft 则默认 draft，否则为 current。",
+          },
+        },
+        required: ["timesMs"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "capture_frames",
       description:
-        "截取当前成片在指定时刻的画面，返回截图。用来检查叠字、残影、黑屏、元素位置等问题。一次最多 4 个时刻。当前还没有成片代码时截到的是空画面。",
+        "截取指定时刻的舞台画面，返回 PNG 截图。支持截取修改前的当前成片（current）或 run_draft 暂存的新草稿（draft）。一次最多 4 个时刻。",
       parameters: {
         type: "object",
         properties: {
@@ -47,6 +147,11 @@ export const AGENT_TOOLS = [
             type: "array",
             items: { type: "number" },
             description: "要截图的时刻，单位毫秒，最多 4 个",
+          },
+          target: {
+            type: "string",
+            enum: ["current", "draft"],
+            description: "截图对象：current 表示用户当前成片，draft 表示最近一次 run_draft 暂存的草稿。省略时若已有 draft 则默认 draft，否则为 current。",
           },
         },
         required: ["timesMs"],
@@ -59,6 +164,31 @@ export const AGENT_TOOLS = [
       name: "get_preview_errors",
       description: "读取当前成片在预览里运行时报出的错误。没有错误时返回空。",
       parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_skills",
+      description: "列出可用的画法/风格 Skill（名称、slug、简介），便于按需查阅，不必靠猜。",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_skill",
+      description: "按 slug 读取指定画法/风格 Skill 的完整正文规范。",
+      parameters: {
+        type: "object",
+        properties: {
+          slug: {
+            type: "string",
+            description: "list_skills 返回的 skill slug",
+          },
+        },
+        required: ["slug"],
+      },
     },
   },
 ] as const;
