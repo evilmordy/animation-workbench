@@ -1,5 +1,5 @@
 import animeUmd from "./vendor/anime.umd.min.js?raw";
-import { STAGE_HEIGHT, STAGE_WIDTH } from "./constants";
+import { STAGE_HEIGHT, STAGE_WIDTH } from "./shared";
 import type { Project } from "./types";
 
 export function buildFilmHtml(project: Project): string {

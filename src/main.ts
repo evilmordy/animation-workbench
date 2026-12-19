@@ -1,5 +1,5 @@
-import { fetchSkills, fetchSkillsDir } from "./api";
-import { MAX_SKILLS, STAGE_WIDTH } from "./constants";
+import { fetchSkills, fetchSkillsDir, readSkill } from "./api";
+import { MAX_SKILLS, STAGE_WIDTH } from "./shared";
 import { mountModelPanel } from "./model-panel";
 import {
   addBreakpoint,
@@ -18,8 +18,7 @@ import {
   setDurationAuto,
   setSkills,
 } from "./model";
-import { createCodeHistory, type CodeSnapshot } from "./history";
-import { createSaveState, shouldWarnBeforeLeave } from "./save-state";
+import { createCodeHistory, createSaveState, shouldWarnBeforeLeave, type CodeSnapshot } from "./editor-state";
 import type { SkillInfo } from "./skills";
 import { buildFilmHtml } from "./export";
 import {
@@ -37,11 +36,11 @@ import {
 } from "./storage";
 import { mountDesktopWorkspace, type DesktopWorkspace } from "./desktop-workspace";
 import { createFilmRun, type FilmRun } from "./film-run";
-import { captureFrames, clearPreviewError, notePreviewError, previewErrors } from "./capture-host";
+import { captureFrames, clearPreviewError, inspectLayout, notePreviewError, previewErrors, trialDraft } from "./capture-host";
 import { mountProcessPanel } from "./process-panel";
 import { createInspector, type Inspector } from "./inspector";
-import { selectReadyJobs } from "./prompt-queue";
-import { createRunState } from "./run-state";
+import { selectReadyJobs } from "./queue";
+import { createRunState } from "./editor-state";
 import { createTimelineUi, isRulerDoubleClick, timelineZoomLabel, type TimelineUi } from "./timeline-ui";
 import { byId, blocksShortcut, surfaceMessage } from "./dom";
 import { NO_FILM_CODE_MESSAGE, SHORTCUT_HELP_ROWS, copyCodeStatus, hasFilmCode, helpKeyAction, isDeleteSelectionKey, writeClipboardText } from "./shortcuts";
@@ -877,8 +876,13 @@ filmRun = createFilmRun({
   selectBreakpoint,
   focusClip,
   agentTools: {
-    captureFrames: (timesMs) => captureFrames(project.code, project.durationMs, timesMs),
+    captureFrames,
+    trialDraft,
+    inspectLayout,
     previewErrors,
+    listSkills: fetchSkills,
+    readSkill,
+    currentCode: () => project.code,
     durationMs: () => project.durationMs,
   },
 });

@@ -1,4 +1,4 @@
-import { codePointLength, codePointSlice } from "./text";
+import { codePointLength, codePointSlice } from "./shared";
 
 export type Patch = {
   search: string;

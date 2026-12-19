@@ -1,7 +1,7 @@
 import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
-import { finalizeModelCode } from "./code";
-import { AppError } from "./errors";
-import { extractCues, extractFilmJson, parseFilmResponse } from "./film";
+import { finalizeModelCode } from "./film-code";
+import { AppError } from "./shared";
+import { extractCues, extractFilmJson, parseFilmResponse } from "./film-code";
 import { applyPatches, hasPatchMarker, parsePatches, scopeProblem, shellProblem } from "./patch";
 import { composeSystemPrompt, type SkillText } from "./skills";
 import {

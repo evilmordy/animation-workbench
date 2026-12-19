@@ -12,8 +12,8 @@ import {
   MIN_CLIP_MS,
   MIN_DURATION_MS,
   MIN_GAP_MS,
-} from "./constants";
-import { codePointLength, codePointSlice } from "./text";
+} from "./shared";
+import { codePointLength, codePointSlice } from "./shared";
 import { isSkillSlug } from "./skills";
 import { clamp } from "./time";
 import type { Breakpoint, Clip, Cue, CueDraft, Project } from "./types";

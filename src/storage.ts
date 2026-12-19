@@ -1,4 +1,4 @@
-import { STORAGE_KEY } from "./constants";
+import { STORAGE_KEY } from "./shared";
 import { createDefaultProject, parseProject } from "./model";
 import { invokeCommand, readFailure } from "./tauri";
 import type { Project } from "./types";

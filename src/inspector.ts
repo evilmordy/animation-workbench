@@ -1,4 +1,4 @@
-import { MAX_PROMPT_CHARS } from "./constants";
+import { MAX_PROMPT_CHARS } from "./shared";
 import {
   moveClipEdge,
   setBreakpointPrompt,
@@ -6,8 +6,8 @@ import {
   setPrompt,
 } from "./model";
 import { buildQueueJobs, selectedQueueJobs } from "./queue";
-import { paintJobList } from "./prompt-queue";
-import type { RunState } from "./run-state";
+import { paintJobList } from "./queue";
+import type { RunState } from "./editor-state";
 import { formatTime, secondsField } from "./time";
 import type { Clip, Project } from "./types";
 

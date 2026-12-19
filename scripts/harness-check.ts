@@ -1,6 +1,8 @@
-import { finalizeModelCode } from "../src/code";
-import { AppError } from "../src/errors";
-import { findLegacyAnime } from "../src/guard";
+import { runAgent, type AgentTools, type ProcessToolEntry } from "../src/agent";
+import type { TurnResult } from "../src/agent-protocol";
+import { finalizeModelCode } from "../src/film-code";
+import { AppError } from "../src/shared";
+import { findLegacyAnime } from "../src/film-code";
 import {
   MAX_HARNESS_STEPS,
   interpret,
@@ -11,7 +13,7 @@ import {
   type ModelComplete,
   type ModelTurn,
 } from "../src/harness";
-import { finishedStatus } from "../src/messages";
+import { finishedStatus } from "../src/shared";
 import { runFilmFixtures } from "../src/film-fixtures";
 import {
   collectAbsoluteAddTimes,
@@ -729,6 +731,98 @@ await check("manual create ignores model durationMs", async () => {
   const model = scripted([raw]);
   const result = await runHarness(createInput(), model.complete);
   assert(result.ok && result.durationMs === undefined, "manual response omits duration");
+});
+
+await check("agent tools closed loop: run_draft, inspect_layout, capture_frames(current/draft), skills", async () => {
+  const seenTargets: string[] = [];
+  const toolEntries: ProcessToolEntry[] = [];
+  const tools: AgentTools = {
+    async trialDraft(code, _dur, _times) {
+      if (code.includes("RUNTIME_BOOM")) return { ok: false, runtimeErrors: ["ReferenceError: RUNTIME_BOOM"] };
+      return { ok: true, runtimeErrors: [] };
+    },
+    async inspectLayout(code, _dur, times) {
+      seenTargets.push(code.includes("DRAFT_V1") ? "inspect:draft" : "inspect:current");
+      return times.map((timeMs) => ({
+        timeMs,
+        emptyStage: false,
+        visibleCount: 3,
+        overflows: [],
+        overlaps: [],
+        zeroSizeSvgs: [],
+      }));
+    },
+    async captureFrames(code, _dur, times) {
+      seenTargets.push(code.includes("DRAFT_V1") ? "capture:draft" : "capture:current");
+      return times.map((timeMs) => ({ timeMs, png: "data:image/png;base64,AA==" }));
+    },
+    previewErrors: () => [],
+    listSkills: async () => ({
+      skills: [{ slug: "clean-diagram", name: "clean-diagram", description: "图解规范", source: "builtin" }],
+      errors: [],
+    }),
+    readSkill: async (slug) => (slug === "clean-diagram" ? "用清晰标注" : Promise.reject(new Error("not found"))),
+    currentCode: () => FILM,
+    durationMs: () => 12_000,
+  };
+  const draftCode = FILM.replace("开场", "DRAFT_V1");
+  const turns: TurnResult[] = [
+    {
+      content: "",
+      reasoning: "",
+      notes: [],
+      toolsDisabled: false,
+      imagesDisabled: false,
+      toolCalls: [
+        { id: "c1", name: "list_skills", arguments: "{}" },
+        { id: "c2", name: "read_skill", arguments: JSON.stringify({ slug: "clean-diagram" }) },
+        { id: "c3", name: "capture_frames", arguments: JSON.stringify({ timesMs: [500], target: "current" }) },
+      ],
+    },
+    {
+      content: "",
+      reasoning: "",
+      notes: [],
+      toolsDisabled: false,
+      imagesDisabled: false,
+      toolCalls: [
+        { id: "c4", name: "run_draft", arguments: JSON.stringify({ code: "const x = (;" }) },
+        { id: "c5", name: "run_draft", arguments: JSON.stringify({ code: draftCode }) },
+      ],
+    },
+    {
+      content: "",
+      reasoning: "",
+      notes: [],
+      toolsDisabled: false,
+      imagesDisabled: false,
+      toolCalls: [
+        { id: "c6", name: "inspect_layout", arguments: JSON.stringify({ timesMs: [500, 5000], target: "draft" }) },
+        { id: "c7", name: "capture_frames", arguments: JSON.stringify({ timesMs: [500], target: "draft" }) },
+      ],
+    },
+    {
+      content: fenced(draftCode, '[{"timeMs":0,"title":"开场"},{"timeMs":10000,"title":"收尾"}]'),
+      reasoning: "",
+      notes: [],
+      toolsDisabled: false,
+      imagesDisabled: false,
+      toolCalls: [],
+    },
+  ];
+  let idx = 0;
+  const result = await runAgent(
+    createInput(),
+    async () => turns[idx++]!,
+    [],
+    tools,
+    { note: () => {}, round: () => {}, tool: (e) => toolEntries.push(e) },
+  );
+  assert(result.ok && result.code.includes("DRAFT_V1"), "agent closed loop succeeds");
+  assert(seenTargets.includes("capture:current") && seenTargets.includes("capture:draft") && seenTargets.includes("inspect:draft"), "targets routed correctly");
+  assert(toolEntries.some((e) => e.name === "run_draft" && e.status === "error"), "syntax error draft reported");
+  assert(toolEntries.some((e) => e.name === "run_draft" && e.status === "ok"), "valid draft saved");
+  assert(toolEntries.some((e) => e.name === "read_skill" && e.status === "ok"), "skill read ok");
 });
 
 console.log("harness-check ok");

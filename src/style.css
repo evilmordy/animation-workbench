@@ -512,10 +512,11 @@ button { cursor: pointer; }
 }
 
 .panel {
-  flex: 1;
+  flex: 1 1 180px;
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  min-height: 140px;
+  overflow-y: auto;
 }
 
 .mode-switch {
@@ -1595,7 +1596,7 @@ textarea:focus-visible {
 
 .process-body {
   overflow: auto;
-  max-height: 260px;
+  max-height: 210px;
   padding: 0 10px 8px;
 }
 
@@ -1633,4 +1634,63 @@ textarea:focus-visible {
 .process-problem {
   margin: 2px 0;
   color: #ffb4a2;
+}
+
+.process-tool {
+  margin: 4px 0;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border-left: 2px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.process-tool.is-ok { border-left-color: #6ee7b7; }
+.process-tool.is-warn { border-left-color: #f6c453; }
+.process-tool.is-error { border-left-color: #ffb4a2; }
+
+.process-tool-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.process-tool-name {
+  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", monospace;
+  font-size: 11px;
+  color: var(--ink);
+}
+
+.process-tool-summary {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.process-thumbs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.process-thumb {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  overflow: hidden;
+  background: #050505;
+}
+
+.process-thumb img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+}
+
+.process-thumb figcaption {
+  padding: 2px 4px;
+  font-size: 10px;
+  color: var(--faint);
+  text-align: center;
 }

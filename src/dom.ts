@@ -1,4 +1,4 @@
-import { MISSING_API_KEY_MESSAGE } from "./messages";
+import { MISSING_API_KEY_MESSAGE } from "./shared";
 
 export function byId<T extends HTMLElement>(id: string): T {
   const node = document.querySelector<T>(`#${id}`);

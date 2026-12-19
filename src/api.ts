@@ -64,19 +64,6 @@ function failureMessage(payload: unknown, fallback: string): ApiError {
   return new ApiError(failure.message, failure.code);
 }
 
-function readResultCues(value: unknown): CueDraft[] | null {
-  if (value === null || value === undefined) return null;
-  if (!Array.isArray(value)) return null;
-  const cues: CueDraft[] = [];
-  for (const item of value) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as { timeMs?: unknown; title?: unknown };
-    if (typeof record.timeMs !== "number" || typeof record.title !== "string") continue;
-    cues.push({ timeMs: record.timeMs, title: record.title });
-  }
-  return cues;
-}
-
 function readProvider(value: unknown): ProviderInfo | null {
   if (!value || typeof value !== "object") return null;
   const body = value as {
@@ -125,10 +112,17 @@ function readTest(payload: unknown): TestResult {
   return { ok: body.ok === true, message };
 }
 
-async function providerCommand<T>(desktopName: string, path: string, body: unknown, read: (payload: unknown) => T, fallback: string): Promise<T> {
+async function providerCommand<T>(
+  desktopName: string,
+  path: string,
+  body: unknown,
+  read: (payload: unknown) => T,
+  fallback: string,
+  desktopArgs?: Record<string, unknown>,
+): Promise<T> {
   if (isDesktop()) {
     try {
-      const args = body === undefined ? undefined : { input: body };
+      const args = desktopArgs ?? (body === undefined ? undefined : { input: body });
       return read(await invokeCommand<unknown>(desktopName, args));
     } catch (error) {
       throw failureMessage(error, fallback);
@@ -158,30 +152,15 @@ export function saveProvider(input: ProviderInput): Promise<ProviderList> {
 }
 
 export function activateProvider(id: string): Promise<ProviderList> {
-  if (isDesktop()) {
-    return invokeCommand<unknown>("activate_provider", { id }).then(readProviderList, (error: unknown) => {
-      throw failureMessage(error, "无法保存");
-    });
-  }
-  return providerCommand("activate_provider", "/api/providers/activate", { id }, readProviderList, "无法保存");
+  return providerCommand("activate_provider", "/api/providers/activate", { id }, readProviderList, "无法保存", { id });
 }
 
 export function deleteProvider(id: string): Promise<ProviderList> {
-  if (isDesktop()) {
-    return invokeCommand<unknown>("delete_provider", { id }).then(readProviderList, (error: unknown) => {
-      throw failureMessage(error, "无法删除");
-    });
-  }
-  return providerCommand("delete_provider", "/api/providers/delete", { id }, readProviderList, "无法删除");
+  return providerCommand("delete_provider", "/api/providers/delete", { id }, readProviderList, "无法删除", { id });
 }
 
 export function clearProviderKey(id: string): Promise<ProviderList> {
-  if (isDesktop()) {
-    return invokeCommand<unknown>("clear_provider_key", { id }).then(readProviderList, (error: unknown) => {
-      throw failureMessage(error, "钥匙串不可用");
-    });
-  }
-  return providerCommand("clear_provider_key", "/api/providers/clear-key", { id }, readProviderList, "钥匙串不可用");
+  return providerCommand("clear_provider_key", "/api/providers/clear-key", { id }, readProviderList, "钥匙串不可用", { id });
 }
 
 export function fetchModels(input: ProbeInput): Promise<ModelsResult> {
@@ -190,46 +169,6 @@ export function fetchModels(input: ProbeInput): Promise<ModelsResult> {
 
 export function testProvider(input: ProbeInput): Promise<TestResult> {
   return providerCommand("test_provider", "/api/providers/test", input, readTest, "无法连接");
-}
-
-function readFilmResult(payload: unknown): FilmResult {
-  if (!payload || typeof payload !== "object") throw new ApiError("没有返回代码", "bad_response");
-  const body = payload as {
-    ok?: unknown;
-    code?: unknown;
-    cues?: unknown;
-    steps?: unknown;
-    mode?: unknown;
-    message?: unknown;
-    durationMs?: unknown;
-  };
-  if (body.ok === false) {
-    const message = typeof body.message === "string" && body.message.trim() ? body.message : "生成失败";
-    throw new ApiError(message, "harness");
-  }
-  if (typeof body.code !== "string") throw new ApiError("没有返回代码", "bad_response");
-  const steps = typeof body.steps === "number" && Number.isFinite(body.steps) && body.steps > 0 ? Math.round(body.steps) : 1;
-  const mode = body.mode === "revise" || body.mode === "revise-clip" ? body.mode : "create";
-  const durationMs =
-    typeof body.durationMs === "number" && Number.isFinite(body.durationMs) ? Math.round(body.durationMs) : undefined;
-  return {
-    code: body.code,
-    cues: readResultCues(body.cues),
-    steps,
-    mode,
-    ...(durationMs !== undefined ? { durationMs } : {}),
-  };
-}
-
-async function requestFilmDesktop(input: GenerateRequest): Promise<FilmResult> {
-  try {
-    return readFilmResult(await invokeCommand<unknown>("generate", { request: input }));
-  } catch (error) {
-    if (error instanceof ApiError) throw error;
-    const failure = readFailure(error);
-    if (failure?.code === "cancelled") throw new ApiError(failure.message || "已取消", "cancelled");
-    throw failureMessage(error, "无法连接生成服务");
-  }
 }
 
 function readSkillCatalog(payload: unknown): SkillCatalog {
@@ -262,22 +201,23 @@ function readSkillCatalog(payload: unknown): SkillCatalog {
 }
 
 export async function fetchSkills(): Promise<SkillCatalog> {
-  if (isDesktop()) {
-    try {
-      return readSkillCatalog(await invokeCommand<unknown>("list_skills"));
-    } catch (error) {
-      throw failureMessage(error, "无法读取风格");
-    }
-  }
-  let response: Response;
-  try {
-    response = await fetch("/api/skills");
-  } catch {
-    throw new ApiError("无法读取风格", "network");
-  }
-  const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) throw failureMessage(payload, "无法读取风格");
-  return readSkillCatalog(payload);
+  return providerCommand("list_skills", "/api/skills", undefined, readSkillCatalog, "无法读取风格");
+}
+
+export async function readSkill(slug: string): Promise<string> {
+  const readBody = (payload: unknown): string => {
+    const body = payload && typeof payload === "object" ? (payload as { body?: unknown }).body : null;
+    if (typeof body !== "string" || !body.trim()) throw new ApiError("无法读取风格正文", "skills");
+    return body;
+  };
+  return providerCommand(
+    "read_skill",
+    "/api/skills?slug=" + encodeURIComponent(slug),
+    undefined,
+    readBody,
+    "无法读取风格正文",
+    { slug },
+  );
 }
 
 export async function fetchSkillsDir(): Promise<string> {
@@ -293,40 +233,12 @@ export async function fetchSkillsDir(): Promise<string> {
   }
 }
 
-let filmAbort: AbortController | null = null;
-
 export function abortFilmRequest() {
   markAgentCancelled();
-  filmAbort?.abort();
-  filmAbort = null;
   if (isDesktop()) {
     // 桌面端尽量真正取消 HTTP；掐不断时上游可能仍跑完，前端 requestToken 会丢弃结果。
     void invokeCommand("cancel_generate").catch(() => undefined);
   }
-}
-
-export async function requestFilm(input: GenerateRequest): Promise<FilmResult> {
-  if (isDesktop()) return requestFilmDesktop(input);
-  abortFilmRequest();
-  const controller = new AbortController();
-  filmAbort = controller;
-  let response: Response;
-  try {
-    response = await fetch("/api/generate", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
-      signal: controller.signal,
-    });
-  } catch (error) {
-    if (controller.signal.aborted) throw new ApiError("已取消", "cancelled");
-    throw new ApiError("无法连接生成服务", "network");
-  } finally {
-    if (filmAbort === controller) filmAbort = null;
-  }
-  const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) throw failureMessage(payload, "生成失败");
-  return readFilmResult(payload);
 }
 
 // ---- 前端 agent 循环：准备开场消息、逐轮请求模型、执行工具、校验。浏览器与桌面共用。 ----

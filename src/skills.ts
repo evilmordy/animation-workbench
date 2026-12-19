@@ -4,7 +4,7 @@ import {
   MAX_SKILL_INJECT_CHARS,
   MAX_SKILL_SLUG_CHARS,
   MAX_SKILLS,
-} from "./constants";
+} from "./shared";
 
 export {
   MAX_SKILL_DESCRIPTION_CHARS,

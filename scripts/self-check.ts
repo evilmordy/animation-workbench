@@ -2,16 +2,16 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { finalizeModelCode, prepareSegmentCode } from "../src/code";
+import { finalizeModelCode, prepareSegmentCode } from "../src/film-code";
 import { buildFilmHtml } from "../src/export";
 import { runFilmFixtures } from "../src/film-fixtures";
 import { timelineCoverageProblem } from "../src/timeline";
 import { parseTimeInput } from "../src/time";
-import { findBannedLibrary } from "../src/guard";
-import { MAX_CUE_TITLE, MIN_CLIP_MS, MIN_GAP_MS } from "../src/constants";
+import { findBannedLibrary } from "../src/film-code";
+import { MAX_CUE_TITLE, MIN_CLIP_MS, MIN_GAP_MS } from "../src/shared";
 import { scopeProblem } from "../src/patch";
-import { codePointLength, codePointSlice } from "../src/text";
-import { parseFilmResponse } from "../src/film";
+import { codePointLength, codePointSlice } from "../src/shared";
+import { parseFilmResponse } from "../src/film-code";
 import {
   addBreakpoint,
   addClip,
@@ -47,8 +47,8 @@ import { listSkills, loadSkillTexts } from "../server/skills";
 import { DEEPSEEK_MODEL, DEEPSEEK_URL, extractMessageContent, parseGenerateRequest, resolveApiKey } from "../server/deepseek";
 import { handleApi } from "../server/plugin";
 import { createProviderStore } from "../server/provider-store";
-import { createCodeHistory } from "../src/history";
-import { createSaveState, shouldWarnBeforeLeave } from "../src/save-state";
+import { createCodeHistory } from "../src/editor-state";
+import { createSaveState, shouldWarnBeforeLeave } from "../src/editor-state";
 import { adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, previewRateLabel, nudgeMarkerTarget, nudgeMarkerTime, snapPlayhead, snapThresholdMs, stepDirection, stepPlayhead, timeMarkers, STEP_LARGE_MS, STEP_MS } from "../src/playback";
 import { buildQueueJobs, jobKey, selectedQueueJobs } from "../src/queue";
 import { formatByteSize } from "../src/storage";

@@ -1,4 +1,4 @@
-import { MAX_CUE_TITLE, MIN_CLIP_MS } from "./constants";
+import { MAX_CUE_TITLE, MIN_CLIP_MS } from "./shared";
 import { idKey } from "./dom";
 import { moveBreakpoint, moveClipEdge, moveCue, renameCue } from "./model";
 import { snapPlayhead, timeMarkers } from "./playback";
