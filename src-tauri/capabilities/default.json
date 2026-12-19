@@ -33,6 +33,7 @@
     "allow-import-workspace-file",
     "allow-import-workspace-bytes",
     "allow-list-skills",
+    "allow-read-skill",
     "allow-skills-dir"
   ]
 }

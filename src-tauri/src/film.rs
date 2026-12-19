@@ -359,10 +359,11 @@ pub fn extract_film_json(raw: &str) -> FilmJsonMeta {
     parse_film_json(&trimmed[start..=end]).unwrap_or_default()
 }
 
+
+#[cfg(test)]
 pub fn extract_cues(raw: &str) -> Option<Vec<CueDraft>> {
     extract_film_json(raw).cues
 }
-
 
 #[cfg(test)]
 mod tests {

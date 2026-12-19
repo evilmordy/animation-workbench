@@ -47,6 +47,7 @@ pub fn run() {
             commands::import_workspace_file,
             commands::import_workspace_bytes,
             commands::list_skills,
+            commands::read_skill,
             commands::skills_dir,
         ])
         .run(tauri::generate_context!())
@@ -77,6 +78,7 @@ mod tests {
         assert!(names.contains(&"allow-list-models"));
         assert!(names.contains(&"allow-test-provider"));
         assert!(names.contains(&"allow-list-skills"));
+        assert!(names.contains(&"allow-read-skill"));
         assert!(names.contains(&"allow-skills-dir"));
         assert!(names.contains(&"allow-workspace-info"));
         assert!(names.contains(&"allow-restore-last-workspace"));

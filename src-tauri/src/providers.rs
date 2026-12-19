@@ -477,6 +477,7 @@ pub fn remove_provider_secrets(store: &dyn SecretStore, id: &str) -> Result<(), 
     Ok(())
 }
 
+#[cfg(test)]
 pub fn delete_provider(catalog: &Catalog, store: &dyn SecretStore, id: &str) -> Result<Catalog, CommandError> {
     // 单元测试：钥匙串失败则整笔失败、配置不变。
     let next = plan_delete(catalog, id)?;

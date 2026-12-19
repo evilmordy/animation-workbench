@@ -92,6 +92,7 @@ pub fn validate_project_json(text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn parse_project_json(text: &str) -> Result<(), ()> {
     validate_project_json(text).map_err(|_| ())
 }

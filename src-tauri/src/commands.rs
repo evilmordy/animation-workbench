@@ -249,9 +249,7 @@ pub async fn generate(
         .to_string();
     if phase == "turn" {
         let (messages, tools) = deepseek::parse_turn_request(&request)?;
-        let (key, chat_url, model) = active_chat_target(&app, &session)?;
-        session.generate_cancel.store(false, Ordering::SeqCst);
-        let cancel = session.generate_cancel.clone();
+        let (key, chat_url, model, _thinking) = active_chat_target(&app, &session)?;
         let result = deepseek::complete_turn_until(&chat_url, &model, &key, messages, tools, &cancel).await?;
         return serde_json::to_value(result).map_err(|_| CommandError::new("生成服务内部错误。", "internal"));
     }
@@ -263,24 +261,7 @@ pub async fn generate(
     let body: harness::GenerateBody =
         serde_json::from_value(body_value).map_err(|_| CommandError::new("请求格式不对", "bad_request"))?;
     let input = harness::parse_body(body)?;
-    let (key, chat_url, model, thinking) = {
-        let _guard = lock(&session.providers);
-        let (_path, catalog) = load_providers(&app)?;
-        let provider = catalog
-            .providers
-            .iter()
-            .find(|provider| provider.id == catalog.active_id)
-            .ok_or_else(|| CommandError::new("未配置模型", "missing_api_key"))?;
-        if provider.model.trim().is_empty() {
-            return Err(CommandError::new("未配置模型", "missing_api_key"));
-        }
-        let normalized = providers::normalize_base_url(&provider.base_url)?;
-        let key = providers::resolve_secret(&KeyringStore, &provider.id, &env_key())?.unwrap_or_default();
-        if key.is_empty() && !normalized.local {
-            return Err(CommandError::new("未配置 API", "missing_api_key"));
-        }
-        (key, normalized.chat_url, provider.model.clone(), normalized.thinking)
-    };
+    let (key, chat_url, model, thinking) = active_chat_target(&app, &session)?;
     let builtin = skills::builtin_skills_dir(&app);
     let user = skills::user_skills_dir(&app)?;
     let loaded = skills::load_skill_texts(&builtin, Some(&user), input.skills())
@@ -314,7 +295,7 @@ pub async fn generate(
 fn active_chat_target(
     app: &tauri::AppHandle,
     session: &tauri::State<'_, Session>,
-) -> Result<(String, String, String), CommandError> {
+) -> Result<(String, String, String, bool), CommandError> {
     let _guard = lock(&session.providers);
     let (_path, catalog) = load_providers(app)?;
     let provider = catalog
@@ -330,7 +311,7 @@ fn active_chat_target(
     if key.is_empty() && !normalized.local {
         return Err(CommandError::new("未配置 API", "missing_api_key"));
     }
-    Ok((key, normalized.chat_url, provider.model.clone()))
+    Ok((key, normalized.chat_url, provider.model.clone(), normalized.thinking))
 }
 
 #[tauri::command]
@@ -344,6 +325,19 @@ pub fn cancel_generate(session: tauri::State<'_, Session>) {
 pub fn list_skills(app: tauri::AppHandle) -> Result<SkillCatalog, CommandError> {
     let user = skills::user_skills_dir(&app)?;
     Ok(skills::list_skills(&skills::builtin_skills_dir(&app), Some(&user)))
+}
+
+#[tauri::command]
+pub fn read_skill(app: tauri::AppHandle, slug: String) -> Result<serde_json::Value, CommandError> {
+    let user = skills::user_skills_dir(&app)?;
+    let trimmed = slug.trim().to_string();
+    let loaded = skills::load_skill_texts(&skills::builtin_skills_dir(&app), Some(&user), &[trimmed.clone()])
+        .map_err(|message| CommandError::new(message, "not_found"))?;
+    let skill = loaded
+        .into_iter()
+        .next()
+        .ok_or_else(|| CommandError::new("找不到风格 Skill", "not_found"))?;
+    Ok(serde_json::json!({ "slug": trimmed, "name": skill.name, "body": skill.body }))
 }
 
 #[tauri::command]

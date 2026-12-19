@@ -1139,6 +1139,7 @@ return tl;"#;
         assert!(feedback.contains("durationMs"), "{feedback}");
     }
 
+    #[test]
     fn manual_create_ignores_model_duration_ms() {
         let film = r#"const box = document.createElement("div");
 root.appendChild(box);

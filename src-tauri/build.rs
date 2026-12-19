@@ -30,6 +30,7 @@ fn main() {
             "import_workspace_file",
             "import_workspace_bytes",
             "list_skills",
+            "read_skill",
             "skills_dir",
         ]));
     tauri_build::try_build(attributes).expect("failed to run tauri-build");
