@@ -58,21 +58,56 @@ export function buildFilmHtml(project: Project): string {
       .controls {
         display: flex;
         align-items: center;
-        gap: 12px;
+        gap: 10px;
         width: min(100%, ${STAGE_WIDTH}px);
+      }
+      .transport {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        border-radius: 8px;
+        background: #14171c;
+        border: 1px solid #2b3038;
       }
       button {
         appearance: none;
-        border: 1px solid #3a3f47;
-        background: #1c1f24;
-        color: inherit;
+        border: 0;
+        background: transparent;
+        color: #d5d7dc;
         border-radius: 6px;
-        padding: 6px 12px;
         cursor: pointer;
+        transition: background 120ms ease, color 120ms ease;
       }
+      button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); color: #ffffff; }
       button:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 1px; }
-      .jump, .rate { padding: 6px 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-      button:disabled { opacity: 0.4; cursor: default; }
+      button:disabled { opacity: 0.36; cursor: default; }
+      .icon-btn {
+        width: 30px;
+        height: 30px;
+        padding: 0;
+        display: grid;
+        place-items: center;
+      }
+      .icon-btn-play {
+        background: rgba(255, 255, 255, 0.08);
+        color: #f3f4f6;
+      }
+      .icon-btn-play[aria-pressed="true"] {
+        background: rgba(138, 180, 248, 0.22);
+        color: #ffffff;
+      }
+      .icon { width: 15px; height: 15px; display: block; fill: currentColor; }
+      .icon[hidden] { display: none; }
+      .rate {
+        height: 30px;
+        padding: 0 9px;
+        border: 1px solid #2b3038;
+        background: #14171c;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
       input[type="range"] { flex: 1; }
       .mono { font-variant-numeric: tabular-nums; min-width: 5.5em; }
     </style>
@@ -80,11 +115,24 @@ export function buildFilmHtml(project: Project): string {
   <body>
     <div id="stage"></div>
     <div class="controls">
-      <button id="jump-start" class="jump" type="button" title="跳到片头（Home）" aria-label="片头">片头</button>
-      <button id="prev-breakpoint" class="jump" type="button" title="跳到上一个断点" aria-label="上一个断点">上一个断点</button>
-      <button id="play" type="button">播放</button>
-      <button id="next-breakpoint" class="jump" type="button" title="跳到下一个断点" aria-label="下一个断点">下一个断点</button>
-      <button id="jump-end" class="jump" type="button" title="跳到片尾（End）" aria-label="片尾">片尾</button>
+      <div class="transport" role="group" aria-label="播放控制">
+        <button id="jump-start" class="icon-btn" type="button" title="跳到片头（Home）" aria-label="跳到片头（Home）">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="1.7" height="10" rx="0.5"/><path d="M13 3.4 6 8l7 4.6Z"/></svg>
+        </button>
+        <button id="prev-breakpoint" class="icon-btn" type="button" title="跳到上一个断点" aria-label="跳到上一个断点">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 8 4.7 5.5 7.2 8 4.7 10.5Z"/><path d="M13.4 3.6 7.8 8l5.6 4.4Z"/></svg>
+        </button>
+        <button id="play" class="icon-btn icon-btn-play" type="button" title="播放（空格）" aria-label="播放" aria-pressed="false">
+          <svg class="icon icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.8 3 12.8 8 4.8 13Z"/></svg>
+          <svg class="icon icon-pause" viewBox="0 0 16 16" aria-hidden="true" hidden><rect x="4" y="3" width="2.6" height="10" rx="0.6"/><rect x="9.4" y="3" width="2.6" height="10" rx="0.6"/></svg>
+        </button>
+        <button id="next-breakpoint" class="icon-btn" type="button" title="跳到下一个断点" aria-label="跳到下一个断点">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 3.6 8.2 8l-5.6 4.4Z"/><path d="M8.8 8 11.3 5.5 13.8 8 11.3 10.5Z"/></svg>
+        </button>
+        <button id="jump-end" class="icon-btn" type="button" title="跳到片尾（End）" aria-label="跳到片尾（End）">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.4 10 8l-7 4.6Z"/><rect x="11.8" y="3" width="1.7" height="10" rx="0.5"/></svg>
+        </button>
+      </div>
       <button id="rate" class="rate" type="button" title="倍速 1×，点击或按 \\ 切换 0.5× / 1× / 2×" aria-label="倍速 1×">1×</button>
       <input id="seek" type="range" min="0" max="${durationMs}" value="0" step="1" />
       <span id="time" class="mono">0:00.0</span>
@@ -99,6 +147,8 @@ ${runtime}
       const code = ${codeLiteral};
       const stage = document.getElementById("stage");
       const playButton = document.getElementById("play");
+      const playIcon = playButton.querySelector(".icon-play");
+      const pauseIcon = playButton.querySelector(".icon-pause");
       const jumpStartButton = document.getElementById("jump-start");
       const prevBreakpointButton = document.getElementById("prev-breakpoint");
       const nextBreakpointButton = document.getElementById("next-breakpoint");
@@ -183,10 +233,27 @@ ${runtime}
       function paint() {
         seekInput.value = String(playhead);
         timeLabel.textContent = formatTime(playhead);
-        jumpStartButton.disabled = playhead <= 0;
-        jumpEndButton.disabled = playhead >= durationMs;
-        prevBreakpointButton.disabled = adjacentBreakpoint(-1) === null;
-        nextBreakpointButton.disabled = adjacentBreakpoint(1) === null;
+        const atStart = playhead <= 0;
+        const atEnd = playhead >= durationMs;
+        const prev = adjacentBreakpoint(-1);
+        const next = adjacentBreakpoint(1);
+        const hasPoints = breakpoints.length > 0;
+        jumpStartButton.disabled = atStart;
+        jumpEndButton.disabled = atEnd;
+        prevBreakpointButton.disabled = prev === null;
+        nextBreakpointButton.disabled = next === null;
+        const startTip = atStart ? "已在片头" : "跳到片头（Home）";
+        const endTip = atEnd ? "已在片尾" : "跳到片尾（End）";
+        const prevTip = prev !== null ? "跳到上一个断点" : hasPoints ? "前面没有断点" : "还没有断点";
+        const nextTip = next !== null ? "跳到下一个断点" : hasPoints ? "后面没有断点" : "还没有断点";
+        jumpStartButton.title = startTip;
+        jumpStartButton.setAttribute("aria-label", startTip);
+        jumpEndButton.title = endTip;
+        jumpEndButton.setAttribute("aria-label", endTip);
+        prevBreakpointButton.title = prevTip;
+        prevBreakpointButton.setAttribute("aria-label", prevTip);
+        nextBreakpointButton.title = nextTip;
+        nextBreakpointButton.setAttribute("aria-label", nextTip);
         seek(playhead);
       }
 
@@ -207,9 +274,18 @@ ${runtime}
         paint();
       }
 
+      function paintPlayState() {
+        playIcon.toggleAttribute("hidden", playing);
+        pauseIcon.toggleAttribute("hidden", !playing);
+        const tip = playing ? "暂停（空格）" : "播放（空格）";
+        playButton.title = tip;
+        playButton.setAttribute("aria-label", playing ? "暂停" : "播放");
+        playButton.setAttribute("aria-pressed", playing ? "true" : "false");
+      }
+
       function stop() {
         playing = false;
-        playButton.textContent = "播放";
+        paintPlayState();
         if (raf) cancelAnimationFrame(raf);
         raf = 0;
       }
@@ -242,7 +318,7 @@ ${runtime}
         }
         if (playhead >= durationMs) playhead = 0;
         playing = true;
-        playButton.textContent = "暂停";
+        paintPlayState();
         last = performance.now();
         raf = requestAnimationFrame(tick);
       }

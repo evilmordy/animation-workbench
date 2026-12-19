@@ -21,6 +21,7 @@ import {
 import { createCodeHistory, createSaveState, shouldWarnBeforeLeave, type CodeSnapshot } from "./editor-state";
 import type { SkillInfo } from "./skills";
 import { buildFilmHtml } from "./export";
+import { exportProjectMp4 } from "./mp4-export";
 import {
   clearDesktopProject,
   clearStoredProject,
@@ -121,6 +122,8 @@ const fileSlot = byId<HTMLDivElement>("file-slot");
 const openButton = byId<HTMLButtonElement>("open-project");
 const saveButton = byId<HTMLButtonElement>("save-project");
 const saveAsButton = byId<HTMLButtonElement>("save-project-as");
+const exportMp4Button = byId<HTMLButtonElement>("export-mp4");
+const cancelExportButton = byId<HTMLButtonElement>("cancel-export");
 const exportButton = byId<HTMLButtonElement>("export-film");
 const skillList = byId<HTMLDivElement>("skill-list");
 const skillsRefresh = byId<HTMLButtonElement>("skills-refresh");
@@ -353,9 +356,11 @@ function syncPlayhead() {
   playhead.style.left = `${(playheadMs / project.durationMs) * 100}%`;
   playIcon?.toggleAttribute("hidden", playing);
   pauseIcon?.toggleAttribute("hidden", !playing);
+  const playTip = playing ? "暂停（空格）" : "播放（空格）";
   playButton.setAttribute("aria-label", playing ? "暂停" : "播放");
   playButton.setAttribute("aria-pressed", playing ? "true" : "false");
-  playButton.dataset.tip = playing ? "暂停（空格）" : "播放（空格）";
+  playButton.title = playTip;
+  playButton.dataset.tip = playTip;
   paintJumpButtons();
   sendTime();
 }
@@ -995,12 +1000,28 @@ function paintJumpButtons() {
   const hasPoints = project.breakpoints.length > 0;
   const prev = adjacentBreakpoint(project.breakpoints, playheadMs, -1);
   const next = adjacentBreakpoint(project.breakpoints, playheadMs, 1);
-  jumpStartButton.disabled = playheadMs <= 0;
-  jumpEndButton.disabled = playheadMs >= project.durationMs;
+  const atStart = playheadMs <= 0;
+  const atEnd = playheadMs >= project.durationMs;
+  jumpStartButton.disabled = atStart;
+  jumpEndButton.disabled = atEnd;
   prevBreakpointButton.disabled = prev === null;
   nextBreakpointButton.disabled = next === null;
-  prevBreakpointButton.dataset.tip = prev ? "跳到上一个断点" : hasPoints ? "前面没有断点" : "还没有断点";
-  nextBreakpointButton.dataset.tip = next ? "跳到下一个断点" : hasPoints ? "后面没有断点" : "还没有断点";
+  const startTip = atStart ? "已在片头" : "跳到片头（Home）";
+  const endTip = atEnd ? "已在片尾" : "跳到片尾（End）";
+  const prevTip = prev ? "跳到上一个断点" : hasPoints ? "前面没有断点" : "还没有断点";
+  const nextTip = next ? "跳到下一个断点" : hasPoints ? "后面没有断点" : "还没有断点";
+  jumpStartButton.title = startTip;
+  jumpStartButton.dataset.tip = startTip;
+  jumpStartButton.setAttribute("aria-label", startTip);
+  jumpEndButton.title = endTip;
+  jumpEndButton.dataset.tip = endTip;
+  jumpEndButton.setAttribute("aria-label", endTip);
+  prevBreakpointButton.title = prevTip;
+  prevBreakpointButton.dataset.tip = prevTip;
+  prevBreakpointButton.setAttribute("aria-label", prevTip);
+  nextBreakpointButton.title = nextTip;
+  nextBreakpointButton.dataset.tip = nextTip;
+  nextBreakpointButton.setAttribute("aria-label", nextTip);
 }
 
 jumpStartButton.addEventListener("click", () => jumpTo(0));
@@ -1225,15 +1246,79 @@ async function onSaveProject(saveAs: boolean) {
   }
 }
 
-async function onExportFilm() {
-  if (!desktop || exportButton.disabled) return;
+let mp4Abort: AbortController | null = null;
+
+async function onExportMp4() {
+  if (mp4Abort) return;
   if (!project.code.trim()) {
     setStatus("还没有成片代码", "error");
     return;
   }
+  if (playing) stop();
+  const controller = new AbortController();
+  mp4Abort = controller;
+  exportMp4Button.disabled = true;
+  exportMp4Button.textContent = "导出 MP4 0%";
+  exportButton.disabled = true;
+  cancelExportButton.hidden = false;
+  cancelExportButton.disabled = false;
+  setStatus("正在逐帧渲染并编码 MP4（1920×1080 · 30fps）…", "info");
+  try {
+    if (desktop) await flushDesktopSave();
+    const res = await exportProjectMp4(project, {
+      signal: controller.signal,
+      onProgress: (pct, frame, total) => {
+        exportMp4Button.textContent = `导出 MP4 ${pct}%`;
+        setStatus(`正在导出 MP4（${pct}% · ${frame}/${total} 帧）…`, "info");
+      },
+    });
+    if (res.kind === "cancelled") {
+      setStatus("已取消 MP4 导出。", "info");
+    } else if (res.kind === "saved") {
+      workspace.setRelDir("");
+      await workspace.refreshPath();
+      await workspace.refreshBrowser();
+      setStatus(`已导出 MP4：${res.path}`, "ok");
+      workspace.note(`已导出 MP4：${res.path}`, "ok");
+    } else {
+      const kb = Math.max(1, Math.round(res.bytes / 1024));
+      setStatus(`已导出 ${res.filename}（${kb} KB）`, "ok");
+    }
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "导出 MP4 失败", "error");
+  } finally {
+    mp4Abort = null;
+    exportMp4Button.disabled = false;
+    exportMp4Button.textContent = "导出 MP4";
+    exportButton.disabled = false;
+    cancelExportButton.hidden = true;
+    cancelExportButton.disabled = false;
+  }
+}
+
+async function onExportFilm() {
+  if (exportButton.disabled) return;
+  if (!project.code.trim()) {
+    setStatus("还没有成片代码", "error");
+    return;
+  }
+  const html = buildFilmHtml(project);
+  if (!desktop) {
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "film.html";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    setStatus("已导出 HTML 归档（film.html）", "ok");
+    return;
+  }
   await flushDesktopSave();
   try {
-    const path = await exportDesktopFilm(buildFilmHtml(project));
+    const path = await exportDesktopFilm(html);
     if (path) {
       workspace.setRelDir("");
       await workspace.refreshPath();
@@ -1254,6 +1339,15 @@ saveButton.addEventListener("click", () => {
 });
 saveAsButton.addEventListener("click", () => {
   void onSaveProject(true);
+});
+exportMp4Button.addEventListener("click", () => {
+  void onExportMp4();
+});
+cancelExportButton.addEventListener("click", () => {
+  if (!mp4Abort) return;
+  cancelExportButton.disabled = true;
+  setStatus("正在取消 MP4 导出…", "info");
+  mp4Abort.abort();
 });
 exportButton.addEventListener("click", () => {
   void onExportFilm();

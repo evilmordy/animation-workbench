@@ -64,7 +64,10 @@ async function inlineImages(original: Element, clone: Element) {
   });
 }
 
-async function snapshot(shadow: ShadowRoot): Promise<string> {
+async function snapshot(shadow: ShadowRoot, scale = 1): Promise<string> {
+  const k = scale === 2 ? 2 : 1;
+  const outW = STAGE_WIDTH * k;
+  const outH = STAGE_HEIGHT * k;
   const clone = document.createElement("div");
   shadow.childNodes.forEach((node) => clone.append(node.cloneNode(true)));
   await inlineImages(shadow as unknown as Element, clone);
@@ -82,10 +85,18 @@ async function snapshot(shadow: ShadowRoot): Promise<string> {
     "</div>";
   const svg =
     '<svg xmlns="http://www.w3.org/2000/svg" width="' +
+    outW +
+    '" height="' +
+    outH +
+    '" viewBox="0 0 ' +
+    STAGE_WIDTH +
+    " " +
+    STAGE_HEIGHT +
+    '"><foreignObject width="' +
     STAGE_WIDTH +
     '" height="' +
     STAGE_HEIGHT +
-    '"><foreignObject width="100%" height="100%">' +
+    '">' +
     xhtml +
     "</foreignObject></svg>";
   const img = new Image();
@@ -94,14 +105,14 @@ async function snapshot(shadow: ShadowRoot): Promise<string> {
     img.onerror = () => reject(new Error("截图渲染失败"));
   });
   img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
-  const timeout = new Promise<void>((_resolve, reject) => setTimeout(() => reject(new Error("截图超时")), 8000));
+  const timeout = new Promise<void>((_resolve, reject) => setTimeout(() => reject(new Error("截图超时")), 10_000));
   await Promise.race([loaded, timeout]);
   const out = document.createElement("canvas");
-  out.width = STAGE_WIDTH;
-  out.height = STAGE_HEIGHT;
+  out.width = outW;
+  out.height = outH;
   const ctx = out.getContext("2d");
   if (!ctx) throw new Error("无法创建画布");
-  ctx.drawImage(img, 0, 0);
+  ctx.drawImage(img, 0, 0, outW, outH);
   return out.toDataURL("image/png");
 }
 
@@ -277,6 +288,7 @@ function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
 }
 
 let chain: Promise<void> = Promise.resolve();
+let renderSession: { mounted: MountedStage; scale: number } | null = null;
 
 window.addEventListener("message", (event: MessageEvent) => {
   if (event.source !== window.parent) return;
@@ -286,12 +298,61 @@ window.addEventListener("message", (event: MessageEvent) => {
     code?: unknown;
     durationMs?: unknown;
     timesMs?: unknown;
+    timeMs?: unknown;
+    scale?: unknown;
   } | null;
   if (!data || typeof data.id !== "number") return;
   const id = data.id;
   const code = typeof data.code === "string" ? data.code : "";
   const durationMs = Number(data.durationMs) || 0;
   const times = Array.isArray(data.timesMs) ? data.timesMs.map((item) => Number(item) || 0) : [];
+
+  if (data.type === "render-open") {
+    const scale = data.scale === 2 ? 2 : 1;
+    chain = chain.then(async () => {
+      renderSession = null;
+      try {
+        const mounted = mount(code, durationMs);
+        if (mounted.error) {
+          post({ type: "render-opened", id, ok: false, error: mounted.error });
+          return;
+        }
+        renderSession = { mounted, scale };
+        post({ type: "render-opened", id, ok: true });
+      } catch (err) {
+        post({ type: "render-opened", id, ok: false, error: err instanceof Error ? err.message : "渲染初始化失败" });
+      }
+    });
+    return;
+  }
+
+  if (data.type === "render-frame") {
+    const timeMs = Number(data.timeMs) || 0;
+    chain = chain.then(async () => {
+      if (!renderSession) {
+        post({ type: "render-frame-ok", id, error: "渲染会话未打开" });
+        return;
+      }
+      try {
+        renderSession.mounted.seek(timeMs);
+        void stage.offsetWidth;
+        const png = await snapshot(renderSession.mounted.shadow, renderSession.scale);
+        post({ type: "render-frame-ok", id, png });
+      } catch (err) {
+        post({ type: "render-frame-ok", id, error: err instanceof Error ? err.message : "逐帧渲染失败" });
+      }
+    });
+    return;
+  }
+
+  if (data.type === "render-close") {
+    chain = chain.then(async () => {
+      renderSession = null;
+      stage.replaceChildren();
+      post({ type: "render-closed", id });
+    });
+    return;
+  }
 
   if (data.type === "capture") {
     chain = chain.then(async () => {

@@ -1,5 +1,6 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { finalizeModelCode, prepareSegmentCode } from "../src/film-code";
@@ -887,11 +888,12 @@ assert(exported.includes("createTimeline"), "export createTimeline");
 assert(exported.includes("root.textContent"), "export code");
 
 {
-  // 导出成片：片头 / 上一个断点 / 播放 / 下一个断点 / 片尾 与倍速按钮，键盘步进与倍速
+  // 导出成片：图标化播控组（片头 / 上一个断点 / 播放 / 下一个断点 / 片尾）与倍速按钮，键盘步进与倍速
   const controlsStart = exported.indexOf('<div class="controls">');
-  const controls = exported.slice(controlsStart, exported.indexOf("</div>", controlsStart));
+  const controls = exported.slice(controlsStart, exported.indexOf("<script>", controlsStart));
   const order = ["id=\"jump-start\"", "id=\"prev-breakpoint\"", "id=\"play\"", "id=\"next-breakpoint\"", "id=\"jump-end\"", "id=\"rate\"", "id=\"seek\""].map((id) => controls.indexOf(id));
   assert(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), "export controls order: jump-start, prev-breakpoint, play, next-breakpoint, jump-end, rate, seek");
+  assert(controls.includes('class="icon icon-play"') && controls.includes('class="icon icon-pause"'), "export play/pause uses SVG icons");
   assert(!exported.includes("step-back") && !exported.includes("step-forward") && !controls.includes("0.1"), "export no longer has 0.1s step buttons");
   assert(exported.includes("const breakpoints = [];"), "export embeds breakpoint times (none here)");
   const withPoints = buildFilmHtml({ version: 2, durationMs: 9000, durationAuto: false, prompt: "", code: "root.textContent = 'ok';", cues: [], breakpoints: [{ id: "b2", timeMs: 6000, prompt: "" }, { id: "b1", timeMs: 1500, prompt: "" }], clips: [], skills: [] });
@@ -1388,6 +1390,24 @@ assert(exported.includes("root.textContent"), "export code");
   const labels = SHORTCUT_HELP_ROWS.map((row) => `${row.keys.join(" ")} ${row.label}`).join("\n");
   assert(labels.includes("双击标尺 复位时间轴缩放"), "shortcut help mentions ruler double-click zoom reset");
   assert(labels.includes("Ctrl/Cmd+D 复制选中的片段 / 断点"), "shortcut help mentions duplicate selection");
+}
+
+{
+  // MP4 导出 API：参数校验与取消接口
+  const mp4Store = createProviderStore({});
+  const postMp4 = async (url: string, body: unknown) => {
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), { method: "POST", url });
+    const res = mockResponse();
+    const handled = await handleApi(req as unknown as IncomingMessage, res as unknown as ServerResponse, mp4Store);
+    assert(handled, `mp4 route handled: ${url}`);
+    return res;
+  };
+  const badStart = await postMp4("/api/export/mp4/start", { fps: 30, width: 961, height: 540, totalFrames: 30 });
+  assert(badStart.statusCode === 400, "mp4 start rejects odd width");
+  const tooMany = await postMp4("/api/export/mp4/start", { fps: 30, width: 1920, height: 1080, totalFrames: 99999 });
+  assert(tooMany.statusCode === 400, "mp4 start rejects excessive totalFrames");
+  const cancelRes = await postMp4("/api/export/mp4/cancel", { sessionId: "nonexistent" });
+  assert(cancelRes.statusCode === 200, "mp4 cancel is idempotent");
 }
 
 console.log("self-check ok");

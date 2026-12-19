@@ -25,7 +25,11 @@
           <button id="open-project" type="button" class="btn btn-ghost" disabled title="打开本地文件夹作为工作区（Ctrl+O）">打开工作区</button>
           <button id="save-project" type="button" class="btn btn-ghost" disabled title="保存到当前工作区（Ctrl+S）">保存</button>
           <button id="save-project-as" type="button" class="btn btn-ghost" disabled>另存为</button>
-          <button id="export-film" type="button" class="btn btn-ghost" disabled title="导出可拖进度的成片 HTML">导出成片</button>
+        </div>
+        <div class="export-slot">
+          <button id="export-mp4" type="button" class="btn btn-export" title="导出 H.264 MP4 视频（1920×1080 · 30fps）">导出 MP4</button>
+          <button id="cancel-export" type="button" class="btn btn-ghost" hidden title="取消正在进行的 MP4 导出">取消</button>
+          <button id="export-film" type="button" class="btn btn-ghost" title="导出可离线打开的成片 HTML">导出 HTML</button>
         </div>
         <button id="reset" type="button" class="btn btn-ghost" data-tip="清空项目">清空</button>
         <button id="help-toggle" type="button" class="btn btn-ghost help-btn" title="快捷键帮助（?）" aria-label="快捷键帮助" aria-haspopup="dialog" aria-controls="help-layer" aria-expanded="false">?</button>
@@ -142,26 +146,51 @@
 
       <section class="timeline" aria-label="时间轴">
         <div class="tl-bar">
-          <button id="jump-start" type="button" class="icon-btn jump-btn" data-tip="跳到片头（Home）" aria-label="片头">片头</button>
-          <button id="prev-breakpoint" type="button" class="icon-btn jump-btn" data-tip="跳到上一个断点" aria-label="上一个断点">上一个断点</button>
-          <button
-            id="play"
-            type="button"
-            class="icon-btn"
-            data-tip="播放（空格）"
-            aria-label="播放"
-            aria-pressed="false"
-          >
-            <svg class="icon icon-fill icon-play" viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M6 3.2 12.8 8 6 12.8Z" />
-            </svg>
-            <svg class="icon icon-fill icon-pause" viewBox="0 0 16 16" aria-hidden="true" hidden>
-              <path d="M4.5 3h2.2v10H4.5Zm5 0H11.7v10H9.5Z" />
-            </svg>
-          </button>
-          <button id="next-breakpoint" type="button" class="icon-btn jump-btn" data-tip="跳到下一个断点" aria-label="下一个断点">下一个断点</button>
-          <button id="jump-end" type="button" class="icon-btn jump-btn" data-tip="跳到片尾（End）" aria-label="片尾">片尾</button>
-          <button id="preview-rate" type="button" class="icon-btn rate-btn" data-tip="预览倍速 1×，点击或按 \ 切换 0.5× / 1× / 2×" aria-label="预览倍速 1×">1×</button>
+          <div class="tl-transport" role="group" aria-label="播放控制">
+            <button id="jump-start" type="button" class="icon-btn" title="跳到片头（Home）" data-tip="跳到片头（Home）" aria-label="片头">
+              <svg class="icon icon-fill" viewBox="0 0 16 16" aria-hidden="true">
+                <rect x="2.5" y="3" width="1.7" height="10" rx="0.5" />
+                <path d="M13 3.4 6 8l7 4.6Z" />
+              </svg>
+            </button>
+            <button id="prev-breakpoint" type="button" class="icon-btn" title="跳到上一个断点" data-tip="跳到上一个断点" aria-label="上一个断点">
+              <svg class="icon icon-fill" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M2.2 8 4.7 5.5 7.2 8 4.7 10.5Z" />
+                <path d="M13.4 3.6 7.8 8l5.6 4.4Z" />
+              </svg>
+            </button>
+            <button
+              id="play"
+              type="button"
+              class="icon-btn icon-btn-play"
+              title="播放（空格）"
+              data-tip="播放（空格）"
+              aria-label="播放"
+              aria-pressed="false"
+            >
+              <svg class="icon icon-fill icon-play" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M4.8 3 12.8 8 4.8 13Z" />
+              </svg>
+              <svg class="icon icon-fill icon-pause" viewBox="0 0 16 16" aria-hidden="true" hidden>
+                <rect x="4" y="3" width="2.6" height="10" rx="0.6" />
+                <rect x="9.4" y="3" width="2.6" height="10" rx="0.6" />
+              </svg>
+            </button>
+            <button id="next-breakpoint" type="button" class="icon-btn" title="跳到下一个断点" data-tip="跳到下一个断点" aria-label="下一个断点">
+              <svg class="icon icon-fill" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M2.6 3.6 8.2 8l-5.6 4.4Z" />
+                <path d="M8.8 8 11.3 5.5 13.8 8 11.3 10.5Z" />
+              </svg>
+            </button>
+            <button id="jump-end" type="button" class="icon-btn" title="跳到片尾（End）" data-tip="跳到片尾（End）" aria-label="片尾">
+              <svg class="icon icon-fill" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3 3.4 10 8l-7 4.6Z" />
+                <rect x="11.8" y="3" width="1.7" height="10" rx="0.5" />
+              </svg>
+            </button>
+          </div>
+          <span class="tl-sep" aria-hidden="true"></span>
+          <button id="preview-rate" type="button" class="icon-btn rate-btn" title="预览倍速 1×，点击或按 \ 切换 0.5× / 1× / 2×" data-tip="预览倍速 1×，点击或按 \ 切换 0.5× / 1× / 2×" aria-label="预览倍速 1×">1×</button>
           <div class="counter">
             <span class="time-jump"><span id="now" class="time-jump-label" title="点击输入精确位置" aria-label="当前时间，点击输入精确位置">0:00.0</span><input class="time-jump-input" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="跳转到时间（秒或 分:秒）" hidden /></span><span class="counter-total"> / <span id="total">0:12.0</span></span>
           </div>

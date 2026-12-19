@@ -54,7 +54,7 @@ function ensureFrame(): Promise<void> {
 }
 
 async function sendSandbox(
-  payload: { type: "capture" | "trial" | "inspect"; code: string; durationMs: number; timesMs: number[] },
+  payload: Record<string, unknown>,
   timeoutMs = 20_000,
 ): Promise<Record<string, unknown> | null> {
   await ensureFrame();
@@ -103,4 +103,22 @@ export async function inspectLayout(code: string, durationMs: number, timesMs: n
     }));
   }
   return Array.isArray(data.frames) ? (data.frames as LayoutFrameReport[]) : [];
+}
+
+export async function openRenderSession(code: string, durationMs: number, scale: 1 | 2): Promise<{ ok: true } | { ok: false; error: string }> {
+  const data = await sendSandbox({ type: "render-open", code, durationMs, scale }, 15_000);
+  if (!data) return { ok: false, error: "渲染页超时或不可用" };
+  if (data.ok === true) return { ok: true };
+  return { ok: false, error: typeof data.error === "string" ? data.error : "渲染初始化失败" };
+}
+
+export async function renderSessionFrame(timeMs: number): Promise<string> {
+  const data = await sendSandbox({ type: "render-frame", timeMs }, 15_000);
+  if (!data) throw new Error("单帧渲染超时");
+  if (typeof data.png === "string" && data.png) return data.png;
+  throw new Error(typeof data.error === "string" ? data.error : "单帧渲染失败");
+}
+
+export async function closeRenderSession(): Promise<void> {
+  await sendSandbox({ type: "render-close" }, 5_000);
 }

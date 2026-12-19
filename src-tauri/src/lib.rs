@@ -5,6 +5,7 @@ mod error;
 mod film;
 mod harness;
 mod keystore;
+mod mp4;
 mod patch;
 mod project_store;
 mod prompt;
@@ -40,6 +41,10 @@ pub fn run() {
             commands::save_project,
             commands::save_project_as,
             commands::export_film_html,
+            commands::export_mp4_start,
+            commands::export_mp4_frames,
+            commands::export_mp4_finish,
+            commands::export_mp4_cancel,
             commands::read_workspace_file,
             commands::list_workspace_files,
             commands::open_workspace_file,
@@ -86,6 +91,10 @@ mod tests {
         assert!(names.contains(&"allow-open-recent-workspace"));
         assert!(names.contains(&"allow-cancel-generate"));
         assert!(names.contains(&"allow-export-film-html"));
+        assert!(names.contains(&"allow-export-mp4-start"));
+        assert!(names.contains(&"allow-export-mp4-frames"));
+        assert!(names.contains(&"allow-export-mp4-finish"));
+        assert!(names.contains(&"allow-export-mp4-cancel"));
         assert!(names.contains(&"allow-read-workspace-file"));
         assert!(names.contains(&"allow-list-workspace-files"));
         assert!(names.contains(&"allow-open-workspace-file"));

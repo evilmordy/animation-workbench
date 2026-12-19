@@ -10,12 +10,14 @@ use crate::deepseek::{self, complete_until};
 use crate::error::CommandError;
 use crate::harness::{self};
 use crate::keystore::KeyringStore;
+use crate::mp4::Mp4Manager;
 use crate::project_store::{self, autosave_path};
 use crate::providers::{self, ModelsResult, ProbeInput, PublicCatalog, SaveInput, TestResult};
 use crate::skills::{self, SkillCatalog, SkillsDir};
 
 const PROJECT_FILE: &str = "project.json";
 const EXPORT_FILE: &str = "film.html";
+const EXPORT_MP4_FILE: &str = "film.mp4";
 const MAX_ASSET_BYTES: u64 = 4_194_304;
 const EMPTY_PROJECT: &str = r#"{"version":2,"durationMs":12000,"prompt":"","code":"","cues":[],"breakpoints":[],"clips":[],"skills":[]}"#;
 
@@ -27,6 +29,7 @@ pub struct Session {
     providers: Mutex<()>,
     /// 桌面端生成取消标志。true 时 complete_until 提前返回「已取消」。
     generate_cancel: Arc<AtomicBool>,
+    mp4: Mutex<Mp4Manager>,
 }
 
 impl Default for Session {
@@ -38,6 +41,7 @@ impl Default for Session {
             pending_workspace: Mutex::new(None),
             providers: Mutex::new(()),
             generate_cancel: Arc::new(AtomicBool::new(false)),
+            mp4: Mutex::new(Mp4Manager::default()),
         }
     }
 }
@@ -457,6 +461,18 @@ fn pick_save_html(app: &tauri::AppHandle) -> Option<FilePath> {
             .add_filter("HTML", &["html"])
             .set_file_name(EXPORT_FILE)
             .set_title("导出成片"),
+    );
+    builder.blocking_save_file()
+}
+
+fn pick_save_mp4(app: &tauri::AppHandle) -> Option<FilePath> {
+    let builder = with_parent(
+        app,
+        app.dialog()
+            .file()
+            .add_filter("MP4", &["mp4"])
+            .set_file_name(EXPORT_MP4_FILE)
+            .set_title("导出 MP4"),
     );
     builder.blocking_save_file()
 }
@@ -985,6 +1001,59 @@ pub async fn export_film_html(
     project_store::write_bytes_atomic(&path, content.as_bytes())
         .map_err(|_| CommandError::new("无法导出", "io"))?;
     Ok(Some(path.display().to_string()))
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mp4SessionStart {
+    pub session_id: String,
+}
+
+#[tauri::command]
+pub async fn export_mp4_start(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    fps: u32,
+    width: u32,
+    height: u32,
+    total_frames: u32,
+) -> Result<Option<Mp4SessionStart>, CommandError> {
+    let out_path = if let Some(dir) = lock(&session.workspace_dir).clone() {
+        dir.join(EXPORT_MP4_FILE)
+    } else {
+        let Some(file) = pick_save_mp4(&app) else {
+            return Ok(None);
+        };
+        file_path(file, "无法导出 MP4")?
+    };
+    let id = lock(&session.mp4).start(out_path, fps, width, height, total_frames)?;
+    Ok(Some(Mp4SessionStart { session_id: id }))
+}
+
+#[tauri::command]
+pub async fn export_mp4_frames(
+    session: tauri::State<'_, Session>,
+    session_id: String,
+    frames: Vec<String>,
+) -> Result<u32, CommandError> {
+    lock(&session.mp4).append_frames(&session_id, &frames)
+}
+
+#[tauri::command]
+pub async fn export_mp4_finish(
+    session: tauri::State<'_, Session>,
+    session_id: String,
+) -> Result<String, CommandError> {
+    lock(&session.mp4).finish(&session_id)
+}
+
+#[tauri::command]
+pub async fn export_mp4_cancel(
+    session: tauri::State<'_, Session>,
+    session_id: String,
+) -> Result<(), CommandError> {
+    lock(&session.mp4).cancel(&session_id);
+    Ok(())
 }
 
 #[tauri::command]

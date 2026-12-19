@@ -9,6 +9,7 @@ import { openingMessages } from "../src/harness";
 import { loadSkillTexts } from "./skills";
 import { createProviderStore, type ProviderStore } from "./provider-store";
 import { listSkills } from "./skills";
+import { appendMp4Frames, cancelMp4Session, finishMp4Session, startMp4Session } from "./mp4-export";
 
 function sendJson(res: ServerResponse, status: number, body: unknown) {
   const encoded = JSON.stringify(body);
@@ -104,6 +105,13 @@ const PROVIDER_PATHS = new Set([
   "/api/providers/test",
 ]);
 
+const MP4_PATHS = new Set([
+  "/api/export/mp4/start",
+  "/api/export/mp4/frames",
+  "/api/export/mp4/finish",
+  "/api/export/mp4/cancel",
+]);
+
 export async function handleApi(
   req: IncomingMessage,
   res: ServerResponse,
@@ -112,8 +120,45 @@ export async function handleApi(
 ): Promise<boolean> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
-  if (path !== "/api/status" && path !== "/api/generate" && path !== "/api/skills" && !PROVIDER_PATHS.has(path)) {
+  if (
+    path !== "/api/status" &&
+    path !== "/api/generate" &&
+    path !== "/api/skills" &&
+    !PROVIDER_PATHS.has(path) &&
+    !MP4_PATHS.has(path)
+  ) {
     return false;
+  }
+
+  if (MP4_PATHS.has(path)) {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { message: "请求方法不对。", error: "method" });
+      return true;
+    }
+    const limit = path === "/api/export/mp4/frames" ? 48 * 1024 * 1024 : 65_536;
+    const raw = await readJson(req, res, limit);
+    if (raw === undefined) return true;
+    const body = asRecord(raw);
+    try {
+      if (path === "/api/export/mp4/start") {
+        sendJson(res, 200, await startMp4Session(body));
+      } else if (path === "/api/export/mp4/frames") {
+        sendJson(res, 200, await appendMp4Frames(body));
+      } else if (path === "/api/export/mp4/cancel") {
+        sendJson(res, 200, cancelMp4Session(body));
+      } else {
+        const mp4 = await finishMp4Session(body);
+        res.statusCode = 200;
+        res.setHeader("content-type", "video/mp4");
+        res.setHeader("content-disposition", 'attachment; filename="animation.mp4"');
+        res.setHeader("cache-control", "no-store");
+        res.setHeader("content-length", String(mp4.length));
+        res.end(mp4);
+      }
+    } catch (error) {
+      sendFailure(res, error, store);
+    }
+    return true;
   }
 
   if (path === "/api/skills") {
