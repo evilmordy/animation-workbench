@@ -123,6 +123,16 @@
               <button id="run-queue" type="button" class="btn btn-primary" title="按时间顺序依次修改勾选项">一并发</button>
             </div>
           </div>
+          <div id="workspace-files-strip" class="ws-strip" hidden>
+            <div class="ws-strip-head">
+              <span class="ws-strip-title">工作区文件 <span id="ws-strip-count" class="ws-strip-count">0</span></span>
+              <span id="ws-strip-name" class="ws-strip-name"></span>
+              <span class="spacer"></span>
+              <button id="ws-strip-refresh" type="button" class="btn btn-ghost btn-sm" title="刷新工作区文件列表">刷新</button>
+              <button id="ws-strip-folder" type="button" class="btn btn-ghost btn-sm" hidden title="在文件管理器中打开工作区">打开目录</button>
+            </div>
+            <div id="ws-strip-list" class="ws-strip-list" role="list"></div>
+          </div>
           <div id="ref-files-bar" class="ref-files-bar">
             <div class="ref-files-head">
               <button id="add-ref-file" type="button" class="btn btn-ghost btn-sm" title="添加本地参考文件（支持图片、PDF、Word .docx、TXT/MD/CSV/JSON，也可直接拖拽到此面板）">+ 参考文件</button>
@@ -259,62 +269,80 @@
         <p class="help-foot">再按 <kbd>?</kbd> 或 <kbd>Esc</kbd> 关闭；点面板外也可关闭。</p>
       </div>
     </div>
-    <div id="settings-layer" class="settings-layer" hidden>
-      <div id="settings-panel" class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
-        <div class="settings-head">
-          <span id="settings-title">设置</span>
-          <button id="settings-close" type="button" class="btn btn-ghost">关闭</button>
+    <div id="settings-layer" class="modal-layer settings-layer" hidden>
+      <div id="settings-panel" class="mm-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
+        <div class="mm-head">
+          <div class="mm-head-title">
+            <h2 id="settings-title">模型与厂商</h2>
+            <span class="mm-head-sub">配置任意 OpenAI 兼容服务商密钥并一键切换模型</span>
+          </div>
+          <button id="settings-close" type="button" class="mm-close" aria-label="关闭" title="关闭（Esc）">×</button>
         </div>
-        <div class="settings-body">
-          <section id="workspace-settings" class="workspace-settings" hidden>
-            <h2 class="settings-section-title">工作区</h2>
-            <p id="workspace-path" class="workspace-path-line">未打开工作区</p>
-            <div id="recent-workspaces" class="recent-workspaces" hidden></div>
-            <div class="workspace-file-toolbar">
-              <button id="workspace-up" type="button" class="btn btn-ghost" hidden>上级</button>
-              <button id="workspace-refresh" type="button" class="btn btn-ghost">刷新</button>
-              <button id="workspace-import" type="button" class="btn btn-ghost" hidden title="把本地文件复制进当前工作区">导入文件</button>
-              <button id="workspace-open-folder" type="button" class="btn btn-ghost" hidden title="在文件管理器中打开工作区">打开文件夹</button>
-              <button id="workspace-open-film" type="button" class="btn btn-ghost" hidden title="用系统默认方式打开 film.html">打开成片</button>
+        <div class="mm-body">
+          <aside class="mm-sidebar" aria-label="厂商列表">
+            <div id="mm-provider-list" class="mm-provider-list" role="listbox" aria-label="模型厂商"></div>
+            <div class="mm-sidebar-foot">
+              <button id="mm-add-provider" type="button" class="btn btn-ghost mm-add-provider-btn">+ 添加自定义厂商</button>
             </div>
-            <div id="workspace-files" class="workspace-files" role="list"></div>
-            <p id="workspace-note" class="provider-note" role="status"></p>
+          </aside>
+          <section class="mm-main" aria-label="厂商配置">
+            <div class="mm-main-head">
+              <div class="mm-main-ident">
+                <h3 id="mm-provider-title" class="mm-provider-title">DeepSeek</h3>
+                <span id="mm-provider-badge" class="mm-status-badge">未配置</span>
+              </div>
+              <div class="mm-main-actions">
+                <button id="mm-test-btn" type="button" class="btn btn-ghost btn-sm">测试连接</button>
+                <button id="mm-delete-btn" type="button" class="btn btn-ghost btn-sm mm-danger-btn" hidden>删除厂商</button>
+              </div>
+            </div>
+
+            <form id="mm-cred-form" class="mm-card" autocomplete="off">
+              <div class="mm-card-head">
+                <span class="mm-card-title">连接凭据</span>
+                <span id="mm-key-saved" class="mm-key-saved" hidden>已保存密钥</span>
+              </div>
+              <div id="mm-name-row" class="mm-field" hidden>
+                <label for="mm-name-input">厂商名称</label>
+                <input id="mm-name-input" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="例如：Moonshot / 火山引擎 / 本地 Ollama" />
+              </div>
+              <div class="mm-field">
+                <label for="mm-key-input">API Key</label>
+                <div class="mm-input-group">
+                  <input id="mm-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="输入 API Key…" />
+                  <button id="mm-key-toggle" type="button" class="btn btn-ghost btn-sm" title="显示或隐藏密钥">显示</button>
+                  <button id="mm-key-clear" type="button" class="btn btn-ghost btn-sm mm-danger-btn" hidden>清除</button>
+                </div>
+              </div>
+              <div class="mm-field">
+                <label for="mm-base-input">Base URL</label>
+                <input id="mm-base-input" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://api.deepseek.com/v1" />
+              </div>
+              <div id="mm-init-model-row" class="mm-field" hidden>
+                <label for="mm-init-model-input">默认模型 ID</label>
+                <input id="mm-init-model-input" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="例如：deepseek-chat / gpt-4o / qwen-max" />
+              </div>
+              <div class="mm-form-foot">
+                <p id="mm-note" class="mm-note" role="status"></p>
+                <button id="mm-save-btn" type="submit" class="btn btn-primary btn-sm">保存配置</button>
+              </div>
+            </form>
+
+            <div id="mm-models-card" class="mm-card mm-models-card">
+              <div class="mm-card-head">
+                <span class="mm-card-title">模型列表 <span id="mm-models-count" class="mm-count-pill">0</span></span>
+                <button id="mm-refresh-models" type="button" class="btn btn-ghost btn-sm">刷新模型</button>
+              </div>
+              <div class="mm-models-toolbar">
+                <input id="mm-model-search" type="search" class="mm-model-search" placeholder="筛选模型…" autocomplete="off" spellcheck="false" />
+                <div class="mm-model-add">
+                  <input id="mm-model-add-input" type="text" maxlength="128" placeholder="+ 添加模型 ID…" autocomplete="off" spellcheck="false" />
+                  <button id="mm-model-add-btn" type="button" class="btn btn-ghost btn-sm">添加</button>
+                </div>
+              </div>
+              <div id="mm-model-list" class="mm-model-list" role="list"></div>
+            </div>
           </section>
-          <h2 class="settings-section-title">模型</h2>
-          <p class="provider-hint">任意 OpenAI 兼容服务商：填 Base URL + Key + 模型；可用「新增」。点列表里的服务商即切换为当前。环境变量 DEEPSEEK_API_KEY / AWB_VISION_API_KEY 只兜底默认 DeepSeek，其它服务商需自己填 Key。</p>
-          <div id="provider-list" class="provider-list"></div>
-          <form id="provider-form" class="provider-form">
-            <label class="provider-field">
-              <span>名称</span>
-              <input id="provider-name" maxlength="40" autocomplete="off" spellcheck="false" />
-            </label>
-            <label class="provider-field">
-              <span>Base URL</span>
-              <input id="provider-base" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://…/v1（任意 OpenAI 兼容地址）" />
-            </label>
-            <div class="provider-field">
-              <span id="provider-key-label">API Key</span>
-              <span class="provider-inline">
-                <input id="provider-key" type="password" autocomplete="off" spellcheck="false" aria-labelledby="provider-key-label" />
-                <button id="provider-clear-key" type="button" class="btn btn-ghost" hidden>清除</button>
-              </span>
-            </div>
-            <div class="provider-field">
-              <span id="provider-model-label">模型</span>
-              <span class="provider-inline">
-                <input id="provider-model" list="provider-models" maxlength="128" autocomplete="off" spellcheck="false" aria-labelledby="provider-model-label" />
-                <button id="provider-fetch" type="button" class="btn btn-ghost">获取模型</button>
-              </span>
-            </div>
-            <datalist id="provider-models"></datalist>
-            <div class="provider-actions">
-              <button id="provider-new" type="button" class="btn btn-ghost">新增</button>
-              <span class="spacer"></span>
-              <button id="provider-test" type="button" class="btn btn-ghost">测试连接</button>
-              <button type="submit" class="btn btn-primary">保存</button>
-            </div>
-            <p id="provider-note" class="provider-note" role="status"></p>
-          </form>
         </div>
       </div>
     </div>

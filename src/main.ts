@@ -27,10 +27,12 @@ import {
   clearDesktopProject,
   clearStoredProject,
   exportDesktopFilm,
+  listWorkspaceFilesRecursive,
   loadDesktopProject,
   loadProject,
   openDesktopFile,
   openRecentWorkspace,
+  readWorkspaceFileUnified,
   restoreLastWorkspace,
   saveDesktopFile,
   saveDesktopProject,
@@ -218,9 +220,14 @@ const modelPanel = mountModelPanel(
   },
   {
     onCatalog: (next) => modelPicker.setCatalog(next),
+    onOpen: () => modelPicker.close(),
     onChipClick: () => {
-      if (modelPicker.isOpen()) modelPicker.close();
-      else modelPicker.open();
+      if (modelPicker.isOpen()) {
+        modelPicker.close();
+      } else {
+        modelPanel.close();
+        modelPicker.open();
+      }
     },
   },
 );
@@ -844,7 +851,10 @@ filmRun = createFilmRun({
   selectBreakpoint,
   focusClip,
   getReferences: () => referenceFiles.getAttachments(),
+  getWorkspaceFiles: () => workspace.readableFiles(),
   agentTools: {
+    listWorkspaceFiles: () => listWorkspaceFilesRecursive(),
+    readWorkspaceFile: (path) => readWorkspaceFileUnified(path),
     captureFrames,
     trialDraft,
     inspectLayout,
@@ -1286,7 +1296,7 @@ async function onExportFilm() {
       await workspace.refreshPath();
       await workspace.refreshBrowser();
       setStatus(`已导出成片：${path}`, "ok");
-      workspace.note(`已导出：${path}\n设置里可点「打开成片」或点击 film.html`, "ok");
+      workspace.note(`已导出：${path}`, "ok");
     }
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法导出", "error");
