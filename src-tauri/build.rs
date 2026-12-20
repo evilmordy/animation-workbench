@@ -40,6 +40,7 @@ fn main() {
             "save_skill",
             "delete_skill",
             "skills_dir",
+            "parse_reference_file",
         ]));
     tauri_build::try_build(attributes).expect("failed to run tauri-build");
 }
