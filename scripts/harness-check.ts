@@ -1,5 +1,5 @@
 import { runAgent, type AgentTools, type ProcessToolEntry } from "../src/agent";
-import type { ChatMessage } from "../src/agent-protocol";
+import { MAX_TOOL_ROUNDS, toolRoundsCapForScenes, type ChatMessage } from "../src/agent-protocol";
 import { alignCuesWithStoryboard, detectStagnantPairs, summarizeLayoutFrames, validateStoryboard } from "../src/storyboard";
 import { layoutCueLabels } from "../src/timeline-ui";
 import { createDefaultProject, replaceCues, setDuration } from "../src/model";
@@ -1398,6 +1398,48 @@ await (async () => {
     assert(res.subtitles![0]!.text === "欢迎来到控制理论。" && res.subtitles![1]!.sceneId === "step", "subtitles bound to scenes");
     assert(typeof res.durationMs === "number" && res.durationMs > 5000, "total duration reflects timetable");
   });
+
+  await check("多幕工具上限与分幕收敛提示：按幕数扩展上限，capture_frames 提示按 sceneId 定稿", async () => {
+    assert(toolRoundsCapForScenes(1) === MAX_TOOL_ROUNDS, "single scene keeps base cap");
+    assert(toolRoundsCapForScenes(8) === 170, "8 scenes scales to 170 tool calls");
+    assert(toolRoundsCapForScenes(50) === 600, "caps at 600");
+
+    const validSceneCode = (label: string) =>
+      `const box = document.createElement("div"); box.textContent = "${label}"; root.append(box); const tl = createTimeline(); tl.add(box, { opacity: [0, 1], duration: 800 }, 0); tl.add(box, { translateX: [0, 80], duration: 1200 }, duration - 1200); return tl;`;
+    const turns: TurnResult[] = [
+      turn([{
+        id: "sp1",
+        name: "set_script_plan",
+        arguments: JSON.stringify({
+          scenes: [
+            { id: "s1", title: "第一幕", lines: [{ text: "第一幕字幕。", durationMs: 2500 }] },
+            { id: "s2", title: "第二幕", lines: [{ text: "第二幕字幕。", durationMs: 2500 }] },
+          ],
+        }),
+      }]),
+      turn([{ id: "r1", name: "run_draft", arguments: JSON.stringify({ sceneId: "s1", code: validSceneCode("S1") }) }]),
+      turn([{ id: "c1", name: "capture_frames", arguments: JSON.stringify({ sceneId: "s1", target: "draft", timesMs: [500] }) }]),
+      turn([{ id: "k1", name: "commit_draft", arguments: JSON.stringify({ sceneId: "s1" }) }]),
+      turn([{ id: "r2", name: "run_draft", arguments: JSON.stringify({ sceneId: "s2", code: validSceneCode("S2") }) }]),
+      turn([{ id: "k2", name: "commit_draft", arguments: JSON.stringify({ sceneId: "s2" }) }]),
+    ];
+    let idx = 0;
+    let capText = "";
+    const res = await runAgent(
+      createInput(),
+      async (req) => {
+        const last = req.messages[req.messages.length - 1]!;
+        if (last.role === "tool" && last.tool_call_id === "c1") capText = textOf(last);
+        return turns[idx++]!;
+      },
+      [],
+      makeTools(),
+      { note: () => {}, round: () => {} },
+    );
+    assert(res.ok && res.scenes?.length === 2, "2-scene run ok");
+    assert(capText.includes('commit_draft({ sceneId: "s1" })'), "scene-specific convergence hint: " + capText);
+  });
+
 
 }
 

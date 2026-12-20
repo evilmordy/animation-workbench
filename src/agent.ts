@@ -1,8 +1,8 @@
 import {
   MAX_CAPTURE_FRAMES,
   MAX_INSPECT_TIMES,
-  MAX_TOOL_ROUNDS,
   STALL_RUN_DRAFTS,
+  toolRoundsCapForScenes,
   type CapturedFrame,
   type ChatMessage,
   type ContentPart,
@@ -225,6 +225,7 @@ type ToolOutcome = {
   draftClean?: boolean;
   /** capture_frames 截的是 draft。 */
   capturedDraft?: boolean;
+  capturedSceneId?: string;
 };
 
 async function runTool(
@@ -686,6 +687,7 @@ async function runTool(
     return {
       text: lines.join("\n"),
       capturedDraft: resolved.target === "draft" && okCount > 0,
+      capturedSceneId: resolved.sceneId,
       images,
       entry: { name: call.name, status: okCount === frames.length ? "ok" : okCount > 0 ? "warn" : "error", summary, frames: captured },
     };
@@ -882,6 +884,8 @@ export async function runAgent(
   let lastProblem = "仍未通过校验";
   // 最近一份通过 run_draft 校验（试跑通过且无校验问题）的草稿
   let lastPassingDraft: SessionDraft | null = null;
+  const lastPassingSceneDrafts = new Map<string, SessionDraft>();
+  let activeDraftSceneId: string | null = null;
   let draftClean = false;
   let bestProblems = Number.POSITIVE_INFINITY;
   let lastDraftSignature: string | null = null;
@@ -890,27 +894,70 @@ export async function runAgent(
   let commitOnly = false;
   let closingReplies = 0;
 
+  const resetStall = (): void => {
+    bestProblems = Number.POSITIVE_INFINITY;
+    lastDraftSignature = null;
+    stalledDrafts = 0;
+  };
+
+  const currentToolCap = (): number => toolRoundsCapForScenes(multi.scriptPlan?.scenes.length ?? 0);
+
+  const hasMultiFallback = (): boolean =>
+    Boolean(multi.scriptPlan && (multi.committedScenes.size > 0 || lastPassingSceneDrafts.size > 0));
+
   const tryPassingDraft = async (step: number, why: string): Promise<HarnessResult | null> => {
-    if (!lastPassingDraft) return null;
+    if (lastPassingDraft) {
+      const outcome = await runTool(
+        { id: "host_commit", name: "commit_draft", arguments: "{}" },
+        input,
+        tools,
+        lastPassingDraft,
+        storyboard,
+        multi,
+        imagesAllowed,
+      );
+      if (!outcome.commit) return null;
+      sink.note(why + "，已自动采用最近一份通过校验的 draft 定稿。");
+      sink.round({ step, thinking: "", output: "宿主兜底：采用已通过校验的 draft 定稿", problem: "", notes: ["校验通过"] });
+      return { ...outcome.commit, steps: step };
+    }
+    if (!hasMultiFallback() || !multi.scriptPlan) return null;
+    for (const planned of multi.scriptPlan.scenes) {
+      if (multi.committedScenes.has(planned.id)) continue;
+      const passing = lastPassingSceneDrafts.get(planned.id);
+      if (!passing) continue;
+      try {
+        const finalized = finalizeModelCode(passing.code);
+        multi.committedScenes.set(planned.id, {
+          id: planned.id,
+          title: planned.title,
+          durationMs: planned.durationMs,
+          code: finalized,
+        });
+      } catch {
+        // skip invalid scene draft
+      }
+    }
+    if (multi.committedScenes.size === 0) return null;
     const outcome = await runTool(
       { id: "host_commit", name: "commit_draft", arguments: "{}" },
       input,
       tools,
-      lastPassingDraft,
+      null,
       storyboard,
       multi,
       imagesAllowed,
     );
     if (!outcome.commit) return null;
-    sink.note(why + "，已自动采用最近一份通过校验的 draft 定稿。");
-    sink.round({ step, thinking: "", output: "宿主兜底：采用已通过校验的 draft 定稿", problem: "", notes: ["校验通过"] });
+    sink.note(why + "，已自动采用已通过校验的多幕草稿定稿。");
+    sink.round({ step, thinking: "", output: "宿主兜底：采用已通过校验的多幕草稿定稿", problem: "", notes: ["校验通过"] });
     return { ...outcome.commit, steps: step };
   };
 
   const enterCommitOnly = (reason: string): void => {
-    if (commitOnly || !lastPassingDraft) return;
+    if (commitOnly || (!lastPassingDraft && !hasMultiFallback())) return;
     commitOnly = true;
-    draft = lastPassingDraft;
+    if (lastPassingDraft) draft = lastPassingDraft;
     sink.note(reason + "，进入收尾模式：只保留 commit_draft。");
   };
 
@@ -936,15 +983,16 @@ export async function runAgent(
         messages.push(assistantMessage(reply));
         for (const call of reply.toolCalls) {
           toolRounds += 1;
+          const cap = currentToolCap();
           if (commitOnly && call.name !== "commit_draft") {
             messages.push({ role: "tool", tool_call_id: call.id, content: CLOSING_ONLY_COMMIT });
             continue;
           }
-          if (toolRounds > MAX_TOOL_ROUNDS && call.name !== "commit_draft") {
+          if (toolRounds > cap && call.name !== "commit_draft") {
             messages.push({
               role: "tool",
               tool_call_id: call.id,
-              content: "工具调用已达安全上限，请直接输出代码" + (draft ? "或调用 commit_draft 定稿。" : "。"),
+              content: "工具调用已达安全上限，请直接输出代码" + (draft || hasMultiFallback() ? "或调用 commit_draft 定稿。" : "。"),
             });
             continue;
           }
@@ -954,15 +1002,29 @@ export async function runAgent(
             draftClean = Boolean(outcome.draftClean);
           }
           if (outcome.nextSceneDraft) {
-            multi.sceneDrafts.set(outcome.nextSceneDraft.sceneId, outcome.nextSceneDraft.draft);
+            const sid = outcome.nextSceneDraft.sceneId;
+            if (activeDraftSceneId !== sid) {
+              resetStall();
+              activeDraftSceneId = sid;
+            }
+            multi.sceneDrafts.set(sid, outcome.nextSceneDraft.draft);
             draftClean = Boolean(outcome.draftClean);
           }
           if (outcome.nextScriptPlan) multi.scriptPlan = outcome.nextScriptPlan;
-          if (outcome.committedScene) multi.committedScenes.set(outcome.committedScene.id, outcome.committedScene);
+          if (outcome.committedScene) {
+            multi.committedScenes.set(outcome.committedScene.id, outcome.committedScene);
+            if (activeDraftSceneId === outcome.committedScene.id) {
+              resetStall();
+              activeDraftSceneId = null;
+            }
+          }
           if (outcome.nextStoryboard) storyboard = outcome.nextStoryboard;
           if (call.name === "run_draft" && outcome.draftStatus) {
             const status = outcome.draftStatus;
             if (status.passed && outcome.nextDraft) lastPassingDraft = outcome.nextDraft;
+            if (status.passed && outcome.nextSceneDraft) {
+              lastPassingSceneDrafts.set(outcome.nextSceneDraft.sceneId, outcome.nextSceneDraft.draft);
+            }
             const improved = status.problems < bestProblems;
             const repeated = status.signature !== "" && status.signature === lastDraftSignature;
             stalledDrafts = improved && !repeated ? 0 : stalledDrafts + 1;
@@ -980,15 +1042,28 @@ export async function runAgent(
             return { ...outcome.commit, steps: step };
           }
           let text = outcome.text;
-          if (call.name === "capture_frames" && outcome.capturedDraft && draftClean && draft === lastPassingDraft) {
-            text += CONVERGENCE_HINT;
+          if (call.name === "capture_frames" && outcome.capturedDraft && draftClean) {
+            if (outcome.capturedSceneId) {
+              const sid = outcome.capturedSceneId;
+              if (lastPassingSceneDrafts.get(sid) === multi.sceneDrafts.get(sid)) {
+                text += `\n\n提示：幕 ${sid} 草稿校验已无布局问题，确认截图无明显视觉缺陷后请直接调用 commit_draft({ sceneId: "${sid}" }) 定稿并继续下一幕，不必继续微调。`;
+              }
+            } else if (draft === lastPassingDraft) {
+              text += CONVERGENCE_HINT;
+            }
           }
-          if (stalledDrafts >= STALL_RUN_DRAFTS && lastPassingDraft) {
-            enterCommitOnly("连续 " + stalledDrafts + " 次 run_draft 没有减少问题");
-            stalledDrafts = 0;
+          if (stalledDrafts >= STALL_RUN_DRAFTS) {
+            if (activeDraftSceneId && lastPassingSceneDrafts.has(activeDraftSceneId)) {
+              text += `\n\n提示：幕 ${activeDraftSceneId} 连续 ${stalledDrafts} 次 run_draft 未减少问题，且已有通过校验的草稿。请直接调用 commit_draft({ sceneId: "${activeDraftSceneId}" }) 定稿当前幕并推进下一幕。`;
+              stalledDrafts = 0;
+            } else if (lastPassingDraft) {
+              enterCommitOnly("连续 " + stalledDrafts + " 次 run_draft 没有减少问题");
+              stalledDrafts = 0;
+            }
           }
-          if (toolRounds >= MAX_TOOL_ROUNDS && lastPassingDraft) {
-            enterCommitOnly("工具调用已达 " + MAX_TOOL_ROUNDS + " 次安全上限");
+          const updatedCap = currentToolCap();
+          if (toolRounds >= updatedCap && (lastPassingDraft || hasMultiFallback())) {
+            enterCommitOnly("工具调用已达 " + updatedCap + " 次安全上限");
           }
           if (commitOnly && !text.includes("commit_draft")) text += "\n\n" + CLOSING_ONLY_COMMIT;
           const parts: ContentPart[] = [{ type: "text", text }];
@@ -997,9 +1072,10 @@ export async function runAgent(
           if (sink.tool) sink.tool(outcome.entry);
           else sink.note("执行 " + call.name + "：" + outcome.entry.summary);
         }
-        if (toolRounds >= MAX_TOOL_ROUNDS && !lastPassingDraft && toolsEnabled) {
+        const finalCap = currentToolCap();
+        if (toolRounds >= finalCap && !lastPassingDraft && !hasMultiFallback() && toolsEnabled) {
           toolsEnabled = false;
-          sink.note("工具调用已达 " + MAX_TOOL_ROUNDS + " 次安全上限，且没有通过校验的 draft，后续不再提供工具。");
+          sink.note("工具调用已达 " + finalCap + " 次安全上限，且没有通过校验的 draft，后续不再提供工具。");
         }
         continue;
       }
@@ -1037,7 +1113,7 @@ export async function runAgent(
       problem: outcome.problem,
       notes: [],
     });
-    if (lastPassingDraft && (commitOnly || !toolsEnabled || looksLikeBrokenFinal(raw, outcome.problem) || step === MAX_HARNESS_STEPS)) {
+    if ((lastPassingDraft || hasMultiFallback()) && (commitOnly || !toolsEnabled || looksLikeBrokenFinal(raw, outcome.problem) || step === MAX_HARNESS_STEPS)) {
       const fallback = await tryPassingDraft(step, "最终回复未通过校验（" + outcome.problem.slice(0, 60) + "）");
       if (fallback) return fallback;
     }

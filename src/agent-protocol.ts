@@ -83,6 +83,13 @@ export type LayoutFrameReport = {
 
 /** 宽松的工具调用安全上限，只防极端异常；正常推进不会被掐断。 */
 export const MAX_TOOL_ROUNDS = 60;
+/** 多幕长片模式下每幕分配的工具调用预算。 */
+export const MAX_TOOL_ROUNDS_PER_SCENE = 20;
+
+export function toolRoundsCapForScenes(sceneCount: number): number {
+  if (sceneCount <= 1) return MAX_TOOL_ROUNDS;
+  return Math.min(600, Math.max(MAX_TOOL_ROUNDS, sceneCount * MAX_TOOL_ROUNDS_PER_SCENE + 10));
+}
 /** 连续多少次 run_draft 没有减少问题数，视为无进展并进入收尾模式。 */
 export const STALL_RUN_DRAFTS = 4;
 export const MAX_CAPTURE_FRAMES = 4;
