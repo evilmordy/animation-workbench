@@ -1,0 +1,277 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "plan_storyboard",
+      "description": "新建整片写代码前先提交结构化分镜计划（总时长、配色方案、960×540 功能分区、各幕时间表、退场清理清单与抽查时刻）。宿主会免费硬校验幕数、连续性、分区重叠与板面代谢，通过后返回 recommendedCheckTimesMs 供后续 inspect_layout 直接使用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "totalDurationMs": {
+            "type": "number",
+            "description": "整片总时长（毫秒）"
+          },
+          "palette": {
+            "type": "object",
+            "properties": {
+              "background": {
+                "type": "string",
+                "description": "舞台底色（拒绝纯黑 #000/#000000/black）"
+              },
+              "primary": {
+                "type": "string",
+                "description": "主色（文字或核心图形）"
+              },
+              "secondary": {
+                "type": "string",
+                "description": "辅助色（可选）"
+              },
+              "accent": {
+                "type": "string",
+                "description": "强调色（可选）"
+              }
+            },
+            "required": [
+              "background",
+              "primary"
+            ]
+          },
+          "zones": {
+            "type": "array",
+            "description": "960×540 舞台上的主要功能分区（至少 2 个，互不明显重叠）",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "width": {
+                  "type": "number"
+                },
+                "height": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "x",
+                "y",
+                "width",
+                "height"
+              ]
+            }
+          },
+          "scenes": {
+            "type": "array",
+            "description": "2–10 幕分镜，时间连续铺满整片；第 2 幕起必须声明 exitElements 说明退场/替换的旧元素",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "startMs": {
+                  "type": "number"
+                },
+                "endMs": {
+                  "type": "number"
+                },
+                "concept": {
+                  "type": "string"
+                },
+                "visual": {
+                  "type": "string"
+                },
+                "exitElements": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "checkTimesMs": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "startMs",
+                "endMs",
+                "concept",
+                "visual",
+                "exitElements",
+                "checkTimesMs"
+              ]
+            }
+          }
+        },
+        "required": [
+          "totalDurationMs",
+          "palette",
+          "zones",
+          "scenes"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "run_draft",
+      "description": "把草稿代码（或基于当前代码/最新草稿的 SEARCH/REPLACE 补丁）放进隔离环境试跑，并运行语法、禁库与时间轴覆盖校验；绝不覆盖用户当前成片。试跑通过后会暂存为 draft 并附带关键时刻的 layoutCheck 摘要，供后续 inspect_layout 和 capture_frames 检查。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "完整函数体 JS 代码（新建整片或整体重写时提供）"
+          },
+          "patch": {
+            "type": "string",
+            "description": "SEARCH/REPLACE 局部补丁文本（修改已有代码或最新草稿时提供）"
+          },
+          "durationMs": {
+            "type": "number",
+            "description": "草稿总时长（毫秒），自定时长新建时建议提供"
+          },
+          "cues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "timeMs": {
+                  "type": "number"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "timeMs",
+                "title"
+              ]
+            },
+            "description": "可选参考分割列表，用于一并检查时间轴与分割覆盖"
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "inspect_layout",
+      "description": "在 960×540 隔离舞台中跳到指定时刻，量化测量可见 DOM/SVG 的边界框与跨帧变化，返回是否空白舞台、越界元素、可见文本/块重叠、零尺寸 SVG 及 stagnantPairs（静止段）。纯 JSON 返回，一次最多 6 个时刻。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "timesMs": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "要检查的时刻，单位毫秒，最多 6 个"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "current",
+              "draft"
+            ],
+            "description": "检查对象：current 表示用户当前成片，draft 表示最近一次 run_draft 暂存的草稿。省略时若已有 draft 则默认 draft，否则为 current。"
+          }
+        },
+        "required": [
+          "timesMs"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "capture_frames",
+      "description": "截取指定时刻的舞台画面，返回 PNG 截图。支持截取修改前的当前成片（current）或 run_draft 暂存的新草稿（draft）。一次最多 4 个时刻。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "timesMs": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "要截图的时刻，单位毫秒，最多 4 个"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "current",
+              "draft"
+            ],
+            "description": "截图对象：current 表示用户当前成片，draft 表示最近一次 run_draft 暂存的草稿。省略时若已有 draft 则默认 draft，否则为 current。"
+          }
+        },
+        "required": [
+          "timesMs"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_preview_errors",
+      "description": "读取当前成片在预览里运行时报出的错误。没有错误时返回空。",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_skills",
+      "description": "列出可用的画法/风格 Skill（名称、slug、简介），便于按需查阅，不必靠猜。",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_skill",
+      "description": "按 slug 读取指定画法/风格 Skill 的完整正文规范。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string",
+            "description": "list_skills 返回的 skill slug"
+          }
+        },
+        "required": [
+          "slug"
+        ]
+      }
+    }
+  }
+]
