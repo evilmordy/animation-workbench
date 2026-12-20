@@ -22,7 +22,7 @@ import {
 import { applyPatches, parsePatches, scopeProblem, shellProblem } from "./patch";
 import { MAX_CUE_TITLE, MAX_CUES, MAX_DURATION_MS, MIN_DURATION_MS, STAGE_HEIGHT, STAGE_WIDTH, codePointSlice } from "./shared";
 import type { SkillCatalog, SkillText } from "./skills";
-import { validateStoryboard, type StoryboardPlan } from "./storyboard";
+import { alignCuesWithStoryboard, summarizeLayoutFrames, validateStoryboard, type StoryboardPlan } from "./storyboard";
 import { outsideWindowTimelineProblem, timelineCoverageProblem } from "./timeline";
 import type { CueDraft, GenerateRequest } from "./types";
 
@@ -72,6 +72,11 @@ type SessionDraft = {
   code: string;
   durationMs: number;
   cues: CueDraft[] | null;
+};
+
+type SessionStoryboard = {
+  plan: StoryboardPlan;
+  recommendedCheckTimesMs: number[];
 };
 
 function observation(problem: string): string {
@@ -143,6 +148,7 @@ type ToolOutcome = {
   images: { timeMs: number; png: string }[];
   entry: ProcessToolEntry;
   nextDraft?: SessionDraft;
+  nextStoryboard?: SessionStoryboard;
 };
 
 async function runTool(
@@ -150,6 +156,7 @@ async function runTool(
   input: GenerateRequest,
   tools: AgentTools,
   draft: SessionDraft | null,
+  storyboard: SessionStoryboard | null,
   imagesAllowed: boolean,
 ): Promise<ToolOutcome> {
   const record = parseJsonArgs(call.arguments);
@@ -172,7 +179,7 @@ async function runTool(
           ok: true,
           summary: validated.summary,
           recommendedCheckTimesMs: validated.recommendedCheckTimesMs,
-          note: "分镜校验通过。请按此分镜编写代码并调 run_draft，再用 recommendedCheckTimesMs 调 inspect_layout 自检。",
+          note: "分镜校验通过。请按此分镜编写代码并调 run_draft（Auto 模式会自动沿用 totalDurationMs，且试跑通过后自动附带 recommendedCheckTimesMs 的 layoutCheck 摘要，0 问题时无需再单独调 inspect_layout；只需 1 次 capture_frames 截 3–4 帧目视确认后直接输出成片）。",
         },
         null,
         2,
@@ -183,6 +190,10 @@ async function runTool(
         status: "ok",
         summary: validated.summary,
         storyboard: validated.plan,
+      },
+      nextStoryboard: {
+        plan: validated.plan,
+        recommendedCheckTimesMs: validated.recommendedCheckTimesMs,
       },
     };
   }
@@ -256,9 +267,22 @@ async function runTool(
       : null;
     const autoCreate = input.mode === "create" && input.durationAuto === true;
     let effectiveDuration = input.durationMs;
+    const inheritedDuration = draft?.durationMs ?? storyboard?.plan.totalDurationMs ?? null;
     if (autoCreate) {
-      if (reqDuration !== null && reqDuration >= MIN_DURATION_MS && reqDuration <= MAX_DURATION_MS) {
+      const looksLikeDefaultFallback =
+        inheritedDuration !== null &&
+        reqDuration === input.durationMs &&
+        Math.abs(inheritedDuration - input.durationMs) > 1000;
+      if (
+        reqDuration !== null &&
+        reqDuration >= MIN_DURATION_MS &&
+        reqDuration <= MAX_DURATION_MS &&
+        !looksLikeDefaultFallback
+      ) {
         effectiveDuration = reqDuration;
+      } else if (inheritedDuration !== null) {
+        effectiveDuration = inheritedDuration;
+        warnings.push(`已自动沿用分镜/草稿时长 ${effectiveDuration}ms。`);
       } else {
         warnings.push("自定时长模式建议传 2000–180000 之间的 durationMs，当前按默认时长试跑。");
       }
@@ -311,13 +335,54 @@ async function runTool(
         if (outside) validationErrors.push(outside);
       }
     }
-    const coverage = timelineCoverageProblem(effectiveDuration, finalized, cues);
+    const effectiveCues =
+      cues ?? draft?.cues ?? (storyboard ? alignCuesWithStoryboard(null, storyboard.plan, effectiveDuration) : null);
+    const coverage = timelineCoverageProblem(effectiveDuration, finalized, effectiveCues);
     if (coverage) validationErrors.push(coverage);
 
     const sampleTimes = [0, Math.round(effectiveDuration * 0.5), Math.max(0, effectiveDuration - 50)];
     const trial = await tools.trialDraft(finalized, effectiveDuration, sampleTimes);
     const savedAsDraft = trial.ok;
     const ok = trial.ok && validationErrors.length === 0;
+
+    let layoutCheck:
+      | {
+          checkedTimesMs: number[];
+          issues: string[];
+          stagnantPairs: ReturnType<typeof summarizeLayoutFrames>["stagnantPairs"];
+          lowCoverageTimesMs: number[];
+          frames: unknown[];
+        }
+      | undefined;
+    if (trial.ok) {
+      const checkTimes =
+        storyboard && storyboard.recommendedCheckTimesMs.length > 0
+          ? storyboard.recommendedCheckTimesMs.filter((t) => t >= 0 && t <= effectiveDuration).slice(0, MAX_INSPECT_TIMES)
+          : [0.08, 0.25, 0.45, 0.65, 0.9].map((r) => Math.round(effectiveDuration * r));
+      if (checkTimes.length > 0) {
+        try {
+          const inspected = await tools.inspectLayout(finalized, effectiveDuration, checkTimes);
+          const layout = summarizeLayoutFrames(inspected, effectiveDuration);
+          layoutCheck = {
+            checkedTimesMs: checkTimes,
+            issues: layout.issues,
+            stagnantPairs: layout.stagnantPairs,
+            lowCoverageTimesMs: layout.lowCoverageTimesMs,
+            frames:
+              layout.issues.length > 0 || layout.lowCoverageTimesMs.length > 0
+                ? layout.cleanFrames
+                : layout.cleanFrames.map((f) => ({
+                    timeMs: f.timeMs,
+                    visibleCount: f.visibleCount,
+                    coverageRatio: f.coverageRatio,
+                  })),
+          };
+        } catch {
+          // 隔离布局检查失败不阻断草稿暂存
+        }
+      }
+    }
+
     const result = {
       ok,
       savedAsDraft,
@@ -325,17 +390,24 @@ async function runTool(
       runtimeErrors: trial.runtimeErrors,
       validationErrors,
       warnings,
+      ...(layoutCheck ? { layoutCheck } : {}),
     };
+    const layoutNote = layoutCheck
+      ? layoutCheck.issues.length > 0
+        ? `，布局：${layoutCheck.issues.join("、")}`
+        : "，布局 0 问题"
+      : "";
     const summary = !trial.ok
       ? `运行报错（${trial.runtimeErrors[0] ?? "运行失败"}）`
       : validationErrors.length > 0
         ? `试跑已暂存，但有 ${validationErrors.length} 项校验问题`
-        : `试跑通过（${Math.round(effectiveDuration / 1000)}s，已暂存 draft）`;
+        : `试跑通过（${Math.round(effectiveDuration / 1000)}s${layoutNote}，已暂存 draft）`;
+    const hasLayoutIssues = Boolean(layoutCheck && layoutCheck.issues.length > 0);
     return {
       text: JSON.stringify(result, null, 2),
       images: [],
-      entry: { name: call.name, status: ok ? "ok" : trial.ok ? "warn" : "error", summary },
-      ...(savedAsDraft ? { nextDraft: { code: finalized, durationMs: effectiveDuration, cues } } : {}),
+      entry: { name: call.name, status: !trial.ok ? "error" : ok && !hasLayoutIssues ? "ok" : "warn", summary },
+      ...(savedAsDraft ? { nextDraft: { code: finalized, durationMs: effectiveDuration, cues: effectiveCues } } : {}),
     };
   }
 
@@ -349,35 +421,20 @@ async function runTool(
       return { text: "没有给出有效的 timesMs（毫秒）。", images: [], entry: { name: call.name, status: "error", summary: "缺少有效时刻" } };
     }
     const frames = await tools.inspectLayout(resolved.code, resolved.durationMs, times);
-    let overlapCount = 0;
-    let overflowCount = 0;
-    let emptyCount = 0;
-    let zeroSvgCount = 0;
-    let errorCount = 0;
-    for (const f of frames) {
-      overlapCount += f.overlaps.length;
-      overflowCount += f.overflows.length;
-      zeroSvgCount += f.zeroSizeSvgs.length;
-      if (f.emptyStage) emptyCount += 1;
-      if (f.error) errorCount += 1;
-    }
-    const issues: string[] = [];
-    if (overlapCount) issues.push(`${overlapCount} 处叠字`);
-    if (overflowCount) issues.push(`${overflowCount} 处越界`);
-    if (emptyCount) issues.push(`${emptyCount} 帧空白`);
-    if (zeroSvgCount) issues.push(`${zeroSvgCount} 处零尺寸 SVG`);
-    if (errorCount) issues.push(`${errorCount} 帧出错`);
-    const summary = `${resolved.target}（${times.length} 时刻）：` + (issues.length ? issues.join("、") : "0 问题");
+    const layout = summarizeLayoutFrames(frames, resolved.durationMs);
+    const summary = `${resolved.target}（${times.length} 时刻）：` + (layout.issues.length ? layout.issues.join("、") : "0 问题");
     const payload = {
       target: resolved.target,
       durationMs: resolved.durationMs,
       stage: { width: STAGE_WIDTH, height: STAGE_HEIGHT },
-      frames,
+      stagnantPairs: layout.stagnantPairs,
+      lowCoverageTimesMs: layout.lowCoverageTimesMs,
+      frames: layout.cleanFrames,
     };
     return {
       text: JSON.stringify(payload, null, 2),
       images: [],
-      entry: { name: call.name, status: errorCount ? "error" : issues.length ? "warn" : "ok", summary },
+      entry: { name: call.name, status: layout.errorCount ? "error" : layout.issues.length ? "warn" : "ok", summary },
     };
   }
 
@@ -447,6 +504,7 @@ export async function runAgent(
   let imagesAllowed = true;
   let toolRounds = 0;
   let draft: SessionDraft | null = null;
+  let storyboard: SessionStoryboard | null = null;
   let lastProblem = "仍未通过校验";
 
   for (let step = 1; step <= MAX_HARNESS_STEPS; step += 1) {
@@ -466,8 +524,9 @@ export async function runAgent(
             messages.push({ role: "tool", tool_call_id: call.id, content: "工具调用次数已达上限，请直接输出代码。" });
             continue;
           }
-          const outcome = await runTool(call, input, tools, draft, imagesAllowed);
+          const outcome = await runTool(call, input, tools, draft, storyboard, imagesAllowed);
           if (outcome.nextDraft) draft = outcome.nextDraft;
+          if (outcome.nextStoryboard) storyboard = outcome.nextStoryboard;
           const parts: ContentPart[] = [{ type: "text", text: outcome.text }];
           for (const image of outcome.images) parts.push({ type: "image_url", image_url: { url: image.png } });
           messages.push({ role: "tool", tool_call_id: call.id, content: parts.length > 1 ? parts : outcome.text });
@@ -493,10 +552,14 @@ export async function runAgent(
         problem: "",
         notes: ["校验通过"],
       });
+      const finalDuration = outcome.durationMs ?? input.durationMs;
+      const finalCues = storyboard
+        ? alignCuesWithStoryboard(outcome.cues, storyboard.plan, finalDuration)
+        : outcome.cues;
       return {
         ok: true,
         code: outcome.code,
-        cues: outcome.cues,
+        cues: finalCues,
         steps: step,
         mode: input.mode,
         durationMs: outcome.durationMs,
@@ -520,3 +583,4 @@ export async function runAgent(
     mode: input.mode,
   };
 }
+

@@ -59,11 +59,21 @@ export type LayoutZeroSvg = {
   height: number;
 };
 
+export type LayoutStagnantPair = {
+  fromMs: number;
+  toMs: number;
+  kind: "scene" | "graphics";
+  note: string;
+};
+
 export type LayoutFrameReport = {
   timeMs: number;
   emptyStage: boolean;
   visibleCount: number;
   coverageRatio?: number;
+  graphicCount?: number;
+  graphicHash?: string;
+  sceneHash?: string;
   overflows: LayoutOverflow[];
   overlaps: LayoutOverlap[];
   zeroSizeSvgs: LayoutZeroSvg[];
@@ -139,7 +149,7 @@ export const AGENT_TOOLS = [
     function: {
       name: "run_draft",
       description:
-        "把草稿代码（或基于当前代码/最新草稿的 SEARCH/REPLACE 补丁）放进隔离环境试跑，并运行语法、禁库与时间轴覆盖校验；绝不覆盖用户当前成片。试跑无运行时错误后会暂存为本次会话的 draft，供后续 inspect_layout 和 capture_frames 检查。",
+        "把草稿代码（或基于当前代码/最新草稿的 SEARCH/REPLACE 补丁）放进隔离环境试跑，并运行语法、禁库与时间轴覆盖校验；绝不覆盖用户当前成片。试跑通过后会暂存为 draft 并附带关键时刻的 layoutCheck 摘要，供后续 inspect_layout 和 capture_frames 检查。",
       parameters: {
         type: "object",
         properties: {
@@ -176,7 +186,7 @@ export const AGENT_TOOLS = [
     function: {
       name: "inspect_layout",
       description:
-        "在 960×540 隔离舞台中跳到指定时刻，量化测量可见 DOM/SVG 的边界框，返回是否空白舞台、越界元素、可见文本/块重叠、零尺寸 SVG。纯 JSON 返回，非视觉模型也能精确排查叠字、残影、越界和黑屏。一次最多 6 个时刻。",
+        "在 960×540 隔离舞台中跳到指定时刻，量化测量可见 DOM/SVG 的边界框与跨帧变化，返回是否空白舞台、越界元素、可见文本/块重叠、零尺寸 SVG 及 stagnantPairs（静止段）。纯 JSON 返回，一次最多 6 个时刻。",
       parameters: {
         type: "object",
         properties: {
@@ -365,3 +375,5 @@ export function stripReasoning(messages: readonly ChatMessage[]): ChatMessage[] 
 export function hasReasoning(messages: readonly ChatMessage[]): boolean {
   return messages.some((message) => typeof message.reasoning_content === "string");
 }
+
+

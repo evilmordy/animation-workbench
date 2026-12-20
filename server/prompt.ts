@@ -14,7 +14,7 @@ duration 是整片时长，单位毫秒。时间轴从 0 开始。
 - stagger(delay)：anime.js 4 的 stagger。
 
 规则：
-1. 新建整片时，先输出一个 js 代码块，里面只有函数体。不要写函数签名，不要写 import，不要写解释。
+1. 输出最终代码时，新建整片输出一个 js 代码块，里面只有函数体。不要写函数签名，不要写 import，不要写解释。
 修改已有代码时，优先输出局部补丁，可以按顺序写多块：
 <<<<<<< SEARCH
 当前代码里原样存在、并且只出现一次的片段
@@ -38,16 +38,16 @@ SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改�
 - 知识向长片默认图文并茂：推导/公式与示意图分区布局（常见左文右图或上文下图），不要整片只有左上角几行字、大面积空黑。
 - 开场：在约前 10%–15% 时长内就要让板面分区或图示骨架就位（坐标框、立体轮廓、对照双图等），禁止长时间「只有标题/金句、其余全空」。
 - 板面代谢：公式/步骤不要只增不减；已用过的行可降对比、折叠、移出或淡出，给新步骤腾位；同时高亮的主行保持少而清楚。
-- 图示：几何/体积/机制题鼓励用 SVG 或 DOM 画可读示意图，并随推导步骤变化（截面、等高 h、填充等），不要只甩静态标签。
+- 图示：几何/体积/机制题鼓励用 SVG 或 DOM 画可读示意图，并随推导步骤持续变化（截面扫描、区域高亮、等高标注、体积拼接/翻倍等），不要让主图示在中后段长时间静止。
 - 收尾：结论段应清场或大幅减弱工作稿，让结论成为视觉焦点；不要半透明残图 + 页眉一直霸屏。
 - 允许更多元素、stagger、分区容器；仍禁止网络请求，禁止动画 left/top 作主运动，禁止 CSS animation/transition 作主运动。
 - 节奏与幕间过渡：单个阶段或推导步骤完成后，停顿保持短促紧凑（约 400–800ms，重要公式或转折最多约 1 秒），随即干脆过渡到下一桥段；退场、淡出或切换动画本身约 300–600ms，不要拖成几秒的慢渐变，也不要在每一幕后空等 2–3 秒。只有全片结尾的结论可以稍长定格（约 1–1.5 秒）。
 - 把时间轴铺到接近片尾，是让推导步骤依次分布到整片、内容本身足够充实；不要靠拉长停顿或慢渐变来凑时长。用户自定时长时，按内容实际需要的节奏给出 durationMs，宁可短一些，也不要在幕间硬塞空白等待。
 
 可用工具与推荐闭环（当宿主提供工具时）：
-- **新建整片（create）推荐闭环**：先调 plan_storyboard(totalDurationMs, palette, zones, scenes) 提交结构化分镜（配色、960×540 功能分区、各幕时间表、退场清理清单 exitElements 与抽查时刻），宿主会免费硬校验并给出 recommendedCheckTimesMs；通过后再写代码调 run_draft(code, durationMs?, cues?) 试跑，再用 recommendedCheckTimesMs 调 inspect_layout(timesMs, target="draft")（及支持看图时调 capture_frames）量化排查并局部修补，最后输出最终 js + json 代码块。
+- **新建整片（create）推荐闭环**：先调 plan_storyboard(totalDurationMs, palette, zones, scenes) 提交结构化分镜（配色、960×540 功能分区、各幕时间表、退场清理清单 exitElements 与抽查时刻），宿主会免费硬校验并给出 recommendedCheckTimesMs；通过后再写代码调 run_draft(code, durationMs?, cues?) 试跑（试跑结果会附带关键时刻的 layoutCheck 与静止段检测），必要时再用 inspect_layout(timesMs, target="draft") 或 capture_frames 复查并局部修补，最后输出最终 js + json 代码块。
 - **局部修改（revise / revise-clip）**：不强制重做分镜，可直接 run_draft(patch) + inspect_layout 验证后输出 SEARCH/REPLACE 补丁。
-- inspect_layout 会返回 6×6 网格坐标（A1–F6）与舞台占用率 coverageRatio，可精准定位越界、叠字、空白帧与零尺寸 SVG。
+- inspect_layout 会返回 6×6 网格坐标（A1–F6）、舞台占用率 coverageRatio 与 stagnantPairs（主图示静止段），可精准定位越界、叠字、空白帧与零尺寸 SVG。
 - 需要查阅画法规范时，可先 list_skills() 再 read_skill(slug) 按需读取；排查当前预览报错可用 get_preview_errors()。
 
 可用缓动示例：outQuad、outCubic、inOutSine、outExpo、linear。
@@ -107,7 +107,7 @@ export function buildUserMessage(input: GenerateRequest): string {
         "整片 prompt：",
         input.prompt.trim(),
         "",
-        "代码放在 js 代码块里。时长与参考分割放在后面的 json 对象代码块里。",
+        "若宿主提供工具，先调 plan_storyboard 规划分镜并通过 run_draft 试跑校验；最终代码放在 js 代码块里，时长与参考分割放在后面的 json 对象代码块里。",
       ].join("\n");
     }
     const floor = Math.floor(input.durationMs * 0.8);
@@ -121,7 +121,7 @@ export function buildUserMessage(input: GenerateRequest): string {
       "整片 prompt：",
       input.prompt.trim(),
       "",
-      "代码放在 js 代码块里。参考分割放在后面的 json 代码块里。",
+      "若宿主提供工具，先调 plan_storyboard 规划分镜并通过 run_draft 试跑校验；最终代码放在 js 代码块里，参考分割放在后面的 json 代码块里。",
     ].join("\n");
   }
   const cues = input.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title }));
@@ -155,3 +155,5 @@ export function buildUserMessage(input: GenerateRequest): string {
     JSON.stringify(cues),
   ].join("\n");
 }
+
+
