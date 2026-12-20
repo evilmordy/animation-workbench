@@ -13,6 +13,17 @@ use crate::timeline;
 pub const MAX_STEPS: u32 = 4;
 pub const MIN_CLIP_MS: i64 = 500;
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceAttachment {
+    pub name: String,
+    pub kind: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub image_url: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub enum GenerateInput {
     Create {
@@ -20,6 +31,7 @@ pub enum GenerateInput {
         duration_ms: i64,
         duration_auto: bool,
         skills: Vec<String>,
+        references: Vec<ReferenceAttachment>,
     },
     Revise {
         prompt: String,
@@ -28,6 +40,7 @@ pub enum GenerateInput {
         code: String,
         cues: Vec<CueDraft>,
         skills: Vec<String>,
+        references: Vec<ReferenceAttachment>,
     },
     ReviseClip {
         prompt: String,
@@ -37,6 +50,7 @@ pub enum GenerateInput {
         code: String,
         cues: Vec<CueDraft>,
         skills: Vec<String>,
+        references: Vec<ReferenceAttachment>,
     },
 }
 
@@ -52,6 +66,14 @@ impl GenerateInput {
     pub fn skills(&self) -> &[String] {
         match self {
             Self::Create { skills, .. } | Self::Revise { skills, .. } | Self::ReviseClip { skills, .. } => skills,
+        }
+    }
+
+    pub fn references(&self) -> &[ReferenceAttachment] {
+        match self {
+            Self::Create { references, .. }
+            | Self::Revise { references, .. }
+            | Self::ReviseClip { references, .. } => references,
         }
     }
 }
@@ -77,6 +99,8 @@ pub struct GenerateBody {
     pub cues: Vec<CueDraft>,
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(default)]
+    pub references: Vec<ReferenceAttachment>,
 }
 
 #[derive(Debug, Serialize)]
@@ -163,6 +187,44 @@ fn resolve_request_duration(body: &GenerateBody) -> Result<i64, CommandError> {
     }
 }
 
+fn sanitize_references(items: Vec<ReferenceAttachment>) -> Vec<ReferenceAttachment> {
+    const MAX_REFS: usize = 6;
+    const MAX_TEXT_TOTAL: usize = 60_000;
+    const MAX_IMAGE_URL: usize = 4_500_000;
+    let mut out = Vec::new();
+    let mut total_text = 0usize;
+    for item in items {
+        if out.len() >= MAX_REFS {
+            break;
+        }
+        let name: String = item.name.trim().chars().take(160).collect();
+        if name.is_empty() {
+            continue;
+        }
+        match item.kind.as_str() {
+            "image" => {
+                let url = item.image_url.unwrap_or_default().trim().to_string();
+                if !url.starts_with("data:image/") || url.len() > MAX_IMAGE_URL {
+                    continue;
+                }
+                out.push(ReferenceAttachment { name, kind: "image".to_string(), text: None, image_url: Some(url) });
+            }
+            "pdf" | "docx" | "text" => {
+                let raw = item.text.unwrap_or_default().trim().to_string();
+                if raw.is_empty() || total_text >= MAX_TEXT_TOTAL {
+                    continue;
+                }
+                let budget = MAX_TEXT_TOTAL - total_text;
+                let text: String = raw.chars().take(budget).collect();
+                total_text += text.chars().count();
+                out.push(ReferenceAttachment { name, kind: item.kind, text: Some(text), image_url: None });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     let prompt = body.prompt.trim();
     if prompt.is_empty() {
@@ -178,12 +240,14 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     let cues = sanitize_cues(body.cues);
     let skills = skills::parse_skill_selection(body.skills)
         .map_err(|message| CommandError::new(message, "bad_request"))?;
+    let references = sanitize_references(body.references);
     if body.mode == "create" {
         return Ok(GenerateInput::Create {
             prompt: prompt.to_string(),
             duration_ms,
             duration_auto: body.duration_auto,
             skills,
+            references,
         });
     }
     if body.mode == "revise-clip" {
@@ -201,6 +265,7 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
             code: body.code,
             cues,
             skills,
+            references,
         });
     }
     if body.mode != "revise" {
@@ -216,6 +281,7 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
         code: body.code,
         cues,
         skills,
+        references,
     })
 }
 
@@ -578,8 +644,7 @@ mod tests {
             prompt: "方块向右移动".to_string(),
             duration_ms: 12_000,
             duration_auto: false,
-            skills: Vec::new(),
-        }
+            skills: Vec::new(), references: Vec::new() }
     }
 
     fn revise_input(code: &str) -> GenerateInput {
@@ -592,8 +657,7 @@ mod tests {
                 time_ms: 0,
                 title: "开场".to_string(),
             }],
-            skills: Vec::new(),
-        }
+            skills: Vec::new(), references: Vec::new() }
     }
 
     fn fenced(code: &str, cues: &str) -> String {
@@ -880,8 +944,7 @@ mod tests {
             end_ms: 0,
             code: String::new(),
             cues: Vec::new(),
-            skills: Vec::new(),
-        })
+            skills: Vec::new(), references: Vec::new() })
         .expect_err("prompt");
         assert_eq!(error.to_string(), "需要 Prompt");
     }
@@ -897,8 +960,7 @@ mod tests {
                 time_ms: 0,
                 title: "开场".to_string(),
             }],
-            skills: Vec::new(),
-        }
+            skills: Vec::new(), references: Vec::new() }
     }
 
     fn clip_body(start_ms: i64, end_ms: i64) -> GenerateBody {
@@ -912,8 +974,7 @@ mod tests {
             end_ms,
             code: FILM.to_string(),
             cues: Vec::new(),
-            skills: Vec::new(),
-        }
+            skills: Vec::new(), references: Vec::new() }
     }
 
     #[test]
@@ -1019,8 +1080,7 @@ mod tests {
             end_ms: 0,
             code: FILM.to_string(),
             cues: Vec::new(),
-            skills: vec!["../secret".to_string()],
-        })
+            skills: vec!["../secret".to_string()], references: Vec::new() })
         .expect_err("slug");
         assert_eq!(bad.to_string(), "风格 Skill 名称不合法");
         let mut script = Script::new(vec![fenced(FILM, "[]")]);
@@ -1077,8 +1137,7 @@ mod tests {
                 time_ms: 0,
                 title: "开场".to_string(),
             }],
-            skills: Vec::new(),
-        };
+            skills: Vec::new(), references: Vec::new() };
         let mut script = Script::new(vec![bad, good]);
         let result = drive(&input, &mut script).expect("run");
         assert!(result.ok && result.steps == 2);
@@ -1129,8 +1188,7 @@ return tl;"#;
             prompt: "自定时长".to_string(),
             duration_ms: 12_000,
             duration_auto: true,
-            skills: Vec::new(),
-        };
+            skills: Vec::new(), references: Vec::new() };
         let mut script = Script::new(vec![without, with]);
         let result = drive(&input, &mut script).expect("auto");
         assert!(result.ok && result.steps == 2);
@@ -1178,8 +1236,7 @@ return tl;"#;
             prompt: "淡入".to_string(),
             duration_ms: 12_000,
             duration_auto: true,
-            skills: Vec::new(),
-        });
+            skills: Vec::new(), references: Vec::new() });
         assert!(message.contains("自定整片时长"));
         assert!(!message.contains("整片时长 12000"));
     }
