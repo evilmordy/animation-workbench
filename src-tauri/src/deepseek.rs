@@ -42,11 +42,36 @@ pub fn chat_body(model: &str, thinking: bool, messages: &[ChatMessage]) -> serde
         "messages": messages,
         "stream": false
     });
+    apply_reasoning(&mut body, thinking, DEFAULT_REASONING_EFFORT);
+    body
+}
+
+pub const DEFAULT_REASONING_EFFORT: &str = "high";
+
+/// 只接受 off / low / medium / high / max，其余（含缺省）按 high。
+pub fn parse_reasoning_effort(value: Option<&serde_json::Value>) -> &'static str {
+    match value.and_then(serde_json::Value::as_str) {
+        Some("off") => "off",
+        Some("low") => "low",
+        Some("medium") => "medium",
+        Some("high") => "high",
+        Some("max") => "max",
+        _ => DEFAULT_REASONING_EFFORT,
+    }
+}
+
+/// thinking 表示服务商支持 thinking 开关。off 时对支持的服务商显式关思考；其余档位透传 reasoning_effort。
+pub fn apply_reasoning(body: &mut serde_json::Value, thinking: bool, effort: &str) {
+    if effort == "off" {
+        if thinking {
+            body["thinking"] = serde_json::json!({ "type": "disabled" });
+        }
+        return;
+    }
     if thinking {
         body["thinking"] = serde_json::json!({ "type": "enabled" });
-        body["reasoning_effort"] = serde_json::json!("max");
     }
-    body
+    body["reasoning_effort"] = serde_json::json!(effort);
 }
 
 pub fn probe_body(model: &str, thinking: bool) -> serde_json::Value {
@@ -296,7 +321,7 @@ mod tests {
         assert_eq!(body["model"], "deepseek-flash");
         assert_eq!(body["stream"], false);
         assert_eq!(body["thinking"]["type"], "enabled");
-        assert_eq!(body["reasoning_effort"], "max");
+        assert_eq!(body["reasoning_effort"], "high");
         assert!(body.get("max_tokens").is_none());
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["messages"][1]["content"], "user");
@@ -367,7 +392,7 @@ fn agent_tools() -> serde_json::Value {
         .expect("valid shared/agent-tools.json")
 }
 
-pub fn parse_turn_request(body: &serde_json::Value) -> Result<(Vec<serde_json::Value>, bool), CommandError> {
+pub fn parse_turn_request(body: &serde_json::Value) -> Result<(Vec<serde_json::Value>, bool, &'static str), CommandError> {
     let bad = || CommandError::new("请求格式不对", "bad_request");
     let items = body.get("messages").and_then(serde_json::Value::as_array).ok_or_else(bad)?;
     if items.is_empty() {
@@ -385,7 +410,7 @@ pub fn parse_turn_request(body: &serde_json::Value) -> Result<(Vec<serde_json::V
         return Err(CommandError::new("请求太大了", "bad_request"));
     }
     let tools = body.get("tools").and_then(serde_json::Value::as_bool).unwrap_or(false);
-    Ok((items.clone(), tools))
+    Ok((items.clone(), tools, parse_reasoning_effort(body.get("reasoningEffort"))))
 }
 
 fn parts_have_image(content: Option<&serde_json::Value>) -> bool {
@@ -592,6 +617,8 @@ async fn complete_turn_inner(
     key: &str,
     mut messages: Vec<serde_json::Value>,
     want_tools: bool,
+    thinking_supported: bool,
+    effort: &str,
 ) -> Result<TurnResult, CommandError> {
     let mut notes: Vec<String> = Vec::new();
     let mut thinking = true;
@@ -603,8 +630,7 @@ async fn complete_turn_inner(
     for _ in 0..7 {
         let mut body = serde_json::json!({ "model": model, "messages": messages, "stream": false });
         if thinking {
-            body["thinking"] = serde_json::json!({ "type": "enabled" });
-            body["reasoning_effort"] = serde_json::json!("max");
+            apply_reasoning(&mut body, thinking_supported, effort);
         }
         if tools {
             body["tools"] = agent_tools();
@@ -678,12 +704,14 @@ pub async fn complete_turn_until(
     key: &str,
     messages: Vec<serde_json::Value>,
     tools: bool,
+    thinking_supported: bool,
+    effort: &str,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<TurnResult, CommandError> {
     use std::sync::atomic::Ordering;
     tokio::select! {
         biased;
-        result = complete_turn_inner(chat_url, model, key, messages, tools) => result,
+        result = complete_turn_inner(chat_url, model, key, messages, tools, thinking_supported, effort) => result,
         _ = async {
             loop {
                 if cancel.load(Ordering::SeqCst) {
@@ -703,7 +731,8 @@ mod storyboard_tool_tests {
     fn agent_tools_includes_plan_storyboard() {
         let tools = agent_tools();
         let arr = tools.as_array().expect("tools array");
-        assert_eq!(arr.len(), 9);
+        assert_eq!(arr.len(), 10);
+        assert!(arr.iter().any(|t| t["function"]["name"] == "commit_draft"));
         let names: Vec<&str> = arr
             .iter()
             .filter_map(|t| t["function"]["name"].as_str())
@@ -717,3 +746,44 @@ mod storyboard_tool_tests {
 }
 
 
+
+#[cfg(test)]
+mod reasoning_effort_tests {
+    use super::{apply_reasoning, parse_reasoning_effort, parse_turn_request};
+
+    #[test]
+    fn five_levels_map_to_request_body() {
+        for level in ["low", "medium", "high", "max"] {
+            let mut on = serde_json::json!({ "model": "m" });
+            apply_reasoning(&mut on, true, level);
+            assert_eq!(on["thinking"]["type"], "enabled");
+            assert_eq!(on["reasoning_effort"], level);
+            let mut plain = serde_json::json!({ "model": "m" });
+            apply_reasoning(&mut plain, false, level);
+            assert!(plain.get("thinking").is_none());
+            assert_eq!(plain["reasoning_effort"], level);
+        }
+        let mut off = serde_json::json!({ "model": "m" });
+        apply_reasoning(&mut off, true, "off");
+        assert_eq!(off["thinking"]["type"], "disabled");
+        assert!(off.get("reasoning_effort").is_none());
+        let mut off_plain = serde_json::json!({ "model": "m" });
+        apply_reasoning(&mut off_plain, false, "off");
+        assert!(off_plain.get("thinking").is_none());
+        assert!(off_plain.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn turn_request_carries_effort_and_defaults_high() {
+        assert_eq!(parse_reasoning_effort(Some(&serde_json::json!("low"))), "low");
+        assert_eq!(parse_reasoning_effort(Some(&serde_json::json!("off"))), "off");
+        assert_eq!(parse_reasoning_effort(Some(&serde_json::json!("ultra"))), "high");
+        assert_eq!(parse_reasoning_effort(None), "high");
+        let body = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }], "tools": true, "reasoningEffort": "max" });
+        let (_, tools, effort) = parse_turn_request(&body).expect("turn");
+        assert!(tools);
+        assert_eq!(effort, "max");
+        let body = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });
+        assert_eq!(parse_turn_request(&body).expect("turn").2, "high");
+    }
+}

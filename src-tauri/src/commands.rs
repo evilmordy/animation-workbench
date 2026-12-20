@@ -292,9 +292,10 @@ pub async fn generate(
         .unwrap_or("")
         .to_string();
     if phase == "turn" {
-        let (messages, tools) = deepseek::parse_turn_request(&request)?;
-        let (key, chat_url, model, _thinking) = active_chat_target(&app, &session)?;
-        let result = deepseek::complete_turn_until(&chat_url, &model, &key, messages, tools, &cancel).await?;
+        let (messages, tools, effort) = deepseek::parse_turn_request(&request)?;
+        let (key, chat_url, model, thinking) = active_chat_target(&app, &session)?;
+        let result =
+            deepseek::complete_turn_until(&chat_url, &model, &key, messages, tools, thinking, effort, &cancel).await?;
         return serde_json::to_value(result).map_err(|_| CommandError::new("生成服务内部错误。", "internal"));
     }
     let body_value = if phase == "prepare" {

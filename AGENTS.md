@@ -11,7 +11,7 @@
 
 ## 模型请求
 
-- **正式生成**（整片 / 断点 / 片段）：`thinking` enabled，`reasoning_effort` = `max`，**不传** `max_tokens`（输出上限走接口默认）。
+- **正式生成**（整片 / 断点 / 片段）：`thinking` enabled，`reasoning_effort` 跟随顶栏「思考强度」档位（`off` / `low` / `medium` / `high` / `max`，默认 `high`；`off` 时发 `thinking: disabled`），**不传** `max_tokens`（输出上限走接口默认）。
 - **连通性探测**：可关思考，并可带很小的 `max_tokens`，避免一次 ping 跑很久。
 - 改动最小优雅：能修一行不改十行；不重写 harness 来「顺便」加限制。
 

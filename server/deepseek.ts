@@ -26,7 +26,7 @@ import {
   type ContentPart,
   type TurnResult,
 } from "../src/agent-protocol";
-import { PRESET_BASE_INPUT, PRESET_MODEL, buildChatBody, normalizeBaseUrl, scrubText } from "../src/providers";
+import { PRESET_BASE_INPUT, PRESET_MODEL, buildChatBody, normalizeBaseUrl, parseReasoningEffort, scrubText, type ReasoningEffort } from "../src/providers";
 import { readSkillSlugs } from "../src/skills";
 import type { CueDraft, GenerateRequest, ReferenceAttachment } from "../src/types";
 import { loadSkillTexts } from "./skills";
@@ -320,9 +320,13 @@ function readTurnMessages(value: unknown): ChatMessage[] {
   return out;
 }
 
-export function parseTurnRequest(value: unknown): { messages: ChatMessage[]; tools: boolean } {
+export function parseTurnRequest(value: unknown): { messages: ChatMessage[]; tools: boolean; reasoningEffort: ReasoningEffort } {
   const body = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
-  return { messages: readTurnMessages(body.messages), tools: body.tools === true };
+  return {
+    messages: readTurnMessages(body.messages),
+    tools: body.tools === true,
+    reasoningEffort: parseReasoningEffort(body.reasoningEffort),
+  };
 }
 
 type Attempt = { status: number; payload: unknown; detail: string };
@@ -379,13 +383,14 @@ function shortDetail(detail: string): string {
 
 export async function completeTurn(
   target: ChatTarget,
-  input: { messages: ChatMessage[]; tools: boolean },
+  input: { messages: ChatMessage[]; tools: boolean; reasoningEffort?: ReasoningEffort },
   secrets: string[] = [],
 ): Promise<TurnResult> {
   if (!target.model.trim()) throw new AppError("未配置模型", 400, "missing_api_key");
   if (!target.key.trim() && !target.local) throw new AppError(MISSING_API_KEY_MESSAGE, 400, "missing_api_key");
   const notes: string[] = [];
   let messages = input.messages;
+  const effort = parseReasoningEffort(input.reasoningEffort);
   let thinking = true;
   let tools = input.tools;
   let toolsDisabled = false;
@@ -393,7 +398,9 @@ export async function completeTurn(
   let movedImages = false;
   let droppedReasoning = false;
   for (let attemptIndex = 0; attemptIndex < 7; attemptIndex += 1) {
-    const body = buildChatBody(target.model, messages as unknown as { role: string; content: string }[], thinking);
+    const body = thinking
+      ? buildChatBody(target.model, messages as unknown as { role: string; content: string }[], target.thinking, undefined, effort)
+      : buildChatBody(target.model, messages as unknown as { role: string; content: string }[], false, undefined, "off");
     if (tools) {
       body.tools = AGENT_TOOLS;
       body.tool_choice = "auto";
