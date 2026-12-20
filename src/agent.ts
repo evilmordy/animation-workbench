@@ -2,6 +2,7 @@ import {
   MAX_CAPTURE_FRAMES,
   MAX_INSPECT_TIMES,
   MAX_TOOL_ROUNDS,
+  STALL_RUN_DRAFTS,
   type CapturedFrame,
   type ChatMessage,
   type ContentPart,
@@ -189,6 +190,12 @@ type ToolOutcome = {
   nextDraft?: SessionDraft;
   nextStoryboard?: SessionStoryboard;
   commit?: Extract<HarnessResult, { ok: true }>;
+  /** run_draft 的结果状态，供无进展检测使用。problems 越小越好。 */
+  draftStatus?: { passed: boolean; problems: number; signature: string };
+  /** run_draft 已通过校验并暂存，且布局检查为 0 问题。 */
+  draftClean?: boolean;
+  /** capture_frames 截的是 draft。 */
+  capturedDraft?: boolean;
 };
 
 async function runTool(
@@ -416,6 +423,7 @@ async function runTool(
       text: JSON.stringify({ ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: [msg], warnings }, null, 2),
       images: [],
       entry: { name: call.name, status: "error", summary },
+      draftStatus: { passed: false, problems: DRAFT_FAIL_PROBLEMS, signature: msg },
     });
 
     let candidate = "";
@@ -521,11 +529,20 @@ async function runTool(
         ? `试跑已暂存，但有 ${validationErrors.length} 项校验问题`
         : `试跑通过（${Math.round(effectiveDuration / 1000)}s${layoutNote}，已暂存 draft）`;
     const hasLayoutIssues = Boolean(layoutCheck && layoutCheck.issues.length > 0);
+    const layoutProblems = layoutCheck ? layoutCheck.issues.length + layoutCheck.lowCoverageTimesMs.length : 0;
     return {
       text: JSON.stringify(result, null, 2),
       images: [],
       entry: { name: call.name, status: !trial.ok ? "error" : ok && !hasLayoutIssues ? "ok" : "warn", summary },
       ...(savedAsDraft ? { nextDraft: { code: finalized, durationMs: effectiveDuration, cues: effectiveCues } } : {}),
+      draftStatus: {
+        passed: ok,
+        problems: !trial.ok
+          ? DRAFT_RUNTIME_PROBLEMS + trial.runtimeErrors.length
+          : validationErrors.length * 10 + layoutProblems,
+        signature: [...trial.runtimeErrors, ...validationErrors, ...(layoutCheck?.issues ?? [])].join("\n"),
+      },
+      draftClean: ok && Boolean(layoutCheck) && !hasLayoutIssues && layoutCheck!.lowCoverageTimesMs.length === 0,
     };
   }
 
@@ -581,6 +598,7 @@ async function runTool(
     const summary = `${resolved.target}：已截 ${okCount}/${frames.length} 帧`;
     return {
       text: lines.join("\n"),
+      capturedDraft: resolved.target === "draft" && okCount > 0,
       images,
       entry: { name: call.name, status: okCount === frames.length ? "ok" : okCount > 0 ? "warn" : "error", summary, frames: captured },
     };
@@ -641,6 +659,22 @@ async function runTool(
   };
 }
 
+const DRAFT_FAIL_PROBLEMS = 1000;
+const DRAFT_RUNTIME_PROBLEMS = 500;
+/** 进入只保留 commit_draft 的收尾模式后，模型最多还能回复几次；仍未定稿则由宿主采用已通过校验的 draft。 */
+const CLOSING_REPLIES = 2;
+const CONVERGENCE_HINT =
+  "\n\n提示：当前草稿校验已无布局问题，确认截图无明显视觉缺陷后可直接调用 commit_draft 收尾，不必继续微调。";
+const CLOSING_ONLY_COMMIT =
+  "已进入收尾模式：当前 draft 已通过校验。现在只开放 commit_draft，请立即调用 commit_draft 定稿（可附 cues），不要继续修改或截图，也不要在正文里输出代码。";
+
+function looksLikeBrokenFinal(raw: string, problem: string): boolean {
+  if (/DSML|<[|｜]\s*tool|tool▁calls|invoke name=/i.test(raw)) return true;
+  if (/不完整|截断|Unexpected end|没有结束/i.test(problem)) return true;
+  const fences = raw.match(/```/g)?.length ?? 0;
+  return fences % 2 === 1;
+}
+
 function assistantMessage(reply: TurnResult): ChatMessage {
   const message: ChatMessage = {
     role: "assistant",
@@ -673,27 +707,88 @@ export async function runAgent(
   let storyboard: SessionStoryboard | null = null;
   const captureCallIds = new Set<string>();
   let lastProblem = "仍未通过校验";
+  // 最近一份通过 run_draft 校验（试跑通过且无校验问题）的草稿
+  let lastPassingDraft: SessionDraft | null = null;
+  let draftClean = false;
+  let bestProblems = Number.POSITIVE_INFINITY;
+  let lastDraftSignature: string | null = null;
+  let stalledDrafts = 0;
+  // 收尾模式：只开放 commit_draft
+  let commitOnly = false;
+  let closingReplies = 0;
+
+  const tryPassingDraft = async (step: number, why: string): Promise<HarnessResult | null> => {
+    if (!lastPassingDraft) return null;
+    const outcome = await runTool(
+      { id: "host_commit", name: "commit_draft", arguments: "{}" },
+      input,
+      tools,
+      lastPassingDraft,
+      storyboard,
+      imagesAllowed,
+    );
+    if (!outcome.commit) return null;
+    sink.note(why + "，已自动采用最近一份通过校验的 draft 定稿。");
+    sink.round({ step, thinking: "", output: "宿主兜底：采用已通过校验的 draft 定稿", problem: "", notes: ["校验通过"] });
+    return { ...outcome.commit, steps: step };
+  };
+
+  const enterCommitOnly = (reason: string): void => {
+    if (commitOnly || !lastPassingDraft) return;
+    commitOnly = true;
+    draft = lastPassingDraft;
+    sink.note(reason + "，进入收尾模式：只保留 commit_draft。");
+  };
 
   for (let step = 1; step <= MAX_HARNESS_STEPS; step += 1) {
     let raw = "";
     let thinking = "";
     for (;;) {
+      if (commitOnly && closingReplies >= CLOSING_REPLIES) {
+        const fallback = await tryPassingDraft(step, "收尾模式下模型仍未调用 commit_draft");
+        if (fallback) return fallback;
+        commitOnly = false;
+      }
       const reply = await complete({ messages: messages.map((message) => ({ ...message })), tools: toolsEnabled });
       for (const note of reply.notes) sink.note(note);
-      if (reply.toolsDisabled) toolsEnabled = false;
+      if (reply.toolsDisabled) {
+        toolsEnabled = false;
+        commitOnly = false;
+      }
       if (reply.imagesDisabled) imagesAllowed = false;
+      if (commitOnly) closingReplies += 1;
       if (reply.toolCalls.length > 0 && toolsEnabled) {
         sink.round({ step, thinking: reply.reasoning, output: outputSummary(reply), problem: "", notes: [] });
         messages.push(assistantMessage(reply));
         for (const call of reply.toolCalls) {
           toolRounds += 1;
-          if (toolRounds > MAX_TOOL_ROUNDS) {
-            messages.push({ role: "tool", tool_call_id: call.id, content: "工具调用次数已达上限，请直接输出代码。" });
+          if (commitOnly && call.name !== "commit_draft") {
+            messages.push({ role: "tool", tool_call_id: call.id, content: CLOSING_ONLY_COMMIT });
+            continue;
+          }
+          if (toolRounds > MAX_TOOL_ROUNDS && call.name !== "commit_draft") {
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              content: "工具调用已达安全上限，请直接输出代码" + (draft ? "或调用 commit_draft 定稿。" : "。"),
+            });
             continue;
           }
           const outcome = await runTool(call, input, tools, draft, storyboard, imagesAllowed);
-          if (outcome.nextDraft) draft = outcome.nextDraft;
+          if (outcome.nextDraft) {
+            draft = outcome.nextDraft;
+            draftClean = Boolean(outcome.draftClean);
+          }
           if (outcome.nextStoryboard) storyboard = outcome.nextStoryboard;
+          if (call.name === "run_draft" && outcome.draftStatus) {
+            const status = outcome.draftStatus;
+            if (status.passed && outcome.nextDraft) lastPassingDraft = outcome.nextDraft;
+            const improved = status.problems < bestProblems;
+            const repeated = status.signature !== "" && status.signature === lastDraftSignature;
+            stalledDrafts = improved && !repeated ? 0 : stalledDrafts + 1;
+            bestProblems = Math.min(bestProblems, status.problems);
+            lastDraftSignature = status.signature;
+          }
           if (call.name === "capture_frames" && outcome.images.length > 0) {
             pruneStaleCaptureImages(messages, captureCallIds);
             captureCallIds.add(call.id);
@@ -704,15 +799,27 @@ export async function runAgent(
             sink.round({ step, thinking: reply.reasoning, output: "commit_draft：直接采用已通过校验的 draft 定稿", problem: "", notes: ["校验通过"] });
             return { ...outcome.commit, steps: step };
           }
-          const parts: ContentPart[] = [{ type: "text", text: outcome.text }];
+          let text = outcome.text;
+          if (call.name === "capture_frames" && outcome.capturedDraft && draftClean && draft === lastPassingDraft) {
+            text += CONVERGENCE_HINT;
+          }
+          if (stalledDrafts >= STALL_RUN_DRAFTS && lastPassingDraft) {
+            enterCommitOnly("连续 " + stalledDrafts + " 次 run_draft 没有减少问题");
+            stalledDrafts = 0;
+          }
+          if (toolRounds >= MAX_TOOL_ROUNDS && lastPassingDraft) {
+            enterCommitOnly("工具调用已达 " + MAX_TOOL_ROUNDS + " 次安全上限");
+          }
+          if (commitOnly && !text.includes("commit_draft")) text += "\n\n" + CLOSING_ONLY_COMMIT;
+          const parts: ContentPart[] = [{ type: "text", text }];
           for (const image of outcome.images) parts.push({ type: "image_url", image_url: { url: image.png } });
-          messages.push({ role: "tool", tool_call_id: call.id, content: parts.length > 1 ? parts : outcome.text });
+          messages.push({ role: "tool", tool_call_id: call.id, content: parts.length > 1 ? parts : text });
           if (sink.tool) sink.tool(outcome.entry);
           else sink.note("执行 " + call.name + "：" + outcome.entry.summary);
         }
-        if (toolRounds >= MAX_TOOL_ROUNDS) {
+        if (toolRounds >= MAX_TOOL_ROUNDS && !lastPassingDraft && toolsEnabled) {
           toolsEnabled = false;
-          sink.note("工具调用已达 " + MAX_TOOL_ROUNDS + " 次上限，后续不再提供工具。");
+          sink.note("工具调用已达 " + MAX_TOOL_ROUNDS + " 次安全上限，且没有通过校验的 draft，后续不再提供工具。");
         }
         continue;
       }
@@ -750,9 +857,15 @@ export async function runAgent(
       problem: outcome.problem,
       notes: [],
     });
+    if (lastPassingDraft && (commitOnly || !toolsEnabled || looksLikeBrokenFinal(raw, outcome.problem) || step === MAX_HARNESS_STEPS)) {
+      const fallback = await tryPassingDraft(step, "最终回复未通过校验（" + outcome.problem.slice(0, 60) + "）");
+      if (fallback) return fallback;
+    }
     messages.push({ role: "assistant", content: raw });
     messages.push({ role: "user", content: observation(outcome.problem, draft !== null, toolsEnabled) });
   }
+  const fallback = await tryPassingDraft(MAX_HARNESS_STEPS, "最终代码多次未通过校验");
+  if (fallback) return fallback;
   return {
     ok: false,
     message: summarizeFailure(lastProblem, MAX_HARNESS_STEPS),
@@ -760,4 +873,3 @@ export async function runAgent(
     mode: input.mode,
   };
 }
-

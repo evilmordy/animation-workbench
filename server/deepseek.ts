@@ -331,6 +331,40 @@ export function parseTurnRequest(value: unknown): { messages: ChatMessage[]; too
 
 type Attempt = { status: number; payload: unknown; detail: string };
 
+// 上游偶发瞬断（非 JSON 响应、5xx、断连）短退避重试；401/403/429、余额不足与超时不重试。
+const TRANSIENT_RETRY_DELAYS_MS = [1_500, 3_000];
+
+function isBalanceError(detail: string): boolean {
+  return /insufficient|balance|quota|余额|欠费/i.test(detail);
+}
+
+function isTransientAttempt(attempt: Attempt): boolean {
+  if (isBalanceError(attempt.detail)) return false;
+  if (attempt.status >= 500) return true;
+  return attempt.status >= 200 && attempt.status < 300 && attempt.payload === null;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function postChatRetrying(target: ChatTarget, body: Record<string, unknown>, secrets: string[]): Promise<Attempt> {
+  for (let retry = 0; ; retry += 1) {
+    let attempt: Attempt | null = null;
+    let failure: unknown = null;
+    try {
+      attempt = await postChat(target, body, secrets);
+    } catch (error) {
+      if (!(error instanceof AppError) || error.message !== "无法连接") throw error;
+      failure = error;
+    }
+    const transient = attempt ? isTransientAttempt(attempt) : true;
+    if (!transient || retry >= TRANSIENT_RETRY_DELAYS_MS.length) {
+      if (attempt) return attempt;
+      throw failure;
+    }
+    await sleep(TRANSIENT_RETRY_DELAYS_MS[retry]!);
+  }
+}
+
 async function postChat(target: ChatTarget, body: Record<string, unknown>, secrets: string[]): Promise<Attempt> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (target.key) headers.authorization = `Bearer ${target.key}`;
@@ -405,7 +439,7 @@ export async function completeTurn(
       body.tools = AGENT_TOOLS;
       body.tool_choice = "auto";
     }
-    const attempt = await postChat(target, body, secrets);
+    const attempt = await postChatRetrying(target, body, secrets);
     if (attempt.status >= 200 && attempt.status < 300) {
       if (attempt.payload === null) throw new AppError("返回内容无法识别", 502, "upstream");
       return { ...readModelReply(attempt.payload), notes, toolsDisabled, imagesDisabled };

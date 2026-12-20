@@ -611,6 +611,39 @@ fn short_detail(detail: &str) -> String {
     }
 }
 
+/// 上游偶发瞬断（非 JSON 响应、5xx、断连）短退避重试；401/403/429、余额不足与超时不重试。
+const TRANSIENT_RETRY_DELAYS_MS: [u64; 2] = [1_500, 3_000];
+
+fn is_balance_error(detail: &str) -> bool {
+    let lower = detail.to_lowercase();
+    ["insufficient", "balance", "quota"].iter().any(|word| lower.contains(word))
+        || detail.contains("余额")
+        || detail.contains("欠费")
+}
+
+fn is_transient_attempt(attempt: &Attempt) -> bool {
+    if is_balance_error(&attempt.detail) {
+        return false;
+    }
+    attempt.status >= 500 || ((200..300).contains(&attempt.status) && attempt.payload.is_none())
+}
+
+async fn post_chat_retrying(chat_url: &str, key: &str, body: &serde_json::Value) -> Result<Attempt, CommandError> {
+    let mut retry = 0usize;
+    loop {
+        let result = post_chat(chat_url, key, body).await;
+        let transient = match &result {
+            Ok(attempt) => is_transient_attempt(attempt),
+            Err(error) => error.to_string() == "无法连接",
+        };
+        if !transient || retry >= TRANSIENT_RETRY_DELAYS_MS.len() {
+            return result;
+        }
+        tokio::time::sleep(Duration::from_millis(TRANSIENT_RETRY_DELAYS_MS[retry])).await;
+        retry += 1;
+    }
+}
+
 async fn complete_turn_inner(
     chat_url: &str,
     model: &str,
@@ -636,7 +669,7 @@ async fn complete_turn_inner(
             body["tools"] = agent_tools();
             body["tool_choice"] = serde_json::json!("auto");
         }
-        let attempt = post_chat(chat_url, key, &body).await?;
+        let attempt = post_chat_retrying(chat_url, key, &body).await?;
         if (200..300).contains(&attempt.status) {
             let Some(payload) = attempt.payload else {
                 return Err(CommandError::new("返回内容无法识别", "upstream"));

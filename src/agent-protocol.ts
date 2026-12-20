@@ -81,7 +81,10 @@ export type LayoutFrameReport = {
   error?: string;
 };
 
-export const MAX_TOOL_ROUNDS = 20;
+/** 宽松的工具调用安全上限，只防极端异常；正常推进不会被掐断。 */
+export const MAX_TOOL_ROUNDS = 60;
+/** 连续多少次 run_draft 没有减少问题数，视为无进展并进入收尾模式。 */
+export const STALL_RUN_DRAFTS = 4;
 export const MAX_CAPTURE_FRAMES = 4;
 export const MAX_INSPECT_TIMES = 6;
 
