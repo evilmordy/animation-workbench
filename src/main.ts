@@ -1169,6 +1169,7 @@ workspace = mountDesktopWorkspace({
     void onOpenRecentWorkspace(path);
   },
   onStatus: setStatus,
+  onOpenWorkspace: () => void onOpenProject(),
 });
 
 async function onOpenRecentWorkspace(path: string) {

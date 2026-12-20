@@ -13,6 +13,14 @@
       <header class="topbar">
         <div class="brand">动画工作台</div>
         <span id="workspace-chip" class="workspace-chip" hidden title=""></span>
+        <button id="workspace-sidebar-toggle" type="button" class="ws-toggle" title="工作区文件栏（Ctrl+B）" aria-label="工作区文件栏" aria-controls="workspace-sidebar" aria-expanded="false">
+          <svg class="ws-toggle-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3" />
+            <path d="M6 2.75v10.5" stroke="currentColor" stroke-width="1.3" />
+            <path d="M3.4 5.6h1.2M3.4 7.6h1.2M3.4 9.6h1.2" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" />
+          </svg>
+          <span id="workspace-sidebar-count" class="ws-toggle-count" hidden></span>
+        </button>
         <span id="save-state" class="save-state" role="status" hidden></span>
         <div class="api-slot" id="api-slot">
           <button id="api-chip" type="button" class="api-chip" hidden title="快速切换模型（Ctrl+K）" aria-expanded="false" aria-controls="model-picker" aria-label="快速切换模型">
@@ -44,6 +52,29 @@
       </header>
 
       <div class="workspace">
+        <aside id="workspace-sidebar" class="ws-sidebar" aria-label="工作区文件" hidden>
+          <div class="ws-sidebar-head">
+            <span class="ws-sidebar-title">工作区文件</span>
+            <span id="ws-sidebar-count" class="ws-count">0</span>
+            <span class="spacer"></span>
+            <button id="ws-sidebar-refresh" type="button" class="ws-icon-btn" title="刷新工作区文件列表" aria-label="刷新工作区文件列表">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.8v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </button>
+            <button id="ws-sidebar-collapse" type="button" class="ws-icon-btn" title="收起文件栏（Ctrl+B）" aria-label="收起文件栏">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 3.8 5.6 8l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </button>
+          </div>
+          <div id="ws-sidebar-folder" class="ws-sidebar-folder" hidden>
+            <svg class="ws-folder-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.2c0-.6.4-1 1-1h3l1.3 1.4h6.1c.6 0 1 .4 1 1v6.2c0 .6-.4 1-1 1H2.8c-.6 0-1-.4-1-1V4.2Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" /></svg>
+            <span id="ws-sidebar-name" class="ws-sidebar-name"></span>
+            <button id="ws-sidebar-switch" type="button" class="btn btn-ghost btn-sm" hidden title="切换到其它文件夹（Ctrl+O）">切换</button>
+          </div>
+          <div id="ws-sidebar-list" class="ws-sidebar-list" role="tree" aria-label="工作区可读文件"></div>
+          <div id="ws-sidebar-empty" class="ws-sidebar-empty" hidden>
+            <p id="ws-sidebar-empty-text">未打开工作区</p>
+            <button id="ws-sidebar-open" type="button" class="btn btn-ghost btn-sm" hidden>打开工作区</button>
+          </div>
+        </aside>
         <section class="monitor" aria-label="预览">
           <div class="chrome-bar">
             <span>预览</span>
@@ -130,20 +161,10 @@
               <button id="run-queue" type="button" class="btn btn-primary" title="按时间顺序依次修改勾选项">一并发</button>
             </div>
           </div>
-          <div id="workspace-files-strip" class="ws-strip" hidden>
-            <div class="ws-strip-head">
-              <span class="ws-strip-title">工作区文件 <span id="ws-strip-count" class="ws-strip-count">0</span></span>
-              <span id="ws-strip-name" class="ws-strip-name"></span>
-              <span class="spacer"></span>
-              <button id="ws-strip-refresh" type="button" class="btn btn-ghost btn-sm" title="刷新工作区文件列表">刷新</button>
-              <button id="ws-strip-folder" type="button" class="btn btn-ghost btn-sm" hidden title="在文件管理器中打开工作区">打开目录</button>
-            </div>
-            <div id="ws-strip-list" class="ws-strip-list" role="list"></div>
-          </div>
           <div id="ref-files-bar" class="ref-files-bar">
             <div class="ref-files-head">
               <button id="add-ref-file" type="button" class="btn btn-ghost btn-sm" title="添加本地参考文件（支持图片、PDF、Word .docx、TXT/MD/CSV/JSON，也可直接拖拽到此面板）">+ 参考文件</button>
-              <span class="ref-files-hint">支持图片 / PDF / Word(.docx) / 文本，可拖拽</span>
+              <span class="ref-files-hint" title="支持图片 / PDF / Word(.docx) / 文本，可拖拽到右侧面板">临时参考，可拖拽</span>
               <input id="ref-file-input" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt,.md,.markdown,.csv,.json" hidden />
             </div>
             <div id="ref-files-list" class="ref-files-list" hidden></div>
