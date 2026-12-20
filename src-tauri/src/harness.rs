@@ -6,7 +6,7 @@ use crate::deepseek::ChatMessage;
 use crate::error::CommandError;
 use crate::film::{self, CueDraft};
 use crate::patch::{self, Patch};
-use crate::prompt::{self, SYSTEM_PROMPT};
+use crate::prompt;
 use crate::skills::{self, SkillText};
 use crate::timeline;
 
@@ -445,7 +445,7 @@ where
     F: FnMut(&[ChatMessage]) -> Fut,
     Fut: Future<Output = Result<String, CommandError>>,
 {
-    let system = skills::compose_system_prompt(SYSTEM_PROMPT, skills)
+    let system = skills::compose_system_prompt(prompt::system_prompt(), skills)
         .map_err(|message| CommandError::new(message, "bad_request"))?;
     let mut messages = vec![
         ChatMessage {
