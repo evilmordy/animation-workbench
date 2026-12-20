@@ -1,6 +1,6 @@
 import { STORAGE_KEY } from "./shared";
 import { createDefaultProject, parseProject } from "./model";
-import { invokeCommand, readFailure } from "./tauri";
+import { invokeCommand, isDesktop, readFailure } from "./tauri";
 import type { Project } from "./types";
 
 export type WorkspaceFile = {
@@ -8,10 +8,26 @@ export type WorkspaceFile = {
   kind: string;
   text?: string | null;
   base64?: string | null;
+  dataUrl?: string | null;
   mime?: string | null;
   sizeBytes?: number | null;
   width?: number | null;
   height?: number | null;
+  summary?: string | null;
+  truncated?: boolean | null;
+};
+
+export type WorkspaceReadableItem = {
+  path: string;
+  name: string;
+  type: string;
+  sizeBytes: number | null;
+};
+
+export type WorkspaceReadableList = {
+  workspaceOpen: boolean;
+  workspaceName: string | null;
+  files: WorkspaceReadableItem[];
 };
 
 export type WorkspaceEntry = {
@@ -240,14 +256,86 @@ export async function readWorkspaceFile(relativePath: string): Promise<Workspace
   }
 }
 
-export async function listWorkspaceFiles(relativeDir = ""): Promise<WorkspaceEntry[]> {
+export async function listWorkspaceFiles(relativeDir = "", recursive = false): Promise<WorkspaceEntry[]> {
   try {
     return await invokeCommand<WorkspaceEntry[]>("list_workspace_files", {
       relativeDir: relativeDir || null,
+      recursive,
     });
   } catch (error) {
     throw commandError(error, "无法读取");
   }
+}
+
+export async function getWorkspaceInfoUnified(): Promise<{ path: string | null; name: string | null }> {
+  if (isDesktop()) return getWorkspaceInfo();
+  try {
+    const res = await fetch("/api/workspace/info", { cache: "no-store" });
+    if (!res.ok) return { path: null, name: null };
+    const body = (await res.json()) as { path?: unknown; name?: unknown };
+    return {
+      path: typeof body.path === "string" && body.path ? body.path : null,
+      name: typeof body.name === "string" && body.name ? body.name : null,
+    };
+  } catch {
+    return { path: null, name: null };
+  }
+}
+
+export async function listWorkspaceFilesRecursive(): Promise<WorkspaceReadableList> {
+  if (isDesktop()) {
+    const info = await getWorkspaceInfo();
+    if (!info.path) {
+      return { workspaceOpen: false, workspaceName: null, files: [] };
+    }
+    const entries = await listWorkspaceFiles("", true);
+    return {
+      workspaceOpen: true,
+      workspaceName: info.name,
+      files: entries
+        .filter((e) => e.kind === "file")
+        .map((e) => ({
+          path: e.path,
+          name: e.name,
+          type: e.fileKind || "text",
+          sizeBytes: e.sizeBytes ?? null,
+        })),
+    };
+  }
+  try {
+    const res = await fetch("/api/workspace/files", { cache: "no-store" });
+    if (!res.ok) return { workspaceOpen: false, workspaceName: null, files: [] };
+    const body = (await res.json()) as Partial<WorkspaceReadableList>;
+    return {
+      workspaceOpen: body.workspaceOpen === true,
+      workspaceName: typeof body.workspaceName === "string" ? body.workspaceName : null,
+      files: Array.isArray(body.files) ? body.files : [],
+    };
+  } catch {
+    return { workspaceOpen: false, workspaceName: null, files: [] };
+  }
+}
+
+export async function readWorkspaceFileUnified(relativePath: string): Promise<WorkspaceFile> {
+  if (isDesktop()) {
+    const file = await readWorkspaceFile(relativePath);
+    if (file.kind === "image" && file.base64 && !file.dataUrl) {
+      const mime = file.mime || "image/png";
+      return { ...file, dataUrl: `data:${mime};base64,${file.base64}` };
+    }
+    return file;
+  }
+  const res = await fetch("/api/workspace/read", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: relativePath }),
+  });
+  const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok) {
+    const msg = payload && typeof payload.message === "string" ? payload.message : "无法读取工作区文件";
+    throw new Error(msg);
+  }
+  return payload as unknown as WorkspaceFile;
 }
 
 

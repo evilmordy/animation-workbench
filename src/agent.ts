@@ -42,6 +42,23 @@ export type AgentTools = {
   previewErrors: () => string[];
   listSkills: () => Promise<SkillCatalog>;
   readSkill: (slug: string) => Promise<string>;
+  listWorkspaceFiles?: () => Promise<{
+    workspaceOpen: boolean;
+    workspaceName?: string | null;
+    files: { path: string; type: string; sizeBytes: number | null }[];
+  }>;
+  readWorkspaceFile?: (path: string) => Promise<{
+    path: string;
+    kind: string;
+    text?: string | null;
+    dataUrl?: string | null;
+    mime?: string | null;
+    sizeBytes?: number | null;
+    width?: number | null;
+    height?: number | null;
+    summary?: string | null;
+    truncated?: boolean | null;
+  }>;
   currentCode: () => string;
   durationMs: () => number;
 };
@@ -226,6 +243,90 @@ async function runTool(
         text: "读取 Skill 列表失败：" + msg,
         images: [],
         entry: { name: call.name, status: "error", summary: msg },
+      };
+    }
+  }
+
+  if (call.name === "list_workspace_files") {
+    if (!tools.listWorkspaceFiles) {
+      return {
+        text: JSON.stringify({ workspaceOpen: false, files: [] }, null, 2),
+        images: [],
+        entry: { name: call.name, status: "warn", summary: "当前环境未打开工作区" },
+      };
+    }
+    try {
+      const listing = await tools.listWorkspaceFiles();
+      const summary = listing.workspaceOpen
+        ? `工作区共 ${listing.files.length} 个可读文件`
+        : "尚未打开工作区";
+      return {
+        text: JSON.stringify(listing, null, 2),
+        images: [],
+        entry: { name: call.name, status: listing.workspaceOpen ? "ok" : "warn", summary },
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "无法列出工作区文件";
+      return {
+        text: "列出工作区文件失败：" + msg,
+        images: [],
+        entry: { name: call.name, status: "error", summary: msg },
+      };
+    }
+  }
+
+  if (call.name === "read_workspace_file") {
+    const relPath = typeof record.path === "string" ? record.path.trim() : "";
+    if (!relPath) {
+      return {
+        text: "缺少 path 参数。请先调用 list_workspace_files 获取相对路径。",
+        images: [],
+        entry: { name: call.name, status: "error", summary: "缺少 path" },
+      };
+    }
+    if (!tools.readWorkspaceFile) {
+      return {
+        text: "当前环境未打开本地工作区，无法直接读取工作区文件。",
+        images: [],
+        entry: { name: call.name, status: "error", summary: "未打开工作区" },
+      };
+    }
+    try {
+      const file = await tools.readWorkspaceFile(relPath);
+      if (file.kind === "image" && file.dataUrl) {
+        const dims = file.width && file.height ? ` ${file.width}×${file.height}` : "";
+        const images = imagesAllowed ? [{ timeMs: 0, png: file.dataUrl }] : [];
+        const noteText = imagesAllowed
+          ? `已读取工作区图片：${file.path}${dims}（图像已随本条工具返回附上，请直接查看构图、配色与文字要素）。`
+          : `已读取工作区图片：${file.path}${dims}（当前模型不支持看图，未能发送图像像素）。`;
+        return {
+          text: noteText,
+          images,
+          entry: {
+            name: call.name,
+            status: imagesAllowed ? "ok" : "warn",
+            summary: `已读取图片 ${file.path}${dims}`,
+            frames: images,
+          },
+        };
+      }
+      const bodyText = (file.text ?? "").trim();
+      const meta = file.summary ? `（${file.summary}）` : "";
+      return {
+        text: `# 工作区文件：${file.path}（${file.kind}${meta}）\n\n${bodyText || "（文件内容为空）"}`,
+        images: [],
+        entry: {
+          name: call.name,
+          status: "ok",
+          summary: `已读取 ${file.path}${meta}`,
+        },
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "读取工作区文件失败";
+      return {
+        text: `读取工作区文件 ${relPath} 失败：${msg}`,
+        images: [],
+        entry: { name: call.name, status: "error", summary: `${relPath}：${msg}` },
       };
     }
   }

@@ -46,6 +46,7 @@ export type FilmRunHost = {
   selectBreakpoint: (id: string) => void;
   focusClip: (id: string, timeMs: number | null) => void;
   getReferences: () => ReferenceAttachment[];
+  getWorkspaceFiles?: () => string[];
   agentTools: AgentTools;
 };
 
@@ -129,6 +130,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
       skills: project.skills,
       ...(host.getReferences().length > 0 ? { references: host.getReferences() } : {}),
+      ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
     }, host.agentTools, processSink());
     applyFilmResult(result.code, result.cues);
     return finishedStatus(result.mode, result.steps);
@@ -149,6 +151,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
       skills: project.skills,
       ...(host.getReferences().length > 0 ? { references: host.getReferences() } : {}),
+      ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
     }, host.agentTools, processSink());
     applyFilmResult(result.code, result.cues);
     return finishedStatus(result.mode, result.steps);
@@ -181,6 +184,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
         ...(project.durationAuto ? { durationAuto: true as const } : {}),
         skills: project.skills,
         ...(host.getReferences().length > 0 ? { references: host.getReferences() } : {}),
+      ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
       }, host.agentTools, processSink());
       if (!host.runState.isCurrent(token)) return;
       applyFilmResult(result.code, result.cues, result.durationMs);
