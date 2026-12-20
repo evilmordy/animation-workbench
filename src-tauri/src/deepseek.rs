@@ -368,7 +368,7 @@ fn agent_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "plan_storyboard",
-                "description": "新建整片写代码前先提交结构化分镜计划（总时长、配色方案、960×540 功能分区、各幕时间表、退场清理清单与抽查时刻）。每幕 visual 须包含主图示/画面的推进变化，避免仅换文字而主图长期静止。宿主会免费硬校验幕数、连续性、分区重叠与板面代谢，通过后返回 recommendedCheckTimesMs。",
+                "description": "新建整片写代码前先提交结构化分镜计划（总时长、配色方案、960×540 功能分区、各幕时间表、退场清理清单与抽查时刻）。宿主会免费硬校验幕数、连续性、分区重叠与板面代谢，通过后返回 recommendedCheckTimesMs 供后续 inspect_layout 直接使用。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -426,7 +426,7 @@ fn agent_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "run_draft",
-                "description": "把草稿代码（或基于当前代码/最新草稿的 SEARCH/REPLACE 补丁）放进隔离环境试跑，并运行语法、禁库与时间轴覆盖校验；绝不覆盖用户当前成片。Auto 模式下未传 durationMs 会自动沿用分镜或上一版草稿时长。试跑通过后会自动暂存为 draft 并附带关键时刻的 layoutCheck 摘要（越界、叠字、空白帧、零尺寸 SVG 与静止段检测），layoutCheck 为 0 问题时无需再单独调 inspect_layout。",
+                "description": "把草稿代码（或基于当前代码/最新草稿的 SEARCH/REPLACE 补丁）放进隔离环境试跑，并运行语法、禁库与时间轴覆盖校验；绝不覆盖用户当前成片。试跑无运行时错误后会暂存为本次会话的 draft，供后续 inspect_layout 和 capture_frames 检查。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -453,7 +453,7 @@ fn agent_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "inspect_layout",
-                "description": "在 960×540 隔离舞台中跳到指定时刻，量化测量可见 DOM/SVG 的边界框与跨帧变化，返回是否空白舞台、越界元素、可见文本/块重叠、零尺寸 SVG 及 stagnantPairs（画面或主图示长时间静止段）。纯 JSON 返回，非视觉模型也能精确排查叠字、残影、越界和黑屏。一次最多 6 个时刻。",
+                "description": "在 960×540 隔离舞台中跳到指定时刻，量化测量可见 DOM/SVG 的边界框，返回是否空白舞台、越界元素、可见文本/块重叠、零尺寸 SVG。纯 JSON 返回，非视觉模型也能精确排查叠字、残影、越界和黑屏。一次最多 6 个时刻。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -476,7 +476,7 @@ fn agent_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "capture_frames",
-                "description": "截取指定时刻的舞台画面，返回 PNG 截图。支持截取修改前的当前成片（current）或 run_draft 暂存的新草稿（draft）。一次最多 4 个时刻；建议一次传 3–4 个关键时刻即可，不要拆成多次零散截帧。",
+                "description": "截取指定时刻的舞台画面，返回 PNG 截图。支持截取修改前的当前成片（current）或 run_draft 暂存的新草稿（draft）。一次最多 4 个时刻。",
                 "parameters": {
                     "type": "object",
                     "properties": {
