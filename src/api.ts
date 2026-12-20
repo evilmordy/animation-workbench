@@ -3,6 +3,7 @@ import type { ModelRef } from "./providers";
 import type { CueDraft, GenerateRequest } from "./types";
 import { invokeCommand, isDesktop, readFailure } from "./tauri";
 import { runAgent, type AgentTools, type ProcessSink } from "./agent";
+import { loadReasoningEffort } from "./storage";
 import type { ChatMessage, TurnResult } from "./agent-protocol";
 
 export class ApiError extends Error {
@@ -431,7 +432,7 @@ export async function runFilmAgent(
   const result = await runAgent(
     input,
     async (turn) => {
-      const reply = readTurn(await agentCall({ phase: "turn", messages: turn.messages, tools: turn.tools }));
+      const reply = readTurn(await agentCall({ phase: "turn", messages: turn.messages, tools: turn.tools, reasoningEffort: loadReasoningEffort() }));
       if (agentCancelled) throw new ApiError("已取消", "cancelled");
       return reply;
     },

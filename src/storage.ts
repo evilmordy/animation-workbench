@@ -2,6 +2,7 @@ import { STORAGE_KEY } from "./shared";
 import { createDefaultProject, parseProject } from "./model";
 import { invokeCommand, isDesktop, readFailure } from "./tauri";
 import type { Project } from "./types";
+import { DEFAULT_REASONING_EFFORT, parseReasoningEffort, type ReasoningEffort } from "./providers";
 
 export type WorkspaceFile = {
   path: string;
@@ -378,3 +379,22 @@ export async function importWorkspaceBytes(name: string, base64: string): Promis
   }
 }
 
+
+const REASONING_EFFORT_KEY = "awb.reasoningEffort";
+
+export function loadReasoningEffort(): ReasoningEffort {
+  try {
+    const raw = localStorage.getItem(REASONING_EFFORT_KEY);
+    return raw === null ? DEFAULT_REASONING_EFFORT : parseReasoningEffort(raw);
+  } catch {
+    return DEFAULT_REASONING_EFFORT;
+  }
+}
+
+export function saveReasoningEffort(effort: ReasoningEffort): void {
+  try {
+    localStorage.setItem(REASONING_EFFORT_KEY, effort);
+  } catch {
+    // 存储不可用时只保留本次会话的选择
+  }
+}

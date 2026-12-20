@@ -2,6 +2,7 @@ import { fetchSkills, readSkill } from "./api";
 import { STAGE_WIDTH } from "./shared";
 import { mountModelPanel } from "./model-panel";
 import { createModelPicker } from "./model-picker";
+import { mountEffortPicker } from "./effort-picker";
 import { createSkillModal } from "./skill-modal";
 import {
   addBreakpoint,
@@ -200,6 +201,8 @@ function paintApiState() {
   apiLabel.textContent = modelLabel || "未配置模型";
   apiChip.classList.toggle("is-ready", hasApiKey === true);
 }
+
+mountEffortPicker();
 
 const modelPicker = createModelPicker({
   onCatalogChange: (next) => modelPanel.apply(next),
