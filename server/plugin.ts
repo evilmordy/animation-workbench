@@ -5,7 +5,8 @@ import { MISSING_API_KEY_MESSAGE } from "../src/shared";
 import { ProviderError } from "../src/providers";
 import { activeGate } from "../src/providers";
 import { completeTurn, generateFilm, parseGenerateRequest, parseTurnRequest, repoSkillsDir } from "./deepseek";
-import { openingMessages } from "../src/harness";
+import { openingChatMessages } from "../src/harness";
+import { parseReferenceFileBuffer } from "./reference-files";
 import {
   defaultUserSkillsDir,
   deleteUserSkill,
@@ -133,6 +134,7 @@ export async function handleApi(
   if (
     path !== "/api/status" &&
     path !== "/api/generate" &&
+    path !== "/api/parse-file" &&
     !isSkillRoute &&
     !PROVIDER_PATHS.has(path) &&
     !MP4_PATHS.has(path)
@@ -249,6 +251,26 @@ export async function handleApi(
     return true;
   }
 
+  if (path === "/api/parse-file") {
+    const parsed = await readJson(req, res, 24_000_000);
+    if (parsed === undefined) return true;
+    const body = asRecord(parsed);
+    const name = textField(body, "name").trim();
+    const dataBase64 = textField(body, "dataBase64").trim();
+    if (!name || !dataBase64) {
+      sendJson(res, 400, { message: "缺少文件名或文件内容。", error: "bad_request" });
+      return true;
+    }
+    try {
+      const bytes = Buffer.from(dataBase64, "base64");
+      const result = await parseReferenceFileBuffer(name, bytes);
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (error) {
+      sendFailure(res, error, store);
+    }
+    return true;
+  }
+
   if (path === "/api/generate") {
     const target = store.activeTarget();
     if (!target || !target.model.trim()) {
@@ -271,7 +293,7 @@ export async function handleApi(
         const input = parseGenerateRequest((parsed as { request?: unknown }).request);
         const loaded = await loadSkillTexts(skillsDir, userSkillsDir, input.skills ?? []);
         if (!loaded.ok) throw new AppError(loaded.message, 400, "bad_request");
-        sendJson(res, 200, { ok: true, messages: openingMessages(input, loaded.skills) });
+        sendJson(res, 200, { ok: true, messages: openingChatMessages(input, loaded.skills) });
       } catch (error) {
         sendFailure(res, error, store);
       }

@@ -1,9 +1,33 @@
 import prompts from "../shared/prompts.json";
-import type { GenerateRequest } from "../src/types";
+import type { ContentPart } from "../src/agent-protocol";
+import type { GenerateRequest, ReferenceAttachment } from "../src/types";
 
 export const SYSTEM_PROMPT = prompts.systemPrompt;
 
+function kindLabel(kind: ReferenceAttachment["kind"]): string {
+  if (kind === "pdf") return "PDF";
+  if (kind === "docx") return "Word";
+  if (kind === "image") return "图片";
+  return "文本";
+}
+
+function formatReferencesSection(references?: readonly ReferenceAttachment[]): string {
+  if (!references || references.length === 0) return "";
+  const lines: string[] = ["", prompts.referenceFilesGuide, "", "附带的本地参考文件："];
+  for (const ref of references) {
+    if (ref.kind === "image") {
+      lines.push(`- [${kindLabel(ref.kind)}] ${ref.name}（见随附图片）`);
+    } else if (ref.text && ref.text.trim()) {
+      lines.push(`--- 参考文件：${ref.name}（${kindLabel(ref.kind)}）---`);
+      lines.push(ref.text.trim());
+      lines.push(`--- 参考文件结束：${ref.name} ---`);
+    }
+  }
+  return lines.join("\n");
+}
+
 export function buildUserMessage(input: GenerateRequest): string {
+  const refBlock = formatReferencesSection(input.references);
   if (input.mode === "create") {
     const promptText = input.prompt.trim();
     if (input.durationAuto) {
@@ -16,9 +40,10 @@ export function buildUserMessage(input: GenerateRequest): string {
         "",
         "整片 prompt：",
         promptText,
+        refBlock,
         "",
         "若宿主提供工具，先调 plan_storyboard 规划分镜并通过 run_draft 试跑校验；最终代码放在 js 代码块里，时长与参考分割放在后面的 json 对象代码块里。",
-      ].join("\n");
+      ].filter((line, index, arr) => !(line === "" && arr[index - 1] === "")).join("\n");
     }
     const floor = Math.floor(input.durationMs * 0.8);
     return [
@@ -30,9 +55,10 @@ export function buildUserMessage(input: GenerateRequest): string {
       "",
       "整片 prompt：",
       promptText,
+      refBlock,
       "",
       "若宿主提供工具，先调 plan_storyboard 规划分镜并通过 run_draft 试跑校验；最终代码放在 js 代码块里，参考分割放在后面的 json 代码块里。",
-    ].join("\n");
+    ].filter((line, index, arr) => !(line === "" && arr[index - 1] === "")).join("\n");
   }
   const cues = input.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title }));
   const code = input.code.trim();
@@ -53,11 +79,25 @@ export function buildUserMessage(input: GenerateRequest): string {
     "",
     "修改：",
     input.prompt.trim(),
+    refBlock,
     "",
     "当前代码：",
     code || "（还没有代码）",
     "",
     "当前参考分割：",
     JSON.stringify(cues),
-  ].join("\n");
+  ].filter((line, index, arr) => !(line === "" && arr[index - 1] === "")).join("\n");
+}
+
+export function buildUserContent(input: GenerateRequest): string | ContentPart[] {
+  const text = buildUserMessage(input);
+  const images = (input.references ?? []).filter(
+    (ref) => ref.kind === "image" && typeof ref.imageUrl === "string" && ref.imageUrl.startsWith("data:image/"),
+  );
+  if (images.length === 0) return text;
+  const parts: ContentPart[] = [{ type: "text", text }];
+  for (const image of images) {
+    parts.push({ type: "image_url", image_url: { url: image.imageUrl! } });
+  }
+  return parts;
 }

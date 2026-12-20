@@ -28,7 +28,7 @@ import {
 } from "../src/agent-protocol";
 import { PRESET_BASE_INPUT, PRESET_MODEL, buildChatBody, normalizeBaseUrl, scrubText } from "../src/providers";
 import { readSkillSlugs } from "../src/skills";
-import type { CueDraft, GenerateRequest } from "../src/types";
+import type { CueDraft, GenerateRequest, ReferenceAttachment } from "../src/types";
 import { loadSkillTexts } from "./skills";
 
 // deepseek-chat 已于 2026-07-24 停用。官方文档当前默认模型是 deepseek-flash。
@@ -120,6 +120,38 @@ function readCues(value: unknown): CueDraft[] {
   return cues;
 }
 
+const MAX_REFERENCES = 6;
+const MAX_REF_TEXT_TOTAL = 60_000;
+const MAX_REF_IMAGE_URL = 4_500_000;
+
+function readReferences(value: unknown): ReferenceAttachment[] {
+  if (!Array.isArray(value)) return [];
+  const out: ReferenceAttachment[] = [];
+  let totalText = 0;
+  for (const item of value) {
+    if (out.length >= MAX_REFERENCES) break;
+    if (!item || typeof item !== "object") continue;
+    const record = item as { name?: unknown; kind?: unknown; text?: unknown; imageUrl?: unknown };
+    const name = typeof record.name === "string" ? record.name.trim().slice(0, 160) : "";
+    const kind = record.kind;
+    if (!name || (kind !== "image" && kind !== "pdf" && kind !== "docx" && kind !== "text")) continue;
+    if (kind === "image") {
+      const url = typeof record.imageUrl === "string" ? record.imageUrl.trim() : "";
+      if (!url.startsWith("data:image/") || url.length > MAX_REF_IMAGE_URL) continue;
+      out.push({ name, kind, imageUrl: url });
+    } else {
+      const raw = typeof record.text === "string" ? record.text.trim() : "";
+      if (!raw) continue;
+      const budget = Math.max(0, MAX_REF_TEXT_TOTAL - totalText);
+      if (budget === 0) continue;
+      const text = raw.length > budget ? raw.slice(0, budget) : raw;
+      totalText += text.length;
+      out.push({ name, kind, text });
+    }
+  }
+  return out;
+}
+
 function readCreateDuration(body: Record<string, unknown>): { durationMs: number; durationAuto: boolean } {
   const durationAuto = body.durationAuto === true;
   if (durationAuto) {
@@ -139,6 +171,8 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
   const prompt = readPrompt(body.prompt);
   const skills = readSkillSlugs(body.skills);
   if (!skills.ok) throw new AppError(skills.message, 400, "bad_request");
+  const references = readReferences(body.references);
+  const refsField = references.length > 0 ? { references } : {};
   if (body.mode === "create") {
     const { durationMs, durationAuto } = readCreateDuration(body);
     return {
@@ -147,6 +181,7 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
       durationMs,
       ...(durationAuto ? { durationAuto: true } : {}),
       skills: skills.skills,
+      ...refsField,
     };
   }
   const durationMs = readDuration(body.durationMs);
@@ -176,6 +211,7 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
       code: body.code,
       cues,
       skills: skills.skills,
+      ...refsField,
     };
   }
   if (typeof body.timeMs !== "number" || !Number.isInteger(body.timeMs) || body.timeMs < 0 || body.timeMs > durationMs) {
@@ -189,6 +225,7 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
     code: body.code,
     cues,
     skills: skills.skills,
+    ...refsField,
   };
 }
 

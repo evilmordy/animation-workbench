@@ -22,6 +22,26 @@ export type Clip = {
   prompt: string;
 };
 
+export type ReferenceFileKind = "image" | "pdf" | "docx" | "text";
+
+export type ReferenceAttachment = {
+  name: string;
+  kind: ReferenceFileKind;
+  text?: string;
+  imageUrl?: string;
+};
+
+export type ReferenceFile = {
+  id: string;
+  name: string;
+  kind: ReferenceFileKind;
+  sizeBytes: number;
+  text?: string;
+  imageUrl?: string;
+  summary?: string;
+  error?: string;
+};
+
 export type Project = {
   version: 2;
   durationMs: number;
@@ -43,6 +63,7 @@ export type GenerateRequest =
       durationMs: number;
       durationAuto?: boolean;
       skills?: string[];
+      references?: ReferenceAttachment[];
     }
   | {
       mode: "revise";
@@ -52,6 +73,7 @@ export type GenerateRequest =
       code: string;
       cues: CueDraft[];
       skills?: string[];
+      references?: ReferenceAttachment[];
     }
   | {
       mode: "revise-clip";
@@ -62,6 +84,7 @@ export type GenerateRequest =
       code: string;
       cues: CueDraft[];
       skills?: string[];
+      references?: ReferenceAttachment[];
     };
 
 export type HostToPreview =
