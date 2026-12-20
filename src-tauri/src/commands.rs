@@ -307,7 +307,7 @@ pub async fn generate(
     let loaded = skills::load_skill_texts(&builtin, Some(&user), input.skills())
         .map_err(|message| CommandError::new(message, "bad_request"))?;
     if phase == "prepare" {
-        let system = skills::compose_system_prompt(crate::prompt::SYSTEM_PROMPT, &loaded)
+        let system = skills::compose_system_prompt(crate::prompt::system_prompt(), &loaded)
             .map_err(|message| CommandError::new(message, "bad_request"))?;
         return Ok(serde_json::json!({
             "ok": true,
@@ -800,6 +800,27 @@ pub fn workspace_info(session: tauri::State<'_, Session>) -> WorkspaceInfo {
     }
 }
 
+fn read_workspace_project(dir: &Path, context: &str, suffix: &str) -> Result<String, CommandError> {
+    let path = project_path_in(dir);
+    if !path.is_file() {
+        return Ok(EMPTY_PROJECT.to_string());
+    }
+    let text = project_store::read_text(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            CommandError::new(format!("{context}项目文件太大{suffix}"), "too_large")
+        } else {
+            CommandError::new(format!("无法读取{context}项目文件{suffix}"), "io")
+        }
+    })?;
+    if text.len() > project_store::MAX_PROJECT_BYTES {
+        return Err(CommandError::new(format!("{context}项目文件太大{suffix}"), "too_large"));
+    }
+    project_store::validate_project_json(&text).map_err(|message| {
+        CommandError::new(format!("{context}项目文件格式不对（{message}）{suffix}"), "bad_project")
+    })?;
+    Ok(text)
+}
+
 #[tauri::command]
 pub async fn open_project(
     app: tauri::AppHandle,
@@ -813,25 +834,7 @@ pub async fn open_project(
         return Err(CommandError::new("所选路径不是文件夹", "bad_project"));
     }
     let path = project_path_in(&dir);
-    let text = if path.is_file() {
-        let text = project_store::read_text(&path).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::InvalidData {
-                CommandError::new("项目文件太大", "too_large")
-            } else {
-                CommandError::new("无法读取项目文件", "io")
-            }
-        })?;
-        if text.len() > project_store::MAX_PROJECT_BYTES {
-            return Err(CommandError::new("项目文件太大", "too_large"));
-        }
-        project_store::validate_project_json(&text).map_err(|message| {
-            CommandError::new(format!("项目文件格式不对：{message}"), "bad_project")
-        })?;
-        text
-    } else {
-        // 空目录无 project.json：新建空项目
-        EMPTY_PROJECT.to_string()
-    };
+    let text = read_workspace_project(&dir, "", "")?;
     *lock(&session.pending_workspace) = Some(dir);
     *lock(&session.pending_file) = Some(path);
     Ok(Some(text))
@@ -855,29 +858,12 @@ pub fn restore_last_workspace(
             "missing_workspace",
         ));
     }
-    let path = project_path_in(&dir);
-    let text = if path.is_file() {
-        let text = match project_store::read_text(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                forget_workspace(&app);
-                return Err(CommandError::new("上次工作区的项目文件太大，已清除记忆", "too_large"));
-            }
-            Err(_) => {
-                forget_workspace(&app);
-                return Err(CommandError::new("无法读取上次工作区的项目文件，已清除记忆", "io"));
-            }
-        };
-        if let Err(message) = project_store::validate_project_json(&text) {
+    let text = match read_workspace_project(&dir, "上次工作区的", "，已清除记忆") {
+        Ok(text) => text,
+        Err(err) => {
             forget_workspace(&app);
-            return Err(CommandError::new(
-                format!("上次工作区的项目文件格式不对（{message}），已清除记忆"),
-                "bad_project",
-            ));
+            return Err(err);
         }
-        text
-    } else {
-        EMPTY_PROJECT.to_string()
     };
     set_workspace(&session, dir.clone());
     remember_workspace(&app, &dir);
@@ -1308,62 +1294,6 @@ pub async fn import_workspace_file(
     }))
 }
 
-fn decode_standard_base64(input: &str) -> Result<Vec<u8>, CommandError> {
-    fn value(byte: u8) -> Option<u8> {
-        match byte {
-            b'A'..=b'Z' => Some(byte - b'A'),
-            b'a'..=b'z' => Some(byte - b'a' + 26),
-            b'0'..=b'9' => Some(byte - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let cleaned: Vec<u8> = input
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect();
-    if cleaned.is_empty() {
-        return Ok(Vec::new());
-    }
-    if cleaned.len() % 4 != 0 {
-        return Err(CommandError::new("文件内容无法解码", "bad_request"));
-    }
-    let mut out = Vec::with_capacity(cleaned.len() / 4 * 3);
-    let mut index = 0;
-    while index < cleaned.len() {
-        let mut vals = [0u8; 4];
-        let mut pads = 0usize;
-        for slot in 0..4 {
-            let byte = cleaned[index + slot];
-            if byte == b'=' {
-                vals[slot] = 0;
-                pads += 1;
-                continue;
-            }
-            if pads > 0 {
-                return Err(CommandError::new("文件内容无法解码", "bad_request"));
-            }
-            let Some(decoded) = value(byte) else {
-                return Err(CommandError::new("文件内容无法解码", "bad_request"));
-            };
-            vals[slot] = decoded;
-        }
-        if pads > 2 {
-            return Err(CommandError::new("文件内容无法解码", "bad_request"));
-        }
-        out.push((vals[0] << 2) | (vals[1] >> 4));
-        if pads < 2 {
-            out.push((vals[1] << 4) | (vals[2] >> 2));
-        }
-        if pads < 1 {
-            out.push((vals[2] << 6) | vals[3]);
-        }
-        index += 4;
-    }
-    Ok(out)
-}
-
 #[tauri::command]
 pub fn import_workspace_bytes(
     session: tauri::State<'_, Session>,
@@ -1376,7 +1306,7 @@ pub fn import_workspace_bytes(
     if !root.is_dir() {
         return Err(CommandError::new("工作区已失效", "missing_workspace"));
     }
-    let bytes = decode_standard_base64(base64.trim())?;
+    let bytes = crate::mp4::decode_base64(base64.trim())?;
     if bytes.len() as u64 > MAX_ASSET_BYTES {
         return Err(CommandError::new("文件太大（上限 4MB）", "too_large"));
     }

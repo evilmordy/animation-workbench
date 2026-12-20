@@ -502,46 +502,58 @@ pub fn check_structure(code: &str) -> Option<&'static str> {
     None
 }
 
-fn strip_comments_and_strings(code: &str) -> String {
-    let bytes = code.as_bytes();
-    let mut out = String::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        let next = bytes.get(index + 1).copied().unwrap_or(0);
-        if byte == b'/' && next == b'/' {
-            index += 2;
-            while index < bytes.len() && bytes[index] != b'\n' {
-                index += 1;
-            }
-            out.push(' ');
-            continue;
-        }
-        if byte == b'/' && next == b'*' {
-            index += 2;
-            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
-                index += 1;
-            }
-            index = (index + 2).min(bytes.len());
-            out.push(' ');
-            continue;
-        }
-        if byte == b'\'' || byte == b'"' || byte == b'`' {
-            let quote = byte;
-            index += 1;
-            while index < bytes.len() && bytes[index] != quote {
-                if bytes[index] == b'\\' {
-                    index += 2;
-                } else {
-                    index += 1;
+pub(crate) fn strip_js_comments(code: &str, keep_strings: bool) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut chars = code.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            for next in chars.by_ref() {
+                if next == '\n' {
+                    break;
                 }
             }
-            index = (index + 1).min(bytes.len());
             out.push(' ');
             continue;
         }
-        out.push(byte as char);
-        index += 1;
+        if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if next == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        if ch == '\'' || ch == '"' || ch == '`' {
+            let quote = ch;
+            if keep_strings {
+                out.push(ch);
+            }
+            while let Some(next) = chars.next() {
+                if keep_strings {
+                    out.push(next);
+                }
+                if next == '\\' {
+                    if let Some(esc) = chars.next() {
+                        if keep_strings {
+                            out.push(esc);
+                        }
+                    }
+                    continue;
+                }
+                if next == quote {
+                    break;
+                }
+            }
+            if !keep_strings {
+                out.push(' ');
+            }
+            continue;
+        }
+        out.push(ch);
     }
     out
 }
@@ -591,7 +603,7 @@ pub fn find_banned_library(code: &str) -> Option<String> {
     if let Some(imported) = banned_import(code) {
         return Some(imported);
     }
-    let stripped = strip_comments_and_strings(code).to_lowercase();
+    let stripped = strip_js_comments(code, false).to_lowercase();
     for word in BANNED {
         if has_word(&stripped, word) {
             return Some((*word).to_string());
@@ -601,7 +613,7 @@ pub fn find_banned_library(code: &str) -> Option<String> {
 }
 
 pub fn find_legacy_anime(code: &str) -> bool {
-    has_word(&strip_comments_and_strings(code).to_lowercase(), "anime")
+    has_word(&strip_js_comments(code, false).to_lowercase(), "anime")
 }
 
 pub fn has_root(code: &str) -> bool {

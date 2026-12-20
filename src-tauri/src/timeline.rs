@@ -1,3 +1,4 @@
+use crate::check::strip_js_comments;
 use crate::film::CueDraft;
 
 pub const MIN_COVERAGE_RATIO: f64 = 0.8;
@@ -10,97 +11,6 @@ pub const CUE_DENSITY_MS: i64 = 30_000;
 
 /// 断点「附近」半径：窗外绝对时间字面量应守恒。
 pub const REVISE_NEAR_MS: i64 = 8_000;
-
-fn strip_comments_and_strings(code: &str) -> String {
-    let mut out = String::with_capacity(code.len());
-    let mut chars = code.chars().peekable();
-    while let Some(char) = chars.next() {
-        if char == '/' && chars.peek() == Some(&'/') {
-            chars.next();
-            while let Some(next) = chars.next() {
-                if next == '\n' {
-                    break;
-                }
-            }
-            out.push(' ');
-            continue;
-        }
-        if char == '/' && chars.peek() == Some(&'*') {
-            chars.next();
-            while let Some(next) = chars.next() {
-                if next == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    break;
-                }
-            }
-            out.push(' ');
-            continue;
-        }
-        if char == '\'' || char == '"' || char == '`' {
-            let quote = char;
-            while let Some(next) = chars.next() {
-                if next == '\\' {
-                    let _ = chars.next();
-                    continue;
-                }
-                if next == quote {
-                    break;
-                }
-            }
-            out.push(' ');
-            continue;
-        }
-        out.push(char);
-    }
-    out
-}
-
-fn strip_comments_keep_strings(code: &str) -> String {
-    let mut out = String::with_capacity(code.len());
-    let mut chars = code.chars().peekable();
-    while let Some(char) = chars.next() {
-        if char == '/' && chars.peek() == Some(&'/') {
-            chars.next();
-            while let Some(next) = chars.next() {
-                if next == '\n' {
-                    break;
-                }
-            }
-            out.push(' ');
-            continue;
-        }
-        if char == '/' && chars.peek() == Some(&'*') {
-            chars.next();
-            while let Some(next) = chars.next() {
-                if next == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    break;
-                }
-            }
-            out.push(' ');
-            continue;
-        }
-        if char == '\'' || char == '"' || char == '`' {
-            let quote = char;
-            out.push(char);
-            while let Some(next) = chars.next() {
-                out.push(next);
-                if next == '\\' {
-                    if let Some(escaped) = chars.next() {
-                        out.push(escaped);
-                    }
-                    continue;
-                }
-                if next == quote {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(char);
-    }
-    out
-}
 
 fn has_word(haystack: &str, word: &str) -> bool {
     let bytes = haystack.as_bytes();
@@ -362,7 +272,7 @@ fn scan_relative_extent_ms(code: &str) -> Option<i64> {
     if !has_word(code, "createTimeline") && !code.contains(".add") {
         return None;
     }
-    let text = strip_comments_keep_strings(code);
+    let text = strip_js_comments(code, true);
     let lists = extract_add_arg_lists(&text)?;
     if lists.is_empty() {
         return None;
@@ -400,7 +310,7 @@ fn scan_relative_extent_ms(code: &str) -> Option<i64> {
 }
 
 fn scan_absolute_extent_ms(code: &str) -> Option<i64> {
-    let text = strip_comments_and_strings(code);
+    let text = strip_js_comments(code, false);
     if !has_word(&text, "createTimeline") && !text.contains(".add") {
         return None;
     }
@@ -494,7 +404,7 @@ pub fn min_cue_count(duration_ms: i64) -> usize {
 }
 
 fn scan_literal_durations(code: &str) -> Vec<u64> {
-    let text = strip_comments_and_strings(code);
+    let text = strip_js_comments(code, false);
     let bytes = text.as_bytes();
     let mut values = Vec::new();
     let mut index = 0;
@@ -535,7 +445,7 @@ fn scan_literal_durations(code: &str) -> Vec<u64> {
 }
 
 fn create_timeline_problem(code: &str) -> Option<String> {
-    let text = strip_comments_and_strings(code);
+    let text = strip_js_comments(code, false);
     if has_word(&text, "createTimeline") {
         return None;
     }
@@ -614,7 +524,7 @@ pub fn collect_absolute_add_times(code: &str) -> Option<Vec<i64>> {
     if !has_word(code, "createTimeline") && !code.contains(".add") {
         return Some(Vec::new());
     }
-    let text = strip_comments_keep_strings(code);
+    let text = strip_js_comments(code, true);
     let lists = extract_add_arg_lists(&text)?;
     let mut times = Vec::new();
     for list in lists {
@@ -635,7 +545,7 @@ pub fn collect_resolved_add_times(code: &str) -> Option<Vec<i64>> {
     if !has_word(code, "createTimeline") && !code.contains(".add") {
         return Some(Vec::new());
     }
-    let text = strip_comments_keep_strings(code);
+    let text = strip_js_comments(code, true);
     let lists = extract_add_arg_lists(&text)?;
     if lists.is_empty() {
         return Some(Vec::new());
@@ -732,7 +642,7 @@ pub fn coverage_problem(duration_ms: i64, code: &str, cues: Option<&[CueDraft]>)
 #[cfg(test)]
 mod tests {
     use super::{collect_absolute_add_times, collect_resolved_add_times, coverage_problem, min_cue_count, outside_window_timeline_problem, scan_timeline_extent_ms};
-    use crate::film::CueDraft;
+use crate::film::CueDraft;
 
     #[test]
     fn rejects_cues_clustered_early() {

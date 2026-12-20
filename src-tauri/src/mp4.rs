@@ -242,7 +242,7 @@ fn decode_png_base64(raw: &str) -> Result<Vec<u8>, CommandError> {
     Ok(bytes)
 }
 
-fn decode_base64(input: &str) -> Result<Vec<u8>, CommandError> {
+pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, CommandError> {
     let mut out = Vec::with_capacity((input.len() / 4) * 3);
     let mut buf: u32 = 0;
     let mut bits: u32 = 0;
