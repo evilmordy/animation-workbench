@@ -123,6 +123,14 @@
               <button id="run-queue" type="button" class="btn btn-primary" title="按时间顺序依次修改勾选项">一并发</button>
             </div>
           </div>
+          <div id="ref-files-bar" class="ref-files-bar">
+            <div class="ref-files-head">
+              <button id="add-ref-file" type="button" class="btn btn-ghost btn-sm" title="添加本地参考文件（支持图片、PDF、Word .docx、TXT/MD/CSV/JSON，也可直接拖拽到此面板）">+ 参考文件</button>
+              <span class="ref-files-hint">支持图片 / PDF / Word(.docx) / 文本，可拖拽</span>
+              <input id="ref-file-input" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt,.md,.markdown,.csv,.json" hidden />
+            </div>
+            <div id="ref-files-list" class="ref-files-list" hidden></div>
+          </div>
           <div class="action-row">
             <div class="action-group">
               <button id="generate" type="button" class="btn btn-primary">生成</button>

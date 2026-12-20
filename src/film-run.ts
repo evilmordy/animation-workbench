@@ -14,7 +14,7 @@ import {
 import { buildQueueJobs, jobKey, jobLabel, selectedQueueJobs } from "./queue";
 import type { RunState } from "./editor-state";
 import { formatTime } from "./time";
-import type { CueDraft, Project } from "./types";
+import type { CueDraft, Project, ReferenceAttachment } from "./types";
 
 export type FilmRunTone = "info" | "ok" | "error";
 
@@ -45,6 +45,7 @@ export type FilmRunHost = {
   stopPendingWatch: () => void;
   selectBreakpoint: (id: string) => void;
   focusClip: (id: string, timeMs: number | null) => void;
+  getReferences: () => ReferenceAttachment[];
   agentTools: AgentTools;
 };
 
@@ -127,6 +128,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       code: project.code,
       cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
       skills: project.skills,
+      ...(host.getReferences().length > 0 ? { references: host.getReferences() } : {}),
     }, host.agentTools, processSink());
     applyFilmResult(result.code, result.cues);
     return finishedStatus(result.mode, result.steps);
@@ -146,6 +148,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       code: project.code,
       cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
       skills: project.skills,
+      ...(host.getReferences().length > 0 ? { references: host.getReferences() } : {}),
     }, host.agentTools, processSink());
     applyFilmResult(result.code, result.cues);
     return finishedStatus(result.mode, result.steps);
@@ -177,6 +180,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
         durationMs: project.durationMs,
         ...(project.durationAuto ? { durationAuto: true as const } : {}),
         skills: project.skills,
+        ...(host.getReferences().length > 0 ? { references: host.getReferences() } : {}),
       }, host.agentTools, processSink());
       if (!host.runState.isCurrent(token)) return;
       applyFilmResult(result.code, result.cues, result.durationMs);

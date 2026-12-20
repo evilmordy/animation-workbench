@@ -38,6 +38,7 @@ import {
 } from "./storage";
 import { mountDesktopWorkspace, type DesktopWorkspace } from "./desktop-workspace";
 import { createFilmRun, type FilmRun } from "./film-run";
+import { createReferenceFilesController } from "./reference-files";
 import { captureFrames, clearPreviewError, inspectLayout, notePreviewError, previewErrors, trialDraft } from "./capture-host";
 import { mountProcessPanel } from "./process-panel";
 import { createInspector, type Inspector } from "./inspector";
@@ -56,6 +57,10 @@ const stageViewParent = frame.parentElement;
 if (!stageViewParent) throw new Error("页面缺少预览区域");
 const stageView: HTMLElement = stageViewParent;
 const iframe = byId<HTMLIFrameElement>("preview");
+const inspectorEl = document.querySelector<HTMLElement>(".inspector")!;
+const addRefFileButton = byId<HTMLButtonElement>("add-ref-file");
+const refFileInput = byId<HTMLInputElement>("ref-file-input");
+const refFilesList = byId<HTMLDivElement>("ref-files-list");
 const filmPanel = byId<HTMLDivElement>("film-panel");
 const pointPanel = byId<HTMLDivElement>("point-panel");
 const clipPanel = byId<HTMLDivElement>("clip-panel");
@@ -795,6 +800,14 @@ function redoLastCode() {
 
 mountProcessPanel(byId<HTMLElement>("process-slot"));
 
+const referenceFiles = createReferenceFilesController({
+  addButton: addRefFileButton,
+  fileInput: refFileInput,
+  listEl: refFilesList,
+  dropZone: inspectorEl,
+  onStatus: setStatus,
+});
+
 filmRun = createFilmRun({
   getProject: () => project,
   setProject: (next) => {
@@ -830,6 +843,7 @@ filmRun = createFilmRun({
   stopPendingWatch,
   selectBreakpoint,
   focusClip,
+  getReferences: () => referenceFiles.getAttachments(),
   agentTools: {
     captureFrames,
     trialDraft,
@@ -1099,6 +1113,7 @@ durationInput.addEventListener("change", () => {
 });
 
 resetButton.addEventListener("click", () => {
+  referenceFiles.clear();
   if (!window.confirm("确定清空本地项目吗？代码、断点、片段和参考分割都会删掉。")) return;
   void (async () => {
     // 先作废进行中的生成，避免 200ms autosave / 生成回写与清空打架。
