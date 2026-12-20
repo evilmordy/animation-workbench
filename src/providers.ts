@@ -25,16 +25,24 @@ export type NormalizedBase = {
   thinking: boolean;
 };
 
+export type ModelRef = {
+  providerId: string;
+  model: string;
+};
+
 export type ProviderDraft = {
   id: string;
   name: string;
   baseUrl: string;
   model: string;
+  models?: string[];
 };
 
 export type Catalog = {
   activeId: string;
   providers: ProviderDraft[];
+  favorites?: ModelRef[];
+  recentModels?: ModelRef[];
 };
 
 export type SecretMap = Record<string, string>;
@@ -44,7 +52,8 @@ export type Engine = {
   secrets: SecretMap;
 };
 
-export type PublicProvider = ProviderDraft & {
+export type PublicProvider = Omit<ProviderDraft, "models"> & {
+  models: string[];
   hasKey: boolean;
   local: boolean;
 };
@@ -52,6 +61,8 @@ export type PublicProvider = ProviderDraft & {
 export type PublicCatalog = {
   activeId: string;
   providers: PublicProvider[];
+  favorites: ModelRef[];
+  recentModels: ModelRef[];
 };
 
 export type SaveInput = {
@@ -180,7 +191,10 @@ export function defaultEngine(): Engine {
       providers: FACTORY_PRESETS.map((preset) => ({
         ...preset,
         baseUrl: normalizeBaseUrl(preset.baseUrl).baseUrl,
+        models: preset.model ? [preset.model] : [],
       })),
+      favorites: [],
+      recentModels: [],
     },
     secrets: {},
   };
@@ -195,21 +209,54 @@ export function resolveSecret(id: string, secrets: SecretMap, envKey: string): s
   return envKey.trim();
 }
 
+function normalizeModelList(models: readonly string[] | undefined, current: string): string[] {
+  const out: string[] = [];
+  const push = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean || charCount(clean) > 128 || hasControl(clean)) return;
+    if (!out.includes(clean)) out.push(clean);
+  };
+  if (current) push(current);
+  for (const item of models ?? []) {
+    if (typeof item === "string") push(item);
+  }
+  return out.slice(0, 200);
+}
+
+function cleanRefs(refs: readonly ModelRef[] | undefined, validIds: Set<string>, cap: number): ModelRef[] {
+  const out: ModelRef[] = [];
+  for (const ref of refs ?? []) {
+    if (!ref || !validIds.has(ref.providerId)) continue;
+    const model = ref.model.trim();
+    if (!model || charCount(model) > 128 || hasControl(model)) continue;
+    if (!out.some((item) => item.providerId === ref.providerId && item.model === model)) {
+      out.push({ providerId: ref.providerId, model });
+    }
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
 export function toPublic(engine: Engine, envKey: string): PublicCatalog {
+  const validIds = new Set(engine.catalog.providers.map((provider) => provider.id));
   return {
     activeId: engine.catalog.activeId,
     providers: engine.catalog.providers.map((provider) => ({
       ...provider,
+      models: normalizeModelList(provider.models, provider.model),
       hasKey: Boolean(resolveSecret(provider.id, engine.secrets, envKey)),
       local: normalizeBaseUrl(provider.baseUrl).local,
     })),
+    favorites: cleanRefs(engine.catalog.favorites, validIds, 50),
+    recentModels: cleanRefs(engine.catalog.recentModels, validIds, 12),
   };
 }
 
 export function activeGate(list: PublicCatalog): { ready: boolean; label: string } {
   const active = list.providers.find((provider) => provider.id === list.activeId);
   if (!active || !active.model.trim()) return { ready: false, label: "" };
-  return { ready: active.hasKey || active.local, label: active.model };
+  const label = active.name.trim() ? `${active.name.trim()} · ${active.model.trim()}` : active.model.trim();
+  return { ready: active.hasKey || active.local, label };
 }
 
 function hostLabel(baseUrl: string): string {
@@ -247,20 +294,93 @@ export function saveProvider(engine: Engine, input: SaveInput, newId: string): E
     }
     id = newId;
   }
-  const next = { id, name, baseUrl: base.baseUrl, model };
+  const nextModels = normalizeModelList(existing?.models, model);
+  const next: ProviderDraft = { id, name, baseUrl: base.baseUrl, model, models: nextModels };
   const providers = existing
     ? engine.catalog.providers.map((provider) => (provider.id === id ? next : provider))
     : [...engine.catalog.providers, next];
   const secrets = { ...engine.secrets };
   if (apiKey) secrets[accountFor(id)] = apiKey;
-  return { catalog: { activeId: id, providers }, secrets };
+  const recentModels = model
+    ? [{ providerId: id, model }, ...(engine.catalog.recentModels ?? []).filter((r) => !(r.providerId === id && r.model === model))].slice(0, 12)
+    : engine.catalog.recentModels ?? [];
+  return {
+    catalog: {
+      activeId: id,
+      providers,
+      favorites: engine.catalog.favorites ?? [],
+      recentModels,
+    },
+    secrets,
+  };
 }
 
 export function activateProvider(engine: Engine, id: string): Engine {
+  const found = engine.catalog.providers.find((provider) => provider.id === id);
+  if (!found) {
+    throw new ProviderError("没有这个配置", "not_found");
+  }
+  const recentModels = found.model.trim()
+    ? [{ providerId: id, model: found.model.trim() }, ...(engine.catalog.recentModels ?? []).filter((r) => !(r.providerId === id && r.model === found.model.trim()))].slice(0, 12)
+    : engine.catalog.recentModels ?? [];
+  return { ...engine, catalog: { ...engine.catalog, activeId: id, recentModels } };
+}
+
+export function selectModelInEngine(engine: Engine, providerId: string, rawModel: string): Engine {
+  const id = providerId.trim();
+  const model = rawModel.trim();
+  if (!model) throw new ProviderError("需要模型名", "bad_request");
+  if (charCount(model) > 128 || hasControl(model)) throw new ProviderError("模型名格式不对", "bad_request");
+  const existing = engine.catalog.providers.find((provider) => provider.id === id);
+  if (!existing) throw new ProviderError("没有这个配置", "not_found");
+  const secret = engine.secrets[accountFor(id)] ?? "";
+  if (containsSecret(model, secret)) throw new ProviderError("不能把密钥写进配置", "bad_request");
+  const nextModels = normalizeModelList(existing.models, model);
+  const providers = engine.catalog.providers.map((provider) =>
+    provider.id === id ? { ...provider, model, models: nextModels } : provider,
+  );
+  const recentModels = [
+    { providerId: id, model },
+    ...(engine.catalog.recentModels ?? []).filter((r) => !(r.providerId === id && r.model === model)),
+  ].slice(0, 12);
+  return {
+    ...engine,
+    catalog: {
+      ...engine.catalog,
+      activeId: id,
+      providers,
+      favorites: engine.catalog.favorites ?? [],
+      recentModels,
+    },
+  };
+}
+
+export function cacheModelsInEngine(engine: Engine, providerId: string, models: readonly string[]): Engine {
+  const id = providerId.trim();
+  const existing = engine.catalog.providers.find((provider) => provider.id === id);
+  if (!existing) return engine;
+  const merged = normalizeModelList([...(existing.models ?? []), ...models], existing.model);
+  const providers = engine.catalog.providers.map((provider) =>
+    provider.id === id ? { ...provider, models: merged } : provider,
+  );
+  return { ...engine, catalog: { ...engine.catalog, providers } };
+}
+
+export function toggleFavoriteInEngine(engine: Engine, providerId: string, rawModel: string): Engine {
+  const id = providerId.trim();
+  const model = rawModel.trim();
+  if (!model || charCount(model) > 128 || hasControl(model)) {
+    throw new ProviderError("模型名格式不对", "bad_request");
+  }
   if (!engine.catalog.providers.some((provider) => provider.id === id)) {
     throw new ProviderError("没有这个配置", "not_found");
   }
-  return { ...engine, catalog: { ...engine.catalog, activeId: id } };
+  const current = engine.catalog.favorites ?? [];
+  const exists = current.some((item) => item.providerId === id && item.model === model);
+  const favorites = exists
+    ? current.filter((item) => !(item.providerId === id && item.model === model))
+    : [{ providerId: id, model }, ...current].slice(0, 50);
+  return { ...engine, catalog: { ...engine.catalog, favorites } };
 }
 
 export function deleteFromEngine(engine: Engine, id: string, remove: (account: string) => "ok" | "error"): Engine {
@@ -274,7 +394,9 @@ export function deleteFromEngine(engine: Engine, id: string, remove: (account: s
   for (const account of accountsFor(id)) delete secrets[account];
   const providers = engine.catalog.providers.filter((provider) => provider.id !== id);
   const activeId = engine.catalog.activeId === id ? (providers[0]?.id ?? "") : engine.catalog.activeId;
-  return { catalog: { activeId, providers }, secrets };
+  const favorites = (engine.catalog.favorites ?? []).filter((item) => item.providerId !== id);
+  const recentModels = (engine.catalog.recentModels ?? []).filter((item) => item.providerId !== id);
+  return { catalog: { activeId, providers, favorites, recentModels }, secrets };
 }
 
 export function clearFromEngine(engine: Engine, id: string, remove: (account: string) => "ok" | "error"): Engine {

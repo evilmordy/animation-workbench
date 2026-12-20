@@ -34,18 +34,29 @@ pub struct NormalizedBase {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ModelRef {
+    pub provider_id: String,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Provider {
     pub id: String,
     pub name: String,
     #[serde(rename = "baseUrl")]
     pub base_url: String,
     pub model: String,
+    #[serde(default)]
+    pub models: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Catalog {
     pub active_id: String,
     pub providers: Vec<Provider>,
+    pub favorites: Vec<ModelRef>,
+    pub recent_models: Vec<ModelRef>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -96,6 +107,7 @@ pub struct PublicProvider {
     pub name: String,
     pub base_url: String,
     pub model: String,
+    pub models: Vec<String>,
     pub has_key: bool,
     pub local: bool,
 }
@@ -105,6 +117,8 @@ pub struct PublicProvider {
 pub struct PublicCatalog {
     pub active_id: String,
     pub providers: Vec<PublicProvider>,
+    pub favorites: Vec<ModelRef>,
+    pub recent_models: Vec<ModelRef>,
 }
 
 #[derive(Clone, Debug)]
@@ -281,6 +295,70 @@ const FACTORY_PRESETS: [(&str, &str, &str, &str); 4] = [
     ("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3"),
 ];
 
+fn normalize_models(models: &[String], current: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |raw: &str| {
+        let clean = raw.trim();
+        if clean.is_empty() || char_len(clean) > 128 || has_control(clean) {
+            return;
+        }
+        if !out.iter().any(|item| item == clean) {
+            out.push(clean.to_string());
+        }
+    };
+    if !current.trim().is_empty() {
+        push(current);
+    }
+    for m in models {
+        push(m);
+    }
+    out.truncate(200);
+    out
+}
+
+fn clean_refs(refs: &[ModelRef], providers: &[Provider], cap: usize) -> Vec<ModelRef> {
+    let mut out: Vec<ModelRef> = Vec::new();
+    for r in refs {
+        if !providers.iter().any(|p| p.id == r.provider_id) {
+            continue;
+        }
+        let model = r.model.trim();
+        if model.is_empty() || char_len(model) > 128 || has_control(model) {
+            continue;
+        }
+        if !out.iter().any(|x| x.provider_id == r.provider_id && x.model == model) {
+            out.push(ModelRef {
+                provider_id: r.provider_id.clone(),
+                model: model.to_string(),
+            });
+        }
+        if out.len() >= cap {
+            break;
+        }
+    }
+    out
+}
+
+fn push_recent(recent: &[ModelRef], provider_id: &str, model: &str) -> Vec<ModelRef> {
+    let clean = model.trim();
+    if clean.is_empty() {
+        return recent.to_vec();
+    }
+    let mut next = vec![ModelRef {
+        provider_id: provider_id.to_string(),
+        model: clean.to_string(),
+    }];
+    for item in recent {
+        if !(item.provider_id == provider_id && item.model == clean) {
+            next.push(item.clone());
+        }
+        if next.len() >= 12 {
+            break;
+        }
+    }
+    next
+}
+
 pub fn default_catalog() -> Catalog {
     Catalog {
         active_id: String::new(),
@@ -291,8 +369,11 @@ pub fn default_catalog() -> Catalog {
                 name: name.to_string(),
                 base_url: normalize_base_url(base).expect("preset base").base_url,
                 model: model.to_string(),
+                models: if model.is_empty() { vec![] } else { vec![model.to_string()] },
             })
             .collect(),
+        favorites: Vec::new(),
+        recent_models: Vec::new(),
     }
 }
 
@@ -330,6 +411,7 @@ pub fn to_public(catalog: &Catalog, store: &dyn SecretStore, env_key: &str) -> R
             name: provider.name.clone(),
             base_url: provider.base_url.clone(),
             model: provider.model.clone(),
+            models: normalize_models(&provider.models, &provider.model),
             has_key: resolve_secret(store, &provider.id, env_key)?.is_some(),
             local: normalized.local,
         });
@@ -337,6 +419,8 @@ pub fn to_public(catalog: &Catalog, store: &dyn SecretStore, env_key: &str) -> R
     Ok(PublicCatalog {
         active_id: catalog.active_id.clone(),
         providers,
+        favorites: clean_refs(&catalog.favorites, &catalog.providers, 50),
+        recent_models: clean_refs(&catalog.recent_models, &catalog.providers, 12),
     })
 }
 
@@ -387,11 +471,18 @@ pub fn prepare_save(catalog: &Catalog, input: &SaveInput, new_id: &str) -> Resul
     } else {
         requested.to_string()
     };
+    let existing_models: Vec<String> = catalog
+        .providers
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.models.clone())
+        .unwrap_or_default();
     let next = Provider {
         id: id.clone(),
         name,
         base_url: base.base_url,
         model: model.to_string(),
+        models: normalize_models(&existing_models, model),
     };
     let mut providers = Vec::new();
     let mut replaced = false;
@@ -411,10 +502,13 @@ pub fn prepare_save(catalog: &Catalog, input: &SaveInput, new_id: &str) -> Resul
     } else {
         Some((account_for(&id), api_key.to_string()))
     };
+    let recent_models = push_recent(&catalog.recent_models, &id, model);
     Ok(PlannedSave {
         catalog: Catalog {
             active_id: id,
             providers,
+            favorites: catalog.favorites.clone(),
+            recent_models,
         },
         write_key,
         created: requested.is_empty(),
@@ -440,12 +534,107 @@ pub fn rollback_secret(store: &dyn SecretStore, planned: &PlannedSave) {
 }
 
 pub fn activate(catalog: &Catalog, id: &str) -> Result<Catalog, CommandError> {
-    if !catalog.providers.iter().any(|provider| provider.id == id) {
+    let Some(found) = catalog.providers.iter().find(|provider| provider.id == id) else {
         return Err(CommandError::new("没有这个配置", "not_found"));
-    }
+    };
     Ok(Catalog {
         active_id: id.to_string(),
         providers: catalog.providers.clone(),
+        favorites: catalog.favorites.clone(),
+        recent_models: push_recent(&catalog.recent_models, id, &found.model),
+    })
+}
+
+pub fn select_model(catalog: &Catalog, provider_id: &str, raw_model: &str) -> Result<Catalog, CommandError> {
+    let id = provider_id.trim();
+    let model = raw_model.trim();
+    if model.is_empty() {
+        return Err(CommandError::new("需要模型名", "bad_request"));
+    }
+    if char_len(model) > 128 || has_control(model) {
+        return Err(CommandError::new("模型名格式不对", "bad_request"));
+    }
+    if !catalog.providers.iter().any(|provider| provider.id == id) {
+        return Err(CommandError::new("没有这个配置", "not_found"));
+    }
+    let providers: Vec<Provider> = catalog
+        .providers
+        .iter()
+        .map(|provider| {
+            if provider.id == id {
+                let mut next = provider.clone();
+                next.model = model.to_string();
+                next.models = normalize_models(&provider.models, model);
+                next
+            } else {
+                provider.clone()
+            }
+        })
+        .collect();
+    Ok(Catalog {
+        active_id: id.to_string(),
+        providers,
+        favorites: catalog.favorites.clone(),
+        recent_models: push_recent(&catalog.recent_models, id, model),
+    })
+}
+
+pub fn cache_models(catalog: &Catalog, provider_id: &str, models: &[String]) -> Catalog {
+    let id = provider_id.trim();
+    let providers: Vec<Provider> = catalog
+        .providers
+        .iter()
+        .map(|provider| {
+            if provider.id == id {
+                let mut merged = provider.models.clone();
+                merged.extend(models.iter().cloned());
+                let mut next = provider.clone();
+                next.models = normalize_models(&merged, &provider.model);
+                next
+            } else {
+                provider.clone()
+            }
+        })
+        .collect();
+    Catalog {
+        active_id: catalog.active_id.clone(),
+        providers,
+        favorites: catalog.favorites.clone(),
+        recent_models: catalog.recent_models.clone(),
+    }
+}
+
+pub fn toggle_favorite(catalog: &Catalog, provider_id: &str, raw_model: &str) -> Result<Catalog, CommandError> {
+    let id = provider_id.trim();
+    let model = raw_model.trim();
+    if model.is_empty() || char_len(model) > 128 || has_control(model) {
+        return Err(CommandError::new("模型名格式不对", "bad_request"));
+    }
+    if !catalog.providers.iter().any(|provider| provider.id == id) {
+        return Err(CommandError::new("没有这个配置", "not_found"));
+    }
+    let exists = catalog.favorites.iter().any(|item| item.provider_id == id && item.model == model);
+    let mut favorites = if exists {
+        catalog
+            .favorites
+            .iter()
+            .filter(|item| !(item.provider_id == id && item.model == model))
+            .cloned()
+            .collect()
+    } else {
+        let mut next = vec![ModelRef {
+            provider_id: id.to_string(),
+            model: model.to_string(),
+        }];
+        next.extend(catalog.favorites.iter().cloned());
+        next
+    };
+    favorites.truncate(50);
+    Ok(Catalog {
+        active_id: catalog.active_id.clone(),
+        providers: catalog.providers.clone(),
+        favorites,
+        recent_models: catalog.recent_models.clone(),
     })
 }
 
@@ -464,7 +653,14 @@ pub fn plan_delete(catalog: &Catalog, id: &str) -> Result<Catalog, CommandError>
     } else {
         catalog.active_id.clone()
     };
-    Ok(Catalog { active_id, providers })
+    let favorites = catalog.favorites.iter().filter(|item| item.provider_id != id).cloned().collect();
+    let recent_models = catalog.recent_models.iter().filter(|item| item.provider_id != id).cloned().collect();
+    Ok(Catalog {
+        active_id,
+        providers,
+        favorites,
+        recent_models,
+    })
 }
 
 /// 配置落盘后再调用；失败时由调用方决定是否忽略。
@@ -648,6 +844,8 @@ pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
             Catalog {
                 active_id: String::new(),
                 providers: Vec::new(),
+                favorites: Vec::new(),
+                recent_models: Vec::new(),
             },
             stripped,
         ));
@@ -666,11 +864,17 @@ pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
             continue;
         }
         let Ok(normalized) = normalize_base_url(base) else { continue };
+        let raw_models: Vec<String> = record
+            .get("models")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default();
         providers.push(Provider {
             id: id.to_string(),
             name: name.to_string(),
             base_url: normalized.base_url,
             model: model.to_string(),
+            models: normalize_models(&raw_models, model),
         });
         if providers.len() >= MAX_PROVIDERS {
             break;
@@ -685,7 +889,36 @@ pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
     } else {
         providers[0].id.clone()
     };
-    Ok((Catalog { active_id, providers }, stripped))
+    let parse_refs = |key: &str, cap: usize| -> Vec<ModelRef> {
+        let raw: Vec<ModelRef> = value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let pid = item.get("providerId").and_then(serde_json::Value::as_str)?;
+                        let m = item.get("model").and_then(serde_json::Value::as_str)?;
+                        Some(ModelRef {
+                            provider_id: pid.to_string(),
+                            model: m.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        clean_refs(&raw, &providers, cap)
+    };
+    let favorites = parse_refs("favorites", 50);
+    let recent_models = parse_refs("recentModels", 12);
+    Ok((
+        Catalog {
+            active_id,
+            providers,
+            favorites,
+            recent_models,
+        },
+        stripped,
+    ))
 }
 
 #[derive(Serialize)]
@@ -694,6 +927,8 @@ struct StoredCatalog<'a> {
     version: u32,
     active_id: &'a str,
     providers: &'a [Provider],
+    favorites: &'a [ModelRef],
+    recent_models: &'a [ModelRef],
 }
 
 pub fn catalog_json(catalog: &Catalog) -> Result<String, CommandError> {
@@ -701,6 +936,8 @@ pub fn catalog_json(catalog: &Catalog) -> Result<String, CommandError> {
         version: 1,
         active_id: &catalog.active_id,
         providers: &catalog.providers,
+        favorites: &catalog.favorites,
+        recent_models: &catalog.recent_models,
     })
     .map_err(|_| CommandError::new("无法保存", "io"))
 }
@@ -1029,5 +1266,29 @@ mod tests {
         let written = catalog_json(&catalog).expect("json");
         assert!(!written.contains("sk-file-secret"));
         assert!(!written.contains("apiKey"));
+    }
+
+    #[test]
+    fn select_model_and_favorites_persist_without_leaking_secrets() {
+        let store = MemoryStore::new();
+        store.put(&account_for("openai"), "sk-top-secret-key-999").unwrap();
+        let catalog = default_catalog();
+        let cached = cache_models(&catalog, "openai", &["gpt-4o".to_string(), "gpt-4.1".to_string()]);
+        let selected = select_model(&cached, "openai", "gpt-4.1").unwrap();
+        assert_eq!(selected.active_id, "openai");
+        assert_eq!(selected.providers.iter().find(|p| p.id == "openai").unwrap().model, "gpt-4.1");
+        assert_eq!(selected.recent_models[0], ModelRef { provider_id: "openai".to_string(), model: "gpt-4.1".to_string() });
+
+        let fav = toggle_favorite(&selected, "openai", "gpt-4.1").unwrap();
+        assert_eq!(fav.favorites.len(), 1);
+        let json = catalog_json(&fav).unwrap();
+        assert!(!json.contains("sk-top-secret-key-999"));
+        let (reloaded, _) = parse_catalog(&json).unwrap();
+        assert_eq!(reloaded.active_id, "openai");
+        assert_eq!(reloaded.favorites.len(), 1);
+        assert_eq!(reloaded.recent_models.len(), 1);
+        let pub_view = to_public(&reloaded, &store, "").unwrap();
+        let serialized = serde_json::to_string(&pub_view).unwrap();
+        assert!(!serialized.contains("sk-top-secret-key-999"));
     }
 }

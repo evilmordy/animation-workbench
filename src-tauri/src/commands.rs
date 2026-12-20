@@ -162,6 +162,34 @@ pub fn activate_provider(
 }
 
 #[tauri::command]
+pub fn select_model(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    provider_id: String,
+    model: String,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let next = providers::select_model(&catalog, provider_id.trim(), model.trim())?;
+    providers::store_catalog(&path, &next)?;
+    publish(&next)
+}
+
+#[tauri::command]
+pub fn toggle_favorite_model(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    provider_id: String,
+    model: String,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let next = providers::toggle_favorite(&catalog, provider_id.trim(), model.trim())?;
+    providers::store_catalog(&path, &next)?;
+    publish(&next)
+}
+
+#[tauri::command]
 pub fn delete_provider(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
@@ -218,7 +246,15 @@ pub async fn list_models(
             message: "需要密钥".to_string(),
         });
     }
-    Ok(deepseek::fetch_models(&prepared.normalized, &prepared.key).await)
+    let result = deepseek::fetch_models(&prepared.normalized, &prepared.key).await;
+    if result.ok && !input.id.trim().is_empty() {
+        let _guard = lock(&session.providers);
+        if let Ok((path, catalog)) = load_providers(&app) {
+            let next = providers::cache_models(&catalog, input.id.trim(), &result.models);
+            let _ = providers::store_catalog(&path, &next);
+        }
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -332,16 +368,34 @@ pub fn list_skills(app: tauri::AppHandle) -> Result<SkillCatalog, CommandError> 
 }
 
 #[tauri::command]
-pub fn read_skill(app: tauri::AppHandle, slug: String) -> Result<serde_json::Value, CommandError> {
+pub fn read_skill(app: tauri::AppHandle, slug: String) -> Result<skills::SkillDetail, CommandError> {
     let user = skills::user_skills_dir(&app)?;
-    let trimmed = slug.trim().to_string();
-    let loaded = skills::load_skill_texts(&skills::builtin_skills_dir(&app), Some(&user), &[trimmed.clone()])
-        .map_err(|message| CommandError::new(message, "not_found"))?;
-    let skill = loaded
-        .into_iter()
-        .next()
-        .ok_or_else(|| CommandError::new("找不到风格 Skill", "not_found"))?;
-    Ok(serde_json::json!({ "slug": trimmed, "name": skill.name, "body": skill.body }))
+    skills::read_skill_detail(&skills::builtin_skills_dir(&app), Some(&user), slug.trim())
+}
+
+#[tauri::command]
+pub fn save_skill(
+    app: tauri::AppHandle,
+    slug: String,
+    description: String,
+    body: String,
+    allow_update: Option<bool>,
+) -> Result<skills::SkillDetail, CommandError> {
+    let user = skills::user_skills_dir(&app)?;
+    skills::save_user_skill(
+        &user,
+        &skills::builtin_skills_dir(&app),
+        &slug,
+        &description,
+        &body,
+        allow_update.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn delete_skill(app: tauri::AppHandle, slug: String) -> Result<(), CommandError> {
+    let user = skills::user_skills_dir(&app)?;
+    skills::delete_user_skill(&user, &skills::builtin_skills_dir(&app), &slug)
 }
 
 #[tauri::command]

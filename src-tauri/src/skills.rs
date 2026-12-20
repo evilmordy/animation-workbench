@@ -35,6 +35,18 @@ pub struct SkillInfo {
     pub name: String,
     pub description: String,
     pub source: SkillSource,
+    pub editable: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDetail {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    pub source: SkillSource,
+    pub editable: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -292,6 +304,7 @@ pub fn list_skills(builtin: &Path, user: Option<&Path>) -> SkillCatalog {
             slug: skill.slug,
             name: skill.name,
             description: skill.description,
+            editable: skill.source == SkillSource::User,
             source: skill.source,
         })
         .collect();
@@ -324,6 +337,143 @@ pub fn load_skill_texts(builtin: &Path, user: Option<&Path>, slugs: &[String]) -
     }
     compose_system_prompt("", &skills)?;
     Ok(skills)
+}
+
+fn format_skill_markdown(slug: &str, description: &str, body: &str) -> String {
+    let clean_desc = description.replace(['\r', '\n'], " ").trim().to_string();
+    let quoted = serde_json::to_string(&clean_desc).unwrap_or_else(|_| format!("\"{clean_desc}\""));
+    format!("---\nname: {slug}\ndescription: {quoted}\n---\n\n{}\n", body.trim())
+}
+
+pub fn read_skill_detail(builtin: &Path, user: Option<&Path>, slug: &str) -> Result<SkillDetail, CommandError> {
+    let clean = slug.trim();
+    if !is_skill_slug(clean) {
+        return Err(CommandError::new(SKILL_NAME_INVALID, "bad_request"));
+    }
+    let try_root = |root: &Path, source: SkillSource| -> Result<Option<SkillDetail>, CommandError> {
+        let Ok(root_real) = fs::canonicalize(root) else {
+            return Ok(None);
+        };
+        let target = root_real.join(clean);
+        if !target.join(SKILL_FILE).is_file() {
+            return Ok(None);
+        }
+        let target_real = fs::canonicalize(&target).map_err(|_| CommandError::new("拒绝路径穿越", "bad_request"))?;
+        if !target_real.starts_with(&root_real) {
+            return Err(CommandError::new("拒绝路径穿越", "bad_request"));
+        }
+        let file = target_real.join(SKILL_FILE);
+        let text = fs::read_to_string(&file).map_err(|_| CommandError::new("无法读取风格目录", "io"))?;
+        let parsed = parse_skill_markdown(&text, clean)
+            .map_err(|msg| CommandError::new(unusable_skill_message(clean, &msg), "bad_request"))?;
+        Ok(Some(SkillDetail {
+            slug: clean.to_string(),
+            name: parsed.name,
+            description: parsed.description,
+            body: parsed.body,
+            source,
+            editable: source == SkillSource::User,
+        }))
+    };
+    if let Some(dir) = user {
+        if let Some(detail) = try_root(dir, SkillSource::User)? {
+            return Ok(detail);
+        }
+    }
+    if let Some(detail) = try_root(builtin, SkillSource::Builtin)? {
+        return Ok(detail);
+    }
+    Err(CommandError::new(missing_skill_message(clean), "not_found"))
+}
+
+pub fn save_user_skill(
+    user: &Path,
+    builtin: &Path,
+    slug: &str,
+    description: &str,
+    body: &str,
+    allow_update: bool,
+) -> Result<SkillDetail, CommandError> {
+    let clean = slug.trim();
+    if !is_skill_slug(clean) {
+        return Err(CommandError::new(SKILL_NAME_INVALID, "bad_request"));
+    }
+    let desc = description.trim();
+    let body_trimmed = body.trim();
+    if desc.is_empty() {
+        return Err(CommandError::new("需要填写 Skill 简介", "bad_request"));
+    }
+    if body_trimmed.is_empty() {
+        return Err(CommandError::new("需要填写 Skill 正文", "bad_request"));
+    }
+    let markdown = format_skill_markdown(clean, desc, body_trimmed);
+    if markdown.len() > MAX_SKILL_FILE_BYTES {
+        return Err(CommandError::new("SKILL.md 太大（上限 32KB）", "bad_request"));
+    }
+    let parsed = parse_skill_markdown(&markdown, clean).map_err(|msg| CommandError::new(msg, "bad_request"))?;
+
+    fs::create_dir_all(user).map_err(|_| CommandError::new("无法创建风格目录", "io"))?;
+    let root_real = fs::canonicalize(user).map_err(|_| CommandError::new("无法读取风格目录", "io"))?;
+    let target = root_real.join(clean);
+    if !target.starts_with(&root_real) || target == root_real {
+        return Err(CommandError::new("拒绝路径穿越", "bad_request"));
+    }
+
+    let user_exists = target.join(SKILL_FILE).is_file();
+    let builtin_exists = fs::canonicalize(builtin)
+        .map(|b| b.join(clean).join(SKILL_FILE).is_file())
+        .unwrap_or(false);
+    if !allow_update && (user_exists || builtin_exists) {
+        return Err(CommandError::new(
+            format!("已存在同名 Skill「{clean}」，请换一个 slug 或编辑已有项"),
+            "conflict",
+        ));
+    }
+    if allow_update && !user_exists && builtin_exists {
+        return Err(CommandError::new("内置预设不可直接修改，请先「复制为自定义」", "forbidden"));
+    }
+
+    fs::create_dir_all(&target).map_err(|_| CommandError::new("无法写入风格 Skill", "io"))?;
+    let target_real = fs::canonicalize(&target).map_err(|_| CommandError::new("拒绝路径穿越", "bad_request"))?;
+    if !target_real.starts_with(&root_real) {
+        return Err(CommandError::new("拒绝路径穿越", "bad_request"));
+    }
+    fs::write(target_real.join(SKILL_FILE), &markdown).map_err(|_| CommandError::new("无法写入风格 Skill", "io"))?;
+    Ok(SkillDetail {
+        slug: clean.to_string(),
+        name: parsed.name,
+        description: parsed.description,
+        body: parsed.body,
+        source: SkillSource::User,
+        editable: true,
+    })
+}
+
+pub fn delete_user_skill(user: &Path, builtin: &Path, slug: &str) -> Result<(), CommandError> {
+    let clean = slug.trim();
+    if !is_skill_slug(clean) {
+        return Err(CommandError::new(SKILL_NAME_INVALID, "bad_request"));
+    }
+    let user_target = fs::canonicalize(user).ok().and_then(|root_real| {
+        let candidate = root_real.join(clean);
+        if candidate.join(SKILL_FILE).is_file() {
+            fs::canonicalize(&candidate)
+                .ok()
+                .filter(|real| real.starts_with(&root_real) && *real != root_real)
+        } else {
+            None
+        }
+    });
+    let Some(target_real) = user_target else {
+        let builtin_exists = fs::canonicalize(builtin)
+            .map(|b| b.join(clean).join(SKILL_FILE).is_file())
+            .unwrap_or(false);
+        if builtin_exists {
+            return Err(CommandError::new("内置预设不可删除", "forbidden"));
+        }
+        return Err(CommandError::new(missing_skill_message(clean), "not_found"));
+    };
+    fs::remove_dir_all(target_real).map_err(|_| CommandError::new("无法删除风格 Skill", "io"))
 }
 
 fn field(fields: &[(String, String)], key: &str) -> String {
@@ -546,7 +696,8 @@ fn read_capped(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        compose_system_prompt, dev_skills_dir, is_skill_slug, list_skills, load_skill_texts, parse_skill_markdown,
+        SKILL_FILE, compose_system_prompt, delete_user_skill, dev_skills_dir, is_skill_slug, list_skills,
+        load_skill_texts, parse_skill_markdown, read_skill_detail, save_user_skill,
         parse_skill_selection, user_skills_path, SkillSource, SkillText, MAX_SKILL_FILE_BYTES, MAX_SKILL_INJECT_CHARS,
         SKILL_NAME_INVALID,
     };
@@ -775,5 +926,42 @@ mod tests {
         assert!(!prompt.contains("留白大于装饰"));
         let json = serde_json::to_string(&catalog).expect("json");
         assert!(!json.contains("数值刻度要能读"));
+    }
+
+    #[test]
+    fn user_skill_crud_and_builtin_protection() {
+        let base = std::env::temp_dir().join(format!("awb-skill-crud-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let builtin = base.join("builtin");
+        let user = base.join("user");
+        fs::create_dir_all(builtin.join("clean-diagram")).unwrap();
+        fs::write(
+            builtin.join("clean-diagram").join(SKILL_FILE),
+            "---\nname: clean-diagram\ndescription: builtin desc\n---\n\nBuiltin body\n",
+        )
+        .unwrap();
+
+        // Create custom skill
+        let created = save_user_skill(&user, &builtin, "my-style", "自定义简介", "# 正文\n测试", false).unwrap();
+        assert!(created.editable);
+        assert_eq!(created.source, SkillSource::User);
+
+        // Update custom skill
+        let updated = save_user_skill(&user, &builtin, "my-style", "新简介", "# 新正文", true).unwrap();
+        assert_eq!(updated.description, "新简介");
+
+        // Reject path traversal
+        assert!(save_user_skill(&user, &builtin, "../evil", "x", "y", false).is_err());
+        assert!(delete_user_skill(&user, &builtin, "../evil").is_err());
+
+        // Reject modifying or deleting builtin-only skill
+        assert!(save_user_skill(&user, &builtin, "clean-diagram", "x", "y", true).is_err());
+        assert!(delete_user_skill(&user, &builtin, "clean-diagram").is_err());
+
+        // Delete custom skill succeeds
+        delete_user_skill(&user, &builtin, "my-style").unwrap();
+        assert!(read_skill_detail(&builtin, Some(&user), "my-style").is_err());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

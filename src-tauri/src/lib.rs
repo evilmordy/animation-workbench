@@ -22,6 +22,8 @@ pub fn run() {
             commands::list_providers,
             commands::save_provider,
             commands::activate_provider,
+            commands::select_model,
+            commands::toggle_favorite_model,
             commands::delete_provider,
             commands::clear_provider_key,
             commands::list_models,
@@ -53,6 +55,8 @@ pub fn run() {
             commands::import_workspace_bytes,
             commands::list_skills,
             commands::read_skill,
+            commands::save_skill,
+            commands::delete_skill,
             commands::skills_dir,
         ])
         .run(tauri::generate_context!())
@@ -78,12 +82,16 @@ mod tests {
         assert!(names.contains(&"allow-list-providers"));
         assert!(names.contains(&"allow-save-provider"));
         assert!(names.contains(&"allow-activate-provider"));
+        assert!(names.contains(&"allow-select-model"));
+        assert!(names.contains(&"allow-toggle-favorite-model"));
         assert!(names.contains(&"allow-delete-provider"));
         assert!(names.contains(&"allow-clear-provider-key"));
         assert!(names.contains(&"allow-list-models"));
         assert!(names.contains(&"allow-test-provider"));
         assert!(names.contains(&"allow-list-skills"));
         assert!(names.contains(&"allow-read-skill"));
+        assert!(names.contains(&"allow-save-skill"));
+        assert!(names.contains(&"allow-delete-skill"));
         assert!(names.contains(&"allow-skills-dir"));
         assert!(names.contains(&"allow-workspace-info"));
         assert!(names.contains(&"allow-restore-last-workspace"));

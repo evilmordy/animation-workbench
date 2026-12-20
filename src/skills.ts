@@ -29,6 +29,11 @@ export type SkillInfo = {
   name: string;
   description: string;
   source: SkillSource;
+  editable?: boolean;
+};
+
+export type SkillDetail = SkillInfo & {
+  body: string;
 };
 
 export type SkillIssue = {
@@ -62,6 +67,65 @@ export function utf8Bytes(value: string): number {
 
 export function isSkillSlug(value: string): boolean {
   return value.length > 0 && value.length <= MAX_SKILL_SLUG_CHARS && SLUG_PATTERN.test(value);
+}
+
+export function suggestSkillSlug(input: string): string {
+  const base = input
+    .trim()
+    .replace(/\.(md|markdown)$/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/-{2,}/g, "-")
+    .slice(0, MAX_SKILL_SLUG_CHARS)
+    .replace(/-+$/, "");
+  return isSkillSlug(base) ? base : "custom-skill";
+}
+
+function quoteYaml(value: string): string {
+  const clean = value.replace(/[\r\n]+/g, " ").trim();
+  return JSON.stringify(clean);
+}
+
+export function formatSkillMarkdown(slug: string, description: string, body: string): string {
+  return `---\nname: ${slug}\ndescription: ${quoteYaml(description)}\n---\n\n${body.trim()}\n`;
+}
+
+export function parseImportedMarkdown(
+  raw: string,
+  filename = "",
+): { slug: string; description: string; body: string } {
+  const text = (raw.startsWith("\uFEFF") ? raw.slice(1) : raw).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = text.split("\n");
+  let slug = "";
+  let description = "";
+  let body = text.trim();
+  if (lines[0] === "---") {
+    const end = lines.indexOf("---", 1);
+    if (end > 0) {
+      for (let i = 1; i < end; i += 1) {
+        const line = lines[i];
+        const colon = line.indexOf(":");
+        if (colon <= 0) continue;
+        const key = line.slice(0, colon).trim();
+        const val = line.slice(colon + 1).trim().replace(/^["']|["']$/g, "");
+        if (key === "name" && val) slug = suggestSkillSlug(val);
+        if (key === "description" && val) description = val;
+      }
+      body = lines.slice(end + 1).join("\n").trim();
+    }
+  }
+  const headingMatch = body.match(/^#+\s+(.+)$/m);
+  const heading = headingMatch ? headingMatch[1].trim() : "";
+  if (!slug) slug = suggestSkillSlug(filename || heading || "imported-skill");
+  if (!description) {
+    const firstLine = body
+      .split("\n")
+      .map((l) => l.replace(/^#+\s*/, "").trim())
+      .find((l) => l.length > 0);
+    description = (heading || firstLine || slug).slice(0, 120);
+  }
+  return { slug, description, body: body || `# ${slug}\n` };
 }
 
 export function missingSkillMessage(slug: string): string {

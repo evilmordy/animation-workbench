@@ -6,9 +6,15 @@ import { ProviderError } from "../src/providers";
 import { activeGate } from "../src/providers";
 import { completeTurn, generateFilm, parseGenerateRequest, parseTurnRequest, repoSkillsDir } from "./deepseek";
 import { openingMessages } from "../src/harness";
-import { loadSkillTexts } from "./skills";
-import { createProviderStore, type ProviderStore } from "./provider-store";
-import { listSkills } from "./skills";
+import {
+  defaultUserSkillsDir,
+  deleteUserSkill,
+  listSkills,
+  loadSkillTexts,
+  readSkillDetail,
+  saveUserSkill,
+} from "./skills";
+import { createProviderStore, defaultConfigDir, type ProviderStore } from "./provider-store";
 import { appendMp4Frames, cancelMp4Session, finishMp4Session, startMp4Session } from "./mp4-export";
 
 function sendJson(res: ServerResponse, status: number, body: unknown) {
@@ -99,6 +105,8 @@ function textField(record: Record<string, unknown>, key: string): string {
 const PROVIDER_PATHS = new Set([
   "/api/providers",
   "/api/providers/activate",
+  "/api/providers/select",
+  "/api/providers/favorite",
   "/api/providers/delete",
   "/api/providers/clear-key",
   "/api/models",
@@ -117,13 +125,15 @@ export async function handleApi(
   res: ServerResponse,
   store: ProviderStore,
   skillsDir = repoSkillsDir(),
+  userSkillsDir: string | null = defaultUserSkillsDir(),
 ): Promise<boolean> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
+  const isSkillRoute = path === "/api/skills" || path.startsWith("/api/skills/");
   if (
     path !== "/api/status" &&
     path !== "/api/generate" &&
-    path !== "/api/skills" &&
+    !isSkillRoute &&
     !PROVIDER_PATHS.has(path) &&
     !MP4_PATHS.has(path)
   ) {
@@ -161,21 +171,52 @@ export async function handleApi(
     return true;
   }
 
-  if (path === "/api/skills") {
-    if (req.method !== "GET") {
-      sendJson(res, 405, { message: "请求方法不对。", error: "method" });
-      return true;
-    }
+  if (isSkillRoute) {
     try {
-      const slug = url.searchParams.get("slug")?.trim() ?? "";
-      if (slug) {
-        const loaded = await loadSkillTexts(skillsDir, null, [slug]);
-        if (!loaded.ok) throw new AppError(loaded.message, 404, "not_found");
-        const skill = loaded.skills[0];
-        sendJson(res, 200, { slug, name: skill.name, body: skill.body });
-      } else {
-        sendJson(res, 200, await listSkills(skillsDir));
+      if (path === "/api/skills" && req.method === "GET") {
+        const slug = url.searchParams.get("slug")?.trim() ?? "";
+        if (slug) {
+          sendJson(res, 200, await readSkillDetail(skillsDir, userSkillsDir, slug));
+        } else {
+          sendJson(res, 200, await listSkills(skillsDir, userSkillsDir));
+        }
+        return true;
       }
+      if (!userSkillsDir) throw new AppError("未配置用户 Skill 目录", 500, "skills");
+      if (path === "/api/skills" && req.method === "POST") {
+        const raw = await readJson(req, res, 131_072);
+        if (raw === undefined) return true;
+        const body = asRecord(raw);
+        const saved = await saveUserSkill(userSkillsDir, skillsDir, {
+          slug: textField(body, "slug"),
+          description: textField(body, "description"),
+          body: textField(body, "body"),
+          allowUpdate: body.overwrite === true,
+        });
+        sendJson(res, 200, saved);
+        return true;
+      }
+      if (path.startsWith("/api/skills/")) {
+        const slug = decodeURIComponent(path.slice("/api/skills/".length));
+        if (req.method === "PUT") {
+          const raw = await readJson(req, res, 131_072);
+          if (raw === undefined) return true;
+          const body = asRecord(raw);
+          const saved = await saveUserSkill(userSkillsDir, skillsDir, {
+            slug,
+            description: textField(body, "description"),
+            body: textField(body, "body"),
+            allowUpdate: true,
+          });
+          sendJson(res, 200, saved);
+          return true;
+        }
+        if (req.method === "DELETE") {
+          sendJson(res, 200, await deleteUserSkill(userSkillsDir, skillsDir, slug));
+          return true;
+        }
+      }
+      sendJson(res, 405, { message: "请求方法不对。", error: "method" });
     } catch (error) {
       sendFailure(res, error, store);
     }
@@ -228,7 +269,7 @@ export async function handleApi(
           return true;
         }
         const input = parseGenerateRequest((parsed as { request?: unknown }).request);
-        const loaded = await loadSkillTexts(skillsDir, null, input.skills ?? []);
+        const loaded = await loadSkillTexts(skillsDir, userSkillsDir, input.skills ?? []);
         if (!loaded.ok) throw new AppError(loaded.message, 400, "bad_request");
         sendJson(res, 200, { ok: true, messages: openingMessages(input, loaded.skills) });
       } catch (error) {
@@ -280,6 +321,14 @@ export async function handleApi(
       sendJson(res, 200, store.activate(textField(body, "id")));
       return true;
     }
+    if (path === "/api/providers/select") {
+      sendJson(res, 200, store.selectModel(textField(body, "providerId"), textField(body, "model")));
+      return true;
+    }
+    if (path === "/api/providers/favorite") {
+      sendJson(res, 200, store.toggleFavorite(textField(body, "providerId"), textField(body, "model")));
+      return true;
+    }
     if (path === "/api/providers/delete") {
       sendJson(res, 200, store.delete(textField(body, "id")));
       return true;
@@ -318,7 +367,7 @@ function createMiddleware(store: ProviderStore, skillsDir: string): Connect.Next
 }
 
 export function deepseekPlugin(fileEnv: Record<string, string>, skillsDir = repoSkillsDir()): Plugin {
-  const store = createProviderStore(fileEnv);
+  const store = createProviderStore(fileEnv, undefined, { dataDir: defaultConfigDir() });
   return {
     name: "awb-deepseek",
     configureServer(server) {

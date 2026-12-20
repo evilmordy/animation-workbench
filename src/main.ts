@@ -1,6 +1,8 @@
-import { fetchSkills, fetchSkillsDir, readSkill } from "./api";
-import { MAX_SKILLS, STAGE_WIDTH } from "./shared";
+import { fetchSkills, readSkill } from "./api";
+import { STAGE_WIDTH } from "./shared";
 import { mountModelPanel } from "./model-panel";
+import { createModelPicker } from "./model-picker";
+import { createSkillModal } from "./skill-modal";
 import {
   addBreakpoint,
   addClip,
@@ -19,7 +21,6 @@ import {
   setSkills,
 } from "./model";
 import { createCodeHistory, createSaveState, shouldWarnBeforeLeave, type CodeSnapshot } from "./editor-state";
-import type { SkillInfo } from "./skills";
 import { buildFilmHtml } from "./export";
 import { exportProjectMp4 } from "./mp4-export";
 import {
@@ -125,9 +126,6 @@ const saveAsButton = byId<HTMLButtonElement>("save-project-as");
 const exportMp4Button = byId<HTMLButtonElement>("export-mp4");
 const cancelExportButton = byId<HTMLButtonElement>("cancel-export");
 const exportButton = byId<HTMLButtonElement>("export-film");
-const skillList = byId<HTMLDivElement>("skill-list");
-const skillsRefresh = byId<HTMLButtonElement>("skills-refresh");
-const skillsPath = byId<HTMLParagraphElement>("skills-path");
 
 const desktop = isDesktop();
 let desktopReady = !desktop;
@@ -171,9 +169,6 @@ let apiUnreachable = false;
 let timeline!: TimelineUi;
 let filmRun!: FilmRun;
 let inspector!: Inspector;
-let skillCatalog: SkillInfo[] = [];
-let skillsDir = "";
-let skillsLoaded = false;
 let revision = 0;
 let lastFilm = "";
 let raf = 0;
@@ -199,6 +194,12 @@ function paintApiState() {
   apiChip.classList.toggle("is-ready", hasApiKey === true);
 }
 
+const modelPicker = createModelPicker({
+  onCatalogChange: (next) => modelPanel.apply(next),
+  onStatus: (msg, tone) => setStatus(msg, tone || "info"),
+  onOpenSettings: () => openApiPop(),
+});
+
 const modelPanel = mountModelPanel(
   (gate) => {
     hasApiKey = gate.ready;
@@ -210,7 +211,23 @@ const modelPanel = mountModelPanel(
     apiUnreachable = hasApiKey === null;
     paintApiState();
   },
+  {
+    onCatalog: (next) => modelPicker.setCatalog(next),
+    onChipClick: () => {
+      if (modelPicker.isOpen()) modelPicker.close();
+      else modelPicker.open();
+    },
+  },
 );
+
+const skillModal = createSkillModal({
+  getSelected: () => project.skills,
+  setSelected: (next) => {
+    project = setSkills(project, next);
+    persist();
+  },
+  onStatus: (msg, tone) => setStatus(msg, tone || "info"),
+});
 
 function closeApiPop() {
   modelPanel.close();
@@ -702,89 +719,19 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 function settingsLayerOpen(): boolean {
-  return !document.getElementById("settings-layer")?.hasAttribute("hidden");
-}
-
-function skillButton(skill: SkillInfo): HTMLButtonElement {
-  const selected = project.skills.includes(skill.slug);
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = selected ? "skill-pill is-on" : "skill-pill";
-  button.setAttribute("aria-pressed", selected ? "true" : "false");
-  button.title = skill.description;
-  const name = document.createElement("span");
-  name.className = "skill-name";
-  name.textContent = skill.name;
-  const note = document.createElement("span");
-  note.className = "skill-note";
-  note.textContent = skill.source === "user" ? `本地 · ${skill.description}` : skill.description;
-  button.append(name, note);
-  button.addEventListener("click", () => {
-    const next = selected ? project.skills.filter((slug) => slug !== skill.slug) : [...project.skills, skill.slug];
-    if (!selected && project.skills.length >= MAX_SKILLS) {
-      setStatus(`最多 ${MAX_SKILLS} 个风格`, "error");
-      return;
-    }
-    project = setSkills(project, next);
-    persist();
-    paintSkills();
-  });
-  return button;
+  return (
+    !document.getElementById("settings-layer")?.hasAttribute("hidden") ||
+    skillModal.isOpen() ||
+    modelPicker.isOpen()
+  );
 }
 
 function paintSkills() {
-  skillList.replaceChildren();
-  if (!skillsLoaded) {
-    const note = document.createElement("p");
-    note.className = "skills-empty";
-    note.textContent = "读取中";
-    skillList.append(note);
-    return;
-  }
-  const known = new Set(skillCatalog.map((skill) => skill.slug));
-  for (const skill of skillCatalog) skillList.append(skillButton(skill));
-  for (const slug of project.skills) {
-    if (known.has(slug)) continue;
-    skillList.append(skillButton({ slug, name: slug, description: "不在列表中", source: "builtin" }));
-  }
-  if (skillList.childElementCount === 0) {
-    const note = document.createElement("p");
-    note.className = "skills-empty";
-    note.textContent = "没有风格 Skill";
-    skillList.append(note);
-  }
-  if (desktop && skillsDir) {
-    skillsPath.hidden = false;
-    skillsPath.textContent = skillsDir;
-  } else {
-    skillsPath.hidden = true;
-    skillsPath.textContent = "";
-  }
+  skillModal.paintSummary();
 }
 
 async function refreshSkills() {
-  try {
-    const catalog = await fetchSkills();
-    skillCatalog = catalog.skills;
-    skillsLoaded = true;
-    if (desktop) {
-      try {
-        skillsDir = await fetchSkillsDir();
-      } catch {
-        skillsDir = "";
-      }
-    }
-    if (catalog.errors.length) {
-      const first = catalog.errors[0];
-      const label = first.slug ? `${first.slug}：${first.message}` : first.message;
-      const extra = catalog.errors.length > 1 ? ` 等 ${catalog.errors.length} 项` : "";
-      setStatus(`风格读取有问题：${label}${extra}`, "error");
-    }
-  } catch {
-    skillsLoaded = true;
-    setStatus("无法读取风格", "error");
-  }
-  paintSkills();
+  await skillModal.refresh();
 }
 
 
@@ -1416,6 +1363,26 @@ helpLayer.addEventListener("click", (event) => {
 });
 
 window.addEventListener("keydown", (event) => {
+  // Ctrl/Cmd+K：随时打开 / 关闭 OpenCode 风格模型快切面板
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if (modelPicker.isOpen()) modelPicker.close();
+    else {
+      closeHelp();
+      closeApiPop();
+      skillModal.close();
+      modelPicker.open();
+    }
+    return;
+  }
+  if (skillModal.isOpen() || modelPicker.isOpen()) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      skillModal.close();
+      modelPicker.close();
+    }
+    return;
+  }
   const helpAction = helpKeyAction({
     key: event.key,
     helpOpen: helpLayerOpen(),
@@ -1594,9 +1561,7 @@ function refreshKeyStatus(): Promise<void> {
   return modelPanel.refresh();
 }
 
-skillsRefresh.addEventListener("click", () => {
-  void refreshSkills();
-});
+
 
 fitFrame();
 if (desktop) {

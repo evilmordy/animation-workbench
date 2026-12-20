@@ -1410,4 +1410,53 @@ assert(exported.includes("root.textContent"), "export code");
   assert(cancelRes.statusCode === 200, "mp4 cancel is idempotent");
 }
 
+{
+  // Skill CRUD REST API：新建、读取、更新、删除、防路径穿越、禁止删除内置预设
+  const skillStore = createProviderStore({});
+  const tmpUserDir = path.join(tmpdir(), `awb-skills-check-${Date.now()}`);
+  const callSkills = async (method: string, url: string, body?: unknown) => {
+    const req = Object.assign(
+      Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]),
+      { method, url },
+    );
+    const res = mockResponse();
+    const handled = await handleApi(
+      req as unknown as IncomingMessage,
+      res as unknown as ServerResponse,
+      skillStore,
+      undefined,
+      tmpUserDir,
+    );
+    assert(handled, `skill route handled: ${method} ${url}`);
+    return { status: res.statusCode, json: JSON.parse(res.body || "{}") as Record<string, unknown> };
+  };
+
+  const created = await callSkills("POST", "/api/skills", {
+    slug: "test-neon-hud",
+    description: "赛博霓虹 HUD 风格",
+    body: "# 霓虹规范\n- 高对比度青紫配色",
+  });
+  assert(created.status === 200 && created.json.editable === true && created.json.source === "user", "create custom skill");
+
+  const list = await callSkills("GET", "/api/skills");
+  const skillsArr = (list.json.skills as { slug: string; editable?: boolean; source: string }[]) ?? [];
+  assert(skillsArr.some((s) => s.slug === "test-neon-hud" && s.editable === true), "list includes custom skill");
+  assert(skillsArr.some((s) => s.slug === "clean-diagram" && s.editable === false), "builtin skill is not editable");
+
+  const updated = await callSkills("PUT", "/api/skills/test-neon-hud", {
+    description: "更新后的简介",
+    body: "# 新规范\n- 细网格",
+  });
+  assert(updated.status === 200 && updated.json.description === "更新后的简介", "update custom skill");
+
+  const trav = await callSkills("POST", "/api/skills", { slug: "../escape", description: "x", body: "y" });
+  assert(trav.status === 400, "reject path traversal slug");
+
+  const delBuiltin = await callSkills("DELETE", "/api/skills/clean-diagram");
+  assert(delBuiltin.status === 403, "reject deleting builtin skill");
+
+  const delCustom = await callSkills("DELETE", "/api/skills/test-neon-hud");
+  assert(delCustom.status === 200, "delete custom skill succeeds");
+}
+
 console.log("self-check ok");

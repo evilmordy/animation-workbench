@@ -15,9 +15,10 @@
         <span id="workspace-chip" class="workspace-chip" hidden title=""></span>
         <span id="save-state" class="save-state" role="status" hidden></span>
         <div class="api-slot" id="api-slot">
-          <button id="api-chip" type="button" class="api-chip" hidden aria-expanded="false" aria-controls="settings-panel" aria-label="设置">
+          <button id="api-chip" type="button" class="api-chip" hidden title="快速切换模型（Ctrl+K）" aria-expanded="false" aria-controls="model-picker" aria-label="快速切换模型">
             <span class="led" aria-hidden="true"></span>
             <span id="api-chip-label">未配置模型</span>
+            <kbd class="api-chip-kbd" aria-hidden="true">Ctrl+K</kbd>
           </button>
         </div>
         <div class="spacer"></div>
@@ -66,13 +67,10 @@
                 <span id="duration-unit">秒</span>
               </label>
             </div>
-            <div class="skills" id="skills">
-              <div class="skills-head">
-                <span id="skills-label">风格 Skill</span>
-                <button id="skills-refresh" type="button" class="btn btn-ghost">刷新</button>
-              </div>
-              <div id="skill-list" class="skill-list" role="group" aria-labelledby="skills-label"></div>
-              <p id="skills-path" class="skills-path" hidden></p>
+            <div class="skills-entry" id="skills-entry" role="button" tabindex="0" title="打开独立 Skill 管理窗口">
+              <span class="skills-entry-label">Skills</span>
+              <div id="skills-entry-chips" class="skills-entry-chips"></div>
+              <button id="open-skills" type="button" class="btn btn-ghost btn-sm">管理</button>
             </div>
             <label class="field-label" for="prompt">Prompt</label>
             <textarea id="prompt" spellcheck="false"></textarea>
@@ -313,6 +311,57 @@
       </div>
     </div>
     <noscript>需要启用 JavaScript。</noscript>
+    <div id="skills-layer" class="modal-layer" hidden>
+      <div id="skills-modal" class="skills-modal" role="dialog" aria-modal="true" aria-labelledby="skills-modal-title" tabindex="-1">
+        <div class="skills-modal-head">
+          <h2 id="skills-modal-title">Skill 管理</h2>
+          <span class="skills-modal-sub">勾选启用当前项目风格 · 自定义 Skill 持久化保存</span>
+          <span class="spacer"></span>
+          <button id="skills-close" type="button" class="btn btn-ghost" aria-label="关闭">关闭</button>
+        </div>
+        <div class="skills-modal-body">
+          <div class="skills-modal-left">
+            <div class="skills-modal-tools">
+              <input id="skill-search" type="search" placeholder="搜索名称、slug 或简介…" autocomplete="off" spellcheck="false" />
+              <div id="skill-filters" class="skill-filters" role="group" aria-label="筛选来源">
+                <button type="button" class="skill-filter is-active" data-filter="all" aria-pressed="true">全部</button>
+                <button type="button" class="skill-filter" data-filter="enabled" aria-pressed="false">已启用</button>
+                <button type="button" class="skill-filter" data-filter="user" aria-pressed="false">自定义</button>
+                <button type="button" class="skill-filter" data-filter="builtin" aria-pressed="false">内置</button>
+              </div>
+              <div class="skills-modal-actions">
+                <button id="skill-new" type="button" class="btn btn-primary btn-sm">新建 Skill</button>
+                <button id="skill-import" type="button" class="btn btn-ghost btn-sm">导入 .md</button>
+                <input id="skill-import-file" type="file" accept=".md,.markdown,text/markdown" hidden />
+              </div>
+            </div>
+            <div id="skill-modal-list" class="skill-modal-list" role="list"></div>
+          </div>
+          <div class="skills-modal-right">
+            <div id="skill-modal-detail" class="skill-modal-detail"></div>
+          </div>
+        </div>
+        <div class="skills-modal-foot">
+          <p id="skill-modal-note" class="skill-modal-note" role="status"></p>
+        </div>
+      </div>
+    </div>
+
+    <div id="model-picker-layer" class="modal-layer" hidden>
+      <div id="model-picker" class="model-picker" role="dialog" aria-modal="true" aria-label="快速切换模型" tabindex="-1">
+        <div class="mp-search-wrap">
+          <input id="model-picker-search" type="search" placeholder="搜索厂商或模型，或直接输入自定义模型 ID…" autocomplete="off" spellcheck="false" />
+        </div>
+        <div id="model-picker-list" class="mp-list" role="listbox"></div>
+        <div class="mp-foot">
+          <span class="mp-hints">↑↓ 选择 · Enter 切换 · ★ 收藏 · Esc 关闭</span>
+          <span id="model-picker-note" class="mp-note" role="status"></span>
+          <span class="spacer"></span>
+          <button id="model-picker-manage" type="button" class="btn btn-ghost btn-sm">管理厂商与密钥…</button>
+        </div>
+      </div>
+    </div>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

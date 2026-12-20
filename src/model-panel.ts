@@ -22,6 +22,7 @@ export type ModelPanel = {
   open(): void;
   close(): void;
   toggle(): void;
+  apply(next: ProviderList, focusId?: string): void;
 };
 
 
@@ -33,7 +34,14 @@ function looksLocal(baseUrl: string): boolean {
   }
 }
 
-export function mountModelPanel(onChange: (gate: ModelGate) => void, onUnreachable: () => void): ModelPanel {
+export function mountModelPanel(
+  onChange: (gate: ModelGate) => void,
+  onUnreachable: () => void,
+  options?: {
+    onCatalog?: (catalog: ProviderList) => void;
+    onChipClick?: () => void;
+  },
+): ModelPanel {
   const chip = byId<HTMLButtonElement>("api-chip");
   const layer = byId<HTMLDivElement>("settings-layer");
   const panel = byId<HTMLDivElement>("settings-panel");
@@ -51,7 +59,7 @@ export function mountModelPanel(onChange: (gate: ModelGate) => void, onUnreachab
   const newButton = byId<HTMLButtonElement>("provider-new");
   const noteEl = byId<HTMLParagraphElement>("provider-note");
 
-  let catalog: ProviderList = { activeId: "", providers: [] };
+  let catalog: ProviderList = { activeId: "", providers: [], favorites: [], recentModels: [] };
   let editingId = "";
   let busy = false;
 
@@ -118,6 +126,7 @@ export function mountModelPanel(onChange: (gate: ModelGate) => void, onUnreachab
     catalog = next;
     const gate = activeGate(next);
     onChange({ ready: gate.ready, label: gate.label });
+    options?.onCatalog?.(next);
     fill(providerById(focusId) ?? providerById(next.activeId));
     renderList();
   }
@@ -292,7 +301,8 @@ export function mountModelPanel(onChange: (gate: ModelGate) => void, onUnreachab
   baseInput.addEventListener("input", keyPlaceholder);
   chip.addEventListener("click", (event) => {
     event.stopPropagation();
-    toggle();
+    if (options?.onChipClick) options.onChipClick();
+    else toggle();
   });
   closeButton.addEventListener("click", () => close());
   layer.addEventListener("click", (event) => {
@@ -302,5 +312,5 @@ export function mountModelPanel(onChange: (gate: ModelGate) => void, onUnreachab
     event.stopPropagation();
   });
 
-  return { refresh, open, close, toggle };
+  return { refresh, open, close, toggle, apply };
 }

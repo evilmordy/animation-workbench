@@ -4,6 +4,8 @@ fn main() {
             "list_providers",
             "save_provider",
             "activate_provider",
+            "select_model",
+            "toggle_favorite_model",
             "delete_provider",
             "clear_provider_key",
             "list_models",
@@ -35,6 +37,8 @@ fn main() {
             "import_workspace_bytes",
             "list_skills",
             "read_skill",
+            "save_skill",
+            "delete_skill",
             "skills_dir",
         ]));
     tauri_build::try_build(attributes).expect("failed to run tauri-build");

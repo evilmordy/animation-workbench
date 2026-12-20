@@ -1,4 +1,5 @@
-import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import {
   MAX_SKILL_FILE_BYTES,
@@ -8,16 +9,23 @@ import {
   SKILL_TOO_LARGE,
   SKILL_TOO_MANY,
   composeSystemPrompt,
+  formatSkillMarkdown,
   isSkillSlug,
   missingSkillMessage,
   parseSkillMarkdown,
   unusableSkillMessage,
   type SkillCatalog,
+  type SkillDetail,
   type SkillDocument,
   type SkillIssue,
   type SkillSource,
   type SkillText,
 } from "../src/skills";
+import { AppError } from "../src/shared";
+
+export function defaultUserSkillsDir(): string {
+  return path.join(homedir(), ".config", "animation-workbench", "skills");
+}
 
 const SKILL_FILE = "SKILL.md";
 
@@ -182,6 +190,7 @@ function withoutBody(skill: SkillDocument) {
     name: skill.name,
     description: skill.description,
     source: skill.source,
+    editable: skill.source === "user",
   };
 }
 
@@ -248,4 +257,121 @@ export async function loadSkillTexts(
   const budget = composeSystemPrompt("", skills);
   if (!budget.ok) return { ok: false, message: SKILL_TOO_LARGE };
   return { ok: true, skills };
+}
+
+export async function readSkillDetail(
+  builtinDir: string,
+  userDir: string | null,
+  slug: string,
+): Promise<SkillDetail> {
+  if (!isSkillSlug(slug)) throw new AppError(SKILL_NAME_INVALID, 400, "bad_request");
+  const tryRoot = async (root: string, source: SkillSource): Promise<SkillDetail | null> => {
+    const canonical = await canonicalDir(root);
+    if ("missing" in canonical || "message" in canonical) return null;
+    const readRes = await readSkillFile(canonical.real, slug);
+    if ("message" in readRes) return null;
+    const parsed = parseSkillMarkdown(readRes.text, slug);
+    if (!parsed.ok) throw new AppError(unusableSkillMessage(slug, parsed.message), 400, "bad_request");
+    return {
+      slug,
+      name: parsed.name,
+      description: parsed.description,
+      body: parsed.body,
+      source,
+      editable: source === "user",
+    };
+  };
+  if (userDir) {
+    const fromUser = await tryRoot(userDir, "user");
+    if (fromUser) return fromUser;
+  }
+  const fromBuiltin = await tryRoot(builtinDir, "builtin");
+  if (fromBuiltin) return fromBuiltin;
+  throw new AppError(missingSkillMessage(slug), 404, "not_found");
+}
+
+export async function saveUserSkill(
+  userDir: string,
+  builtinDir: string,
+  input: { slug: string; description: string; body: string; allowUpdate?: boolean },
+): Promise<SkillDetail> {
+  const slug = input.slug.trim();
+  if (!isSkillSlug(slug)) throw new AppError(SKILL_NAME_INVALID, 400, "bad_request");
+  const description = input.description.trim();
+  const body = input.body.trim();
+  if (!description) throw new AppError("需要填写 Skill 简介", 400, "bad_request");
+  if (!body) throw new AppError("需要填写 Skill 正文", 400, "bad_request");
+
+  const markdown = formatSkillMarkdown(slug, description, body);
+  if (Buffer.byteLength(markdown, "utf8") > MAX_SKILL_FILE_BYTES) {
+    throw new AppError("SKILL.md 太大（上限 32KB）", 400, "bad_request");
+  }
+  const parsed = parseSkillMarkdown(markdown, slug);
+  if (!parsed.ok) throw new AppError(parsed.message, 400, "bad_request");
+
+  await mkdir(userDir, { recursive: true });
+  const rootReal = await realpath(userDir);
+  const targetDir = path.resolve(rootReal, slug);
+  if (!isInside(rootReal, targetDir) || targetDir === rootReal) {
+    throw new AppError("拒绝路径穿越", 400, "bad_request");
+  }
+
+  // 若仅存在于内置目录且是更新操作，拒绝直接改写内置预设（需另存为自定义 slug）
+  const userExists = await hasSkillFile(targetDir);
+  const builtinCanonical = await canonicalDir(builtinDir);
+  const builtinExists =
+    "real" in builtinCanonical && (await hasSkillFile(path.join(builtinCanonical.real, slug)));
+  if (input.allowUpdate === false && (userExists || builtinExists)) {
+    throw new AppError(`已存在同名 Skill「${slug}」，请换一个 slug 或编辑已有项`, 409, "conflict");
+  }
+  if (input.allowUpdate === true && !userExists && builtinExists) {
+    throw new AppError("内置预设不可直接修改，请先「复制为自定义」", 403, "forbidden");
+  }
+
+  await mkdir(targetDir, { recursive: true });
+  const dirReal = await realpath(targetDir);
+  if (!isInside(rootReal, dirReal)) throw new AppError("拒绝路径穿越", 400, "bad_request");
+  await writeFile(path.join(dirReal, SKILL_FILE), markdown, "utf8");
+  return {
+    slug,
+    name: parsed.name,
+    description: parsed.description,
+    body: parsed.body,
+    source: "user",
+    editable: true,
+  };
+}
+
+export async function deleteUserSkill(
+  userDir: string,
+  builtinDir: string,
+  slug: string,
+): Promise<{ ok: true }> {
+  const clean = slug.trim();
+  if (!isSkillSlug(clean)) throw new AppError(SKILL_NAME_INVALID, 400, "bad_request");
+  const userCanonical = await canonicalDir(userDir);
+  let userExists = false;
+  let targetReal = "";
+  if ("real" in userCanonical) {
+    const candidate = path.resolve(userCanonical.real, clean);
+    if (!isInside(userCanonical.real, candidate) || candidate === userCanonical.real) {
+      throw new AppError("拒绝路径穿越", 400, "bad_request");
+    }
+    if (await hasSkillFile(candidate)) {
+      userExists = true;
+      targetReal = await realpath(candidate);
+      if (!isInside(userCanonical.real, targetReal)) {
+        throw new AppError("拒绝路径穿越", 400, "bad_request");
+      }
+    }
+  }
+  if (!userExists) {
+    const builtinCanonical = await canonicalDir(builtinDir);
+    if ("real" in builtinCanonical && (await hasSkillFile(path.join(builtinCanonical.real, clean)))) {
+      throw new AppError("内置预设不可删除", 403, "forbidden");
+    }
+    throw new AppError(missingSkillMessage(clean), 404, "not_found");
+  }
+  await rm(targetReal, { recursive: true, force: true });
+  return { ok: true };
 }

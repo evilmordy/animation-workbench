@@ -28,6 +28,7 @@ export const SHORTCUT_HELP_ROWS: readonly ShortcutHelpRow[] = [
   { keys: ["Ctrl/Cmd + 滚轮"], label: "时间轴横向缩放 1×～8×（以指针下时间为锚）" },
   { keys: ["双击标尺"], label: "复位时间轴缩放为 1×（横向滚动归零）" },
   { keys: ["Ctrl/Cmd+D"], label: "复制选中的片段 / 断点，右移 1 秒（越界往回夹），prompt 一并复制" },
+  { keys: ["Ctrl/Cmd+K"], label: "打开模型快切面板（多厂商 / 模型搜索切换）" },
   { keys: ["?"], label: "打开 / 关闭本帮助" },
 ];
 

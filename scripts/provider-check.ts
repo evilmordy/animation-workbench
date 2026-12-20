@@ -1,4 +1,7 @@
+import { readFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { Readable } from "node:stream";
 import { handleApi } from "../server/plugin";
 import { createProviderStore, type FetchLike } from "../server/provider-store";
@@ -359,6 +362,46 @@ try {
   else process.env.DEEPSEEK_API_KEY = previousEnv;
   if (previousFallback === undefined) delete process.env.AWB_VISION_API_KEY;
   else process.env.AWB_VISION_API_KEY = previousFallback;
+}
+
+{
+  // 多厂商安全落盘（AES-256-GCM 加密）+ 快速切换 (providerId, model) + 收藏 + 刷新持久化无明文泄漏
+  const dir = path.join(tmpdir(), `awb-prov-persist-${Date.now()}`);
+  try {
+    const s1 = createProviderStore({}, fetchImpl, { dataDir: dir });
+    const afterSave = s1.save({
+      id: "openai",
+      name: "OpenAI",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o",
+      apiKey: SECRET,
+    });
+    assertNoSecret(afterSave, SECRET, "persist save view");
+    const afterSelect = s1.selectModel("openai", "gpt-4.1-mini");
+    assert(afterSelect.activeId === "openai", "selectModel activates provider");
+    assert(afterSelect.providers.find((p) => p.id === "openai")?.model === "gpt-4.1-mini", "selectModel updates model");
+    assert(afterSelect.recentModels[0]?.model === "gpt-4.1-mini", "selectModel records recent");
+    const afterFav = s1.toggleFavorite("openai", "gpt-4.1-mini");
+    assert(afterFav.favorites.length === 1, "toggleFavorite adds star");
+    assertNoSecret(afterFav, SECRET, "favorite view");
+
+    // 确认落盘文件中不包含明文密钥
+    const catalogDisk = readFileSync(path.join(dir, "providers.json"), "utf8");
+    const encDisk = readFileSync(path.join(dir, "providers.secrets.enc"), "utf8");
+    assert(!catalogDisk.includes(SECRET), "providers.json has no plaintext secret");
+    assert(!encDisk.includes(SECRET), "providers.secrets.enc has no plaintext secret");
+
+    // 重新实例加载，验证持久化生效且密钥仍可用
+    const s2 = createProviderStore({}, fetchImpl, { dataDir: dir });
+    const v2 = s2.view();
+    assert(v2.activeId === "openai", "reloaded activeId");
+    assert(v2.providers.find((p) => p.id === "openai")?.model === "gpt-4.1-mini", "reloaded model");
+    assert(v2.providers.find((p) => p.id === "openai")?.hasKey === true, "reloaded encrypted key works");
+    assert(v2.favorites.length === 1 && v2.recentModels[0]?.model === "gpt-4.1-mini", "reloaded favorites & recent");
+    assertNoSecret(v2, SECRET, "reloaded view");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 console.log("provider-check ok");

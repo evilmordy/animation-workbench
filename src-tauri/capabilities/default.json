@@ -7,6 +7,8 @@
     "allow-list-providers",
     "allow-save-provider",
     "allow-activate-provider",
+    "allow-select-model",
+    "allow-toggle-favorite-model",
     "allow-delete-provider",
     "allow-clear-provider-key",
     "allow-list-models",
@@ -38,6 +40,8 @@
     "allow-import-workspace-bytes",
     "allow-list-skills",
     "allow-read-skill",
+    "allow-save-skill",
+    "allow-delete-skill",
     "allow-skills-dir"
   ]
 }

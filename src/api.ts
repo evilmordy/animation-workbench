@@ -1,4 +1,5 @@
-import type { SkillCatalog, SkillInfo, SkillSource } from "./skills";
+import type { SkillCatalog, SkillDetail, SkillInfo, SkillSource } from "./skills";
+import type { ModelRef } from "./providers";
 import type { CueDraft, GenerateRequest } from "./types";
 import { invokeCommand, isDesktop, readFailure } from "./tauri";
 import { runAgent, type AgentTools, type ProcessSink } from "./agent";
@@ -19,6 +20,7 @@ export type ProviderInfo = {
   name: string;
   baseUrl: string;
   model: string;
+  models: string[];
   hasKey: boolean;
   local: boolean;
 };
@@ -26,6 +28,8 @@ export type ProviderInfo = {
 export type ProviderList = {
   activeId: string;
   providers: ProviderInfo[];
+  favorites: ModelRef[];
+  recentModels: ModelRef[];
 };
 
 export type ProviderInput = {
@@ -71,27 +75,50 @@ function readProvider(value: unknown): ProviderInfo | null {
     name?: unknown;
     baseUrl?: unknown;
     model?: unknown;
+    models?: unknown;
     hasKey?: unknown;
     local?: unknown;
   };
   if (typeof body.id !== "string" || typeof body.name !== "string" || typeof body.baseUrl !== "string") return null;
+  const model = typeof body.model === "string" ? body.model : "";
+  const models = Array.isArray(body.models)
+    ? body.models.filter((m): m is string => typeof m === "string" && m.trim().length > 0)
+    : model
+      ? [model]
+      : [];
   return {
     id: body.id,
     name: body.name,
     baseUrl: body.baseUrl,
-    model: typeof body.model === "string" ? body.model : "",
+    model,
+    models,
     hasKey: body.hasKey === true,
     local: body.local === true,
   };
 }
 
+function readModelRefs(value: unknown): ModelRef[] {
+  if (!Array.isArray(value)) return [];
+  const out: ModelRef[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as { providerId?: unknown; model?: unknown };
+    if (typeof rec.providerId === "string" && typeof rec.model === "string" && rec.providerId && rec.model) {
+      out.push({ providerId: rec.providerId, model: rec.model });
+    }
+  }
+  return out;
+}
+
 export function readProviderList(payload: unknown): ProviderList {
   if (!payload || typeof payload !== "object") throw new ApiError("无法检查", "status");
-  const body = payload as { activeId?: unknown; providers?: unknown };
+  const body = payload as { activeId?: unknown; providers?: unknown; favorites?: unknown; recentModels?: unknown };
   const providers = Array.isArray(body.providers) ? body.providers.map(readProvider).filter((item) => item !== null) : [];
   return {
     activeId: typeof body.activeId === "string" ? body.activeId : "",
     providers,
+    favorites: readModelRefs(body.favorites),
+    recentModels: readModelRefs(body.recentModels),
   };
 }
 
@@ -155,6 +182,28 @@ export function activateProvider(id: string): Promise<ProviderList> {
   return providerCommand("activate_provider", "/api/providers/activate", { id }, readProviderList, "无法保存", { id });
 }
 
+export function selectProviderModel(providerId: string, model: string): Promise<ProviderList> {
+  return providerCommand(
+    "select_model",
+    "/api/providers/select",
+    { providerId, model },
+    readProviderList,
+    "无法切换模型",
+    { providerId, model },
+  );
+}
+
+export function toggleFavoriteModel(providerId: string, model: string): Promise<ProviderList> {
+  return providerCommand(
+    "toggle_favorite_model",
+    "/api/providers/favorite",
+    { providerId, model },
+    readProviderList,
+    "无法更新收藏",
+    { providerId, model },
+  );
+}
+
 export function deleteProvider(id: string): Promise<ProviderList> {
   return providerCommand("delete_provider", "/api/providers/delete", { id }, readProviderList, "无法删除", { id });
 }
@@ -183,7 +232,8 @@ function readSkillCatalog(payload: unknown): SkillCatalog {
       continue;
     }
     const source: SkillSource = record.source === "user" ? "user" : "builtin";
-    skills.push({ slug: record.slug, name: record.name, description: record.description, source });
+    const editable = (record as { editable?: unknown }).editable === true || source === "user";
+    skills.push({ slug: record.slug, name: record.name, description: record.description, source, editable });
   }
   const errors: { slug: string; message: string }[] = [];
   if (Array.isArray(body.errors)) {
@@ -204,20 +254,88 @@ export async function fetchSkills(): Promise<SkillCatalog> {
   return providerCommand("list_skills", "/api/skills", undefined, readSkillCatalog, "无法读取风格");
 }
 
-export async function readSkill(slug: string): Promise<string> {
-  const readBody = (payload: unknown): string => {
-    const body = payload && typeof payload === "object" ? (payload as { body?: unknown }).body : null;
-    if (typeof body !== "string" || !body.trim()) throw new ApiError("无法读取风格正文", "skills");
-    return body;
+function parseSkillDetail(payload: unknown): SkillDetail {
+  if (!payload || typeof payload !== "object") throw new ApiError("无法读取风格正文", "skills");
+  const r = payload as Record<string, unknown>;
+  if (typeof r.slug !== "string" || typeof r.body !== "string") throw new ApiError("无法读取风格正文", "skills");
+  const source: SkillSource = r.source === "user" ? "user" : "builtin";
+  return {
+    slug: r.slug,
+    name: typeof r.name === "string" ? r.name : r.slug,
+    description: typeof r.description === "string" ? r.description : "",
+    body: r.body,
+    source,
+    editable: r.editable === true || source === "user",
   };
+}
+
+export async function readSkillDetail(slug: string): Promise<SkillDetail> {
   return providerCommand(
     "read_skill",
     "/api/skills?slug=" + encodeURIComponent(slug),
     undefined,
-    readBody,
+    parseSkillDetail,
     "无法读取风格正文",
     { slug },
   );
+}
+
+export async function readSkill(slug: string): Promise<string> {
+  const detail = await readSkillDetail(slug);
+  return detail.body;
+}
+
+export async function saveSkill(input: {
+  slug: string;
+  description: string;
+  body: string;
+  allowUpdate: boolean;
+}): Promise<SkillDetail> {
+  if (isDesktop()) {
+    try {
+      return parseSkillDetail(await invokeCommand<unknown>("save_skill", input));
+    } catch (error) {
+      throw failureMessage(error, "无法保存风格 Skill");
+    }
+  }
+  const url = input.allowUpdate ? `/api/skills/${encodeURIComponent(input.slug)}` : "/api/skills";
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: input.allowUpdate ? "PUT" : "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        slug: input.slug,
+        description: input.description,
+        body: input.body,
+        overwrite: input.allowUpdate,
+      }),
+    });
+  } catch {
+    throw new ApiError("无法保存风格 Skill", "network");
+  }
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw failureMessage(payload, "无法保存风格 Skill");
+  return parseSkillDetail(payload);
+}
+
+export async function deleteSkill(slug: string): Promise<void> {
+  if (isDesktop()) {
+    try {
+      await invokeCommand<unknown>("delete_skill", { slug });
+      return;
+    } catch (error) {
+      throw failureMessage(error, "无法删除风格 Skill");
+    }
+  }
+  let response: Response;
+  try {
+    response = await fetch(`/api/skills/${encodeURIComponent(slug)}`, { method: "DELETE" });
+  } catch {
+    throw new ApiError("无法删除风格 Skill", "network");
+  }
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw failureMessage(payload, "无法删除风格 Skill");
 }
 
 export async function fetchSkillsDir(): Promise<string> {
