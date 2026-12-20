@@ -500,11 +500,22 @@ export function scrubText(text: string, secrets: string[]): string {
   return hidden.replace(/\s+/g, " ").trim().slice(0, 180);
 }
 
+export const REASONING_EFFORTS = ["off", "low", "medium", "high", "max"] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+export const DEFAULT_REASONING_EFFORT: ReasoningEffort = "high";
+
+export function parseReasoningEffort(value: unknown): ReasoningEffort {
+  return typeof value === "string" && (REASONING_EFFORTS as readonly string[]).includes(value)
+    ? (value as ReasoningEffort)
+    : DEFAULT_REASONING_EFFORT;
+}
+
 export function buildChatBody(
   model: string,
   messages: { role: string; content: string }[],
   thinking: boolean,
   maxTokens?: number,
+  effort: ReasoningEffort = DEFAULT_REASONING_EFFORT,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model,
@@ -517,10 +528,15 @@ export function buildChatBody(
     // 正式生成不传 max_tokens：思考开到 max，输出上限走接口默认（当前为 128K）。
     if (maxTokens !== undefined) {
       body.thinking = { type: "disabled" };
+    } else if (effort === "off") {
+      body.thinking = { type: "disabled" };
     } else {
       body.thinking = { type: "enabled" };
-      body.reasoning_effort = "max";
+      body.reasoning_effort = effort;
     }
+  } else if (maxTokens === undefined && effort !== "off") {
+    // 不支持 thinking 开关的服务商：只带 reasoning_effort，被拒绝时由调用方回退重试。
+    body.reasoning_effort = effort;
   }
   return body;
 }

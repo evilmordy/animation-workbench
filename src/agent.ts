@@ -96,8 +96,30 @@ type SessionStoryboard = {
   recommendedCheckTimesMs: number[];
 };
 
-function observation(problem: string): string {
+function observation(problem: string, draftReady: boolean, toolsEnabled: boolean): string {
+  if (draftReady) {
+    return "校验没有通过，代码没有写入。已暂存的 draft 仍在：请用 run_draft 的 patch 局部修正（基线是最新 draft），通过并截图确认后调用 commit_draft 定稿，不要重新输出整份代码。不要解释。\n\n问题：" + problem;
+  }
+  if (toolsEnabled) {
+    return "校验没有通过，代码没有写入。请用 run_draft（code 或 patch）修正后调用 commit_draft 定稿，不必在正文里重新输出整份代码。不要解释。按问题里的具体数字改。\n\n问题：" + problem;
+  }
   return "校验没有通过，代码没有写入。请对照最初给出的当前代码重新输出，不要解释。按问题里的具体数字改（可用 SEARCH/REPLACE）。\n\n问题：" + problem;
+}
+
+const STALE_CAPTURE_NOTE = "（更早轮次的草稿截图已省略，请以最新一轮截图为准）";
+
+/** 新一轮 capture_frames 带回截图后，把更早 capture_frames 工具消息里的截图换成占位文字；工作区图片与用户参考图不动。 */
+function pruneStaleCaptureImages(messages: ChatMessage[], captureCallIds: ReadonlySet<string>): number {
+  let pruned = 0;
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i]!;
+    if (message.role !== "tool" || !message.tool_call_id || !captureCallIds.has(message.tool_call_id)) continue;
+    if (!Array.isArray(message.content) || !message.content.some((part) => part.type === "image_url")) continue;
+    const kept = message.content.filter((part) => part.type !== "image_url");
+    messages[i] = { ...message, content: [...kept, { type: "text", text: STALE_CAPTURE_NOTE }] };
+    pruned += 1;
+  }
+  return pruned;
 }
 
 function outputSummary(reply: TurnResult): string {
@@ -166,6 +188,7 @@ type ToolOutcome = {
   entry: ProcessToolEntry;
   nextDraft?: SessionDraft;
   nextStoryboard?: SessionStoryboard;
+  commit?: Extract<HarnessResult, { ok: true }>;
 };
 
 async function runTool(
@@ -196,7 +219,7 @@ async function runTool(
           ok: true,
           summary: validated.summary,
           recommendedCheckTimesMs: validated.recommendedCheckTimesMs,
-          note: "分镜校验通过。请按此分镜编写代码并调 run_draft（Auto 模式会自动沿用 totalDurationMs，且试跑通过后自动附带 recommendedCheckTimesMs 的 layoutCheck 摘要，0 问题时无需再单独调 inspect_layout；只需 1 次 capture_frames 截 3–4 帧目视确认后直接输出成片）。",
+          note: "分镜校验通过。请按此分镜编写代码并调 run_draft（Auto 模式会自动沿用 totalDurationMs，且试跑通过后自动附带 recommendedCheckTimesMs 的 layoutCheck 摘要，0 问题时无需再单独调 inspect_layout；只需 1 次 capture_frames 截 3–4 帧目视确认后直接调用 commit_draft 定稿，不要再输出整份代码）。",
         },
         null,
         2,
@@ -563,6 +586,54 @@ async function runTool(
     };
   }
 
+  if (call.name === "commit_draft") {
+    const fail = (errors: string[], summary: string): ToolOutcome => ({
+      text: JSON.stringify({ ok: false, validationErrors: errors }, null, 2),
+      images: [],
+      entry: { name: call.name, status: "error", summary },
+    });
+    if (!draft) return fail(["还没有试跑通过的草稿，请先调用 run_draft。"], "没有可定稿的 draft");
+    let finalized = "";
+    try {
+      finalized = finalizeModelCode(draft.code);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "代码校验失败";
+      return fail([msg], msg);
+    }
+    const errors: string[] = [];
+    if (input.mode !== "create" && input.code.trim()) {
+      const shell = shellProblem(input.code, finalized);
+      if (shell) errors.push(shell);
+      const window = reviseWindowOf(input);
+      if (window) {
+        const outside = outsideWindowTimelineProblem(input.code, finalized, window.startMs, window.endMs);
+        if (outside) errors.push(outside);
+      }
+    }
+    const paramCues = readDraftCues(record.cues);
+    const chosenCues =
+      paramCues ?? draft.cues ?? (storyboard ? alignCuesWithStoryboard(null, storyboard.plan, draft.durationMs) : null);
+    const finalCues = storyboard ? alignCuesWithStoryboard(chosenCues, storyboard.plan, draft.durationMs) : chosenCues;
+    const coverage = timelineCoverageProblem(draft.durationMs, finalized, finalCues);
+    if (coverage) errors.push(coverage);
+    if (errors.length > 0) return fail(errors, `定稿未通过（${errors.length} 项校验问题）`);
+    const autoDuration = input.mode === "create" && input.durationAuto === true;
+    const note = typeof record.summary === "string" && record.summary.trim() ? "：" + record.summary.trim().slice(0, 120) : "";
+    return {
+      text: JSON.stringify({ ok: true, committed: true }),
+      images: [],
+      entry: { name: call.name, status: "ok", summary: `已采用 draft 定稿（${Math.round(draft.durationMs / 1000)}s）${note}` },
+      commit: {
+        ok: true,
+        code: finalized,
+        cues: finalCues,
+        steps: 0,
+        mode: input.mode,
+        ...(autoDuration ? { durationMs: draft.durationMs } : {}),
+      },
+    };
+  }
+
   return {
     text: "没有这个工具：" + call.name,
     images: [],
@@ -600,6 +671,7 @@ export async function runAgent(
   let toolRounds = 0;
   let draft: SessionDraft | null = null;
   let storyboard: SessionStoryboard | null = null;
+  const captureCallIds = new Set<string>();
   let lastProblem = "仍未通过校验";
 
   for (let step = 1; step <= MAX_HARNESS_STEPS; step += 1) {
@@ -622,6 +694,16 @@ export async function runAgent(
           const outcome = await runTool(call, input, tools, draft, storyboard, imagesAllowed);
           if (outcome.nextDraft) draft = outcome.nextDraft;
           if (outcome.nextStoryboard) storyboard = outcome.nextStoryboard;
+          if (call.name === "capture_frames" && outcome.images.length > 0) {
+            pruneStaleCaptureImages(messages, captureCallIds);
+            captureCallIds.add(call.id);
+          }
+          if (outcome.commit) {
+            if (sink.tool) sink.tool(outcome.entry);
+            else sink.note("执行 " + call.name + "：" + outcome.entry.summary);
+            sink.round({ step, thinking: reply.reasoning, output: "commit_draft：直接采用已通过校验的 draft 定稿", problem: "", notes: ["校验通过"] });
+            return { ...outcome.commit, steps: step };
+          }
           const parts: ContentPart[] = [{ type: "text", text: outcome.text }];
           for (const image of outcome.images) parts.push({ type: "image_url", image_url: { url: image.png } });
           messages.push({ role: "tool", tool_call_id: call.id, content: parts.length > 1 ? parts : outcome.text });
@@ -669,7 +751,7 @@ export async function runAgent(
       notes: [],
     });
     messages.push({ role: "assistant", content: raw });
-    messages.push({ role: "user", content: observation(outcome.problem) });
+    messages.push({ role: "user", content: observation(outcome.problem, draft !== null, toolsEnabled) });
   }
   return {
     ok: false,
