@@ -5,7 +5,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { handleApi } from "../server/plugin";
 import { createProviderStore, type FetchLike } from "../server/provider-store";
-import { parseTurnRequest } from "../server/deepseek";
+import { completeTurn, parseTurnRequest } from "../server/deepseek";
 import {
   LEGACY_ACCOUNT,
   PRESET_ID,
@@ -424,6 +424,34 @@ try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+{
+  const target = { key: "k", model: "deepseek-flash", chatUrl: "https://upstream.example/v1/chat/completions", local: false, thinking: true };
+  const okBody = JSON.stringify({ choices: [{ message: { content: "", tool_calls: [{ id: "a", type: "function", function: { name: "commit_draft", arguments: "{}" } }] } }] });
+  const original = globalThis.fetch;
+  const run = async (responses: (() => Response)[]) => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      const next = responses[Math.min(calls, responses.length - 1)]!;
+      calls += 1;
+      return next();
+    }) as typeof fetch;
+    try {
+      const result = await completeTurn(target, { messages: [{ role: "user", content: "hi" }], tools: true });
+      return { calls, result, error: "" };
+    } catch (error) {
+      return { calls, result: null, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      globalThis.fetch = original;
+    }
+  };
+  const retried = await run([() => new Response("<html>bad gateway</html>", { status: 200 }), () => new Response("oops", { status: 503 }), () => new Response(okBody, { status: 200 })]);
+  assert(retried.calls === 3 && retried.result?.toolCalls[0]?.name === "commit_draft", "transient non-JSON / 5xx retried then succeeds: " + JSON.stringify(retried.error));
+  const denied = await run([() => new Response(JSON.stringify({ error: { message: "bad key" } }), { status: 401 })]);
+  assert(denied.calls === 1 && denied.error === "密钥被拒绝", "401 is not retried");
+  const exhausted = await run([() => new Response("not json", { status: 200 })]);
+  assert(exhausted.calls === 3 && exhausted.error === "返回内容无法识别", "non-JSON gives up after 2 retries");
 }
 
 console.log("provider-check ok");

@@ -1222,4 +1222,121 @@ await (async () => {
   });
 }
 
+// --- 工具上限改为无进展熔断 + draft 兜底定稿 + 收敛提示 ---
+{
+  const turn = (toolCalls: TurnResult["toolCalls"], content = ""): TurnResult => ({
+    content, reasoning: "", notes: [], toolsDisabled: false, imagesDisabled: false, toolCalls,
+  });
+  const textOf = (m: ChatMessage) => (Array.isArray(m.content) ? m.content.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("\n") : String(m.content ?? ""));
+  const makeTools = (extra: Partial<AgentTools> = {}): AgentTools => ({
+    captureFrames: async (_c, _d, times) => times.map((timeMs) => ({ timeMs, png: "data:image/png;base64,CAP" + timeMs })),
+    trialDraft: async () => ({ ok: true, runtimeErrors: [] }),
+    inspectLayout: async (_c, _d, times) => times.map((timeMs) => ({ timeMs, emptyStage: false, visibleCount: 3, overflows: [], overlaps: [], zeroSizeSvgs: [] })),
+    previewErrors: () => [],
+    listSkills: async () => ({ skills: [], errors: [] }),
+    readSkill: async () => "",
+    currentCode: () => FILM,
+    durationMs: () => 12_000,
+    ...extra,
+  });
+  const draftFilm = FILM.replace("开场", "DRAFT_FALLBACK");
+  const goodCues = [{ timeMs: 0, title: "开场" }, { timeMs: 10000, title: "收尾" }];
+  const draftArgs = JSON.stringify({ code: draftFilm, cues: goodCues });
+
+  await check("工具调用：正常推进超过 20 次不再被一刀切掐断，commit_draft 仍可定稿", async () => {
+    const turns: TurnResult[] = [turn([{ id: "d0", name: "run_draft", arguments: draftArgs }])];
+    // 交替截图与改进草稿，避免触发无进展熔断
+    for (let i = 1; i <= 24; i += 1) {
+      turns.push(turn([{ id: "t" + i, name: i % 2 ? "capture_frames" : "get_preview_errors", arguments: JSON.stringify({ timesMs: [500], target: "draft" }) }]));
+    }
+    turns.push(turn([{ id: "k", name: "commit_draft", arguments: "{}" }]));
+    let idx = 0;
+    const toolsSeen: boolean[] = [];
+    const notes: string[] = [];
+    const res = await runAgent(createInput(), async (req) => {
+      toolsSeen.push(req.tools);
+      return turns[idx++]!;
+    }, [], makeTools(), { note: (t) => notes.push(t), round: () => {} });
+    assert(res.ok && res.code.includes("DRAFT_FALLBACK"), "commit after >20 tool calls succeeds");
+    assert(toolsSeen.every(Boolean), "tools stay enabled past 20 calls");
+    assert(!notes.some((n) => n.includes("上限")), "no tool limit note");
+  });
+
+  await check("无进展熔断：连续 4 次 run_draft 无改善进入收尾模式，只保留 commit_draft", async () => {
+    const turns: TurnResult[] = [];
+    for (let i = 0; i < 5; i += 1) turns.push(turn([{ id: "d" + i, name: "run_draft", arguments: draftArgs }]));
+    turns.push(turn([{ id: "c1", name: "capture_frames", arguments: JSON.stringify({ timesMs: [500], target: "draft" }) }]));
+    turns.push(turn([{ id: "k1", name: "commit_draft", arguments: "{}" }]));
+    let idx = 0;
+    const notes: string[] = [];
+    const refused: string[] = [];
+    const toolsSeen: boolean[] = [];
+    const res = await runAgent(createInput(), async (req) => {
+      toolsSeen.push(req.tools);
+      const last = req.messages[req.messages.length - 1]!;
+      if (last.role === "tool" && last.tool_call_id === "c1") refused.push(textOf(last));
+      return turns[idx++]!;
+    }, [], makeTools(), { note: (t) => notes.push(t), round: () => {} });
+    assert(notes.some((n) => n.includes("进入收尾模式")), "stall enters closing mode");
+    assert(refused.length === 1 && refused[0]!.includes("只开放 commit_draft"), "capture refused in closing mode");
+    assert(toolsSeen.every(Boolean), "tools (commit_draft) remain available in closing mode");
+    assert(res.ok && res.code.includes("DRAFT_FALLBACK"), "commit_draft still finalizes in closing mode");
+  });
+
+  await check("兜底定稿：最终回复为 DSML 文本或截断代码时自动采用最近通过校验的 draft", async () => {
+    for (const bad of [
+      '<｜DSML｜tool_calls>\n<｜DSML｜invoke name="commit_draft">\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>',
+      "```js\nconst box = document.createElement(\"div\");\nbox.textContent = \"未结束",
+    ]) {
+      let idx = 0;
+      const turns = [turn([{ id: "d0", name: "run_draft", arguments: draftArgs }]), turn([], bad)];
+      const notes: string[] = [];
+      const res = await runAgent(createInput(), async () => turns[idx++]!, [], makeTools(), { note: (t) => notes.push(t), round: () => {} });
+      assert(res.ok && res.code.includes("DRAFT_FALLBACK"), "fallback adopts passing draft: " + bad.slice(0, 20));
+      assert(notes.some((n) => n.includes("自动采用最近一份通过校验的 draft")), "fallback noted");
+      assert(idx === 2, "fallback ends without extra retries");
+    }
+  });
+
+  await check("兜底定稿：没有通过校验的 draft 时不兜底，仍按原流程失败", async () => {
+    let idx = 0;
+    const bad = "```js\nconst x = \"未结束";
+    const res = await runAgent(createInput(), async () => {
+      idx += 1;
+      return turn([], bad);
+    }, [], makeTools(), { note: () => {}, round: () => {} });
+    assert(!res.ok, "no draft means failure as before");
+    assert(idx === MAX_HARNESS_STEPS, "uses all retries");
+  });
+
+  await check("收敛提示：draft 布局 0 问题且截图后，capture_frames 返回提示可直接 commit_draft", async () => {
+    const turns = [
+      turn([{ id: "d0", name: "run_draft", arguments: draftArgs }]),
+      turn([{ id: "c0", name: "capture_frames", arguments: JSON.stringify({ timesMs: [500], target: "draft" }) }]),
+      turn([{ id: "k0", name: "commit_draft", arguments: "{}" }]),
+    ];
+    let idx = 0;
+    let capText = "";
+    const res = await runAgent(createInput(), async (req) => {
+      const last = req.messages[req.messages.length - 1]!;
+      if (last.role === "tool" && last.tool_call_id === "c0") capText = textOf(last);
+      return turns[idx++]!;
+    }, [], makeTools(), { note: () => {}, round: () => {} });
+    assert(res.ok, "commit ok");
+    assert(capText.includes("可直接调用 commit_draft 收尾"), "convergence hint appended: " + capText);
+
+    // 布局有问题时不提示
+    idx = 0;
+    capText = "";
+    await runAgent(createInput(), async (req) => {
+      const last = req.messages[req.messages.length - 1]!;
+      if (last.role === "tool" && last.tool_call_id === "c0") capText = textOf(last);
+      return turns[idx++]!;
+    }, [], makeTools({
+      inspectLayout: async (_c, _d, times) => times.map((timeMs) => ({ timeMs, emptyStage: true, visibleCount: 0, overflows: [], overlaps: [], zeroSizeSvgs: [] })),
+    }), { note: () => {}, round: () => {} });
+    assert(!capText.includes("可直接调用 commit_draft 收尾"), "no hint when layout has issues: " + capText);
+  });
+}
+
 console.log("harness-check ok");
