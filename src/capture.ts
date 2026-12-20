@@ -174,6 +174,16 @@ function hasVisiblePaint(el: Element, tag: string): boolean {
   return hasBg || hasBorder || style.backgroundImage !== "none";
 }
 
+
+function fnv1a(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
 function gridCell(cx: number, cy: number): string {
   const col = Math.max(0, Math.min(5, Math.floor((cx / STAGE_WIDTH) * 6)));
   const row = Math.max(0, Math.min(5, Math.floor((cy / STAGE_HEIGHT) * 6)));
@@ -187,6 +197,9 @@ function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
   const textBlocks: { el: Element; element: string; text: string; grid: string; left: number; top: number; right: number; bottom: number }[] = [];
   const coveredCells = new Set<number>();
   let visibleCount = 0;
+  let graphicCount = 0;
+  const sceneTokens: string[] = [];
+  const graphicTokens: string[] = [];
 
   const elements = [...root.querySelectorAll("*")];
   for (const el of elements) {
@@ -227,6 +240,12 @@ function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
 
     if (!isBackdrop && (dText.length > 0 || hasVisiblePaint(el, tag))) {
       visibleCount += 1;
+      const quant = `${tag}:${Math.round(left / 4)},${Math.round(top / 4)},${Math.round(width / 4)},${Math.round(height / 4)}:${Math.round(vis.opacity * 10)}`;
+      sceneTokens.push(dText ? `${quant}:${snippet(dText)}` : quant);
+      if (SVG_GRAPHIC_TAGS.has(tag) && tag !== "text" && tag !== "svg") {
+        graphicCount += 1;
+        graphicTokens.push(quant);
+      }
       // 16×9 采样网格估算舞台占用率（coverageRatio），跳过超大容器防失真
       if (width < STAGE_WIDTH * 0.9 || height < STAGE_HEIGHT * 0.9) {
         const c0 = Math.max(0, Math.min(15, Math.floor((left / STAGE_WIDTH) * 16)));
@@ -303,6 +322,9 @@ function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
     emptyStage: visibleCount === 0,
     visibleCount,
     coverageRatio: Math.round((coveredCells.size / 144) * 100) / 100,
+    graphicCount,
+    graphicHash: graphicTokens.length ? fnv1a(graphicTokens.join("|")) : "",
+    sceneHash: sceneTokens.length ? fnv1a(sceneTokens.join("|")) : "",
     overflows,
     overlaps,
     zeroSizeSvgs,

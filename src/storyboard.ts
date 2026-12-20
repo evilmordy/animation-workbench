@@ -1,5 +1,7 @@
 // 分镜计划（plan_storyboard）宿主硬校验与代表性抽查时刻生成。纯函数，便于单测。
-import { MAX_DURATION_MS, MIN_DURATION_MS, STAGE_HEIGHT, STAGE_WIDTH } from "./shared";
+import type { LayoutFrameReport, LayoutStagnantPair } from "./agent-protocol";
+import { MAX_CUE_TITLE, MAX_CUES, MAX_DURATION_MS, MIN_DURATION_MS, STAGE_HEIGHT, STAGE_WIDTH, codePointSlice } from "./shared";
+import type { CueDraft } from "./types";
 
 export type StoryboardPalette = {
   background: string;
@@ -50,7 +52,7 @@ export type StoryboardValidationResult =
     };
 
 function isPureBlack(color: string): boolean {
-  const norm = color.trim().toLowerCase().replace(/s+/g, "");
+  const norm = color.trim().toLowerCase().replace(/\s+/g, "");
   return (
     norm === "#000" ||
     norm === "#000000" ||
@@ -260,4 +262,128 @@ export function validateStoryboard(
   const recommendedCheckTimesMs = pickRecommendedTimes(scenes, totalDurationMs);
   const summary = `${scenes.length} 幕 · ${Math.round(totalDurationMs / 1000)}s · ${zones.length} 分区`;
   return { ok: true, plan, summary, recommendedCheckTimesMs };
+}
+
+/**
+ * 将最终参考分割与已通过校验的分镜对齐：
+ * - 若模型输出的 cues 为空、数量明显少于分镜幕数（<60%）或最晚节点未覆盖 75% 时长，
+ *   则以分镜各幕 startMs + title 为骨架补齐，同时保留模型有效且不冲突（间隔 >2000ms）的细粒度节点。
+ */
+export function alignCuesWithStoryboard(
+  cues: readonly CueDraft[] | null | undefined,
+  plan: StoryboardPlan,
+  durationMs: number,
+): CueDraft[] {
+  const safeDuration = Math.max(1, Math.round(durationMs));
+  const validModel = (cues ?? [])
+    .filter((c) => Number.isFinite(c.timeMs) && c.timeMs >= 0 && c.timeMs <= safeDuration && c.title.trim().length > 0)
+    .map((c) => ({ timeMs: Math.round(c.timeMs), title: codePointSlice(c.title.trim(), MAX_CUE_TITLE) }))
+    .sort((a, b) => a.timeMs - b.timeMs);
+
+  const sceneCues: CueDraft[] = plan.scenes
+    .map((s) => ({
+      timeMs: Math.round(Math.max(0, Math.min(safeDuration, s.startMs))),
+      title: codePointSlice(s.title.trim(), MAX_CUE_TITLE),
+    }))
+    .filter((c) => c.title.length > 0)
+    .sort((a, b) => a.timeMs - b.timeMs);
+
+  if (sceneCues.length === 0) return validModel.slice(0, MAX_CUES);
+
+  const minNeeded = Math.max(2, Math.floor(sceneCues.length * 0.6));
+  const lastModelMs = validModel.length > 0 ? validModel[validModel.length - 1]!.timeMs : -1;
+  const needsAlign = validModel.length < minNeeded || lastModelMs < safeDuration * 0.75;
+
+  if (!needsAlign) return validModel.slice(0, MAX_CUES);
+
+  const merged: CueDraft[] = [...sceneCues];
+  for (const mc of validModel) {
+    const conflict = merged.some((sc) => Math.abs(sc.timeMs - mc.timeMs) <= 2000);
+    if (!conflict && merged.length < MAX_CUES) merged.push(mc);
+  }
+  merged.sort((a, b) => a.timeMs - b.timeMs);
+  return merged.slice(0, MAX_CUES);
+}
+
+/** 跨帧检测画面整体静止（≥8s）或主图示/SVG 长时间静止（≥12s）。 */
+export function detectStagnantPairs(frames: readonly LayoutFrameReport[]): LayoutStagnantPair[] {
+  const sorted = [...frames]
+    .filter((f) => !f.error && !f.emptyStage)
+    .sort((a, b) => a.timeMs - b.timeMs);
+  const pairs: LayoutStagnantPair[] = [];
+  for (let i = 0; i + 1 < sorted.length; i += 1) {
+    const a = sorted[i]!;
+    const b = sorted[i + 1]!;
+    const dt = b.timeMs - a.timeMs;
+    if (dt < 8_000) continue;
+    if (a.sceneHash && b.sceneHash && a.sceneHash === b.sceneHash) {
+      pairs.push({
+        fromMs: a.timeMs,
+        toMs: b.timeMs,
+        kind: "scene",
+        note: `${Math.round(a.timeMs / 1000)}s–${Math.round(b.timeMs / 1000)}s 画面整体几乎无变化，请增加视觉推进或缩短静态停顿`,
+      });
+    } else if (
+      dt >= 12_000 &&
+      (a.graphicCount ?? 0) > 0 &&
+      (b.graphicCount ?? 0) > 0 &&
+      a.graphicHash &&
+      b.graphicHash &&
+      a.graphicHash === b.graphicHash
+    ) {
+      pairs.push({
+        fromMs: a.timeMs,
+        toMs: b.timeMs,
+        kind: "graphics",
+        note: `${Math.round(a.timeMs / 1000)}s–${Math.round(b.timeMs / 1000)}s 主图示/SVG 未随推导步骤变化，请让图形随公式高亮、变形或推进`,
+      });
+    }
+  }
+  return pairs;
+}
+
+export type LayoutSummary = {
+  issues: string[];
+  stagnantPairs: LayoutStagnantPair[];
+  lowCoverageTimesMs: number[];
+  errorCount: number;
+  cleanFrames: Omit<LayoutFrameReport, "graphicHash" | "sceneHash" | "graphicCount">[];
+};
+
+export function summarizeLayoutFrames(frames: readonly LayoutFrameReport[], durationMs: number): LayoutSummary {
+  let overlapCount = 0;
+  let overflowCount = 0;
+  let emptyCount = 0;
+  let zeroSvgCount = 0;
+  let errorCount = 0;
+  const lowCoverageTimesMs: number[] = [];
+
+  for (const f of frames) {
+    overlapCount += f.overlaps.length;
+    overflowCount += f.overflows.length;
+    zeroSvgCount += f.zeroSizeSvgs.length;
+    if (f.emptyStage) emptyCount += 1;
+    if (f.error) errorCount += 1;
+    if (
+      !f.error &&
+      !f.emptyStage &&
+      typeof f.coverageRatio === "number" &&
+      f.coverageRatio < 0.25 &&
+      f.timeMs < durationMs * 0.82
+    ) {
+      lowCoverageTimesMs.push(f.timeMs);
+    }
+  }
+
+  const stagnantPairs = detectStagnantPairs(frames);
+  const issues: string[] = [];
+  if (overlapCount) issues.push(`${overlapCount} 处叠字`);
+  if (overflowCount) issues.push(`${overflowCount} 处越界`);
+  if (emptyCount) issues.push(`${emptyCount} 帧空白`);
+  if (zeroSvgCount) issues.push(`${zeroSvgCount} 处零尺寸 SVG`);
+  if (stagnantPairs.length) issues.push(`${stagnantPairs.length} 段静止`);
+  if (errorCount) issues.push(`${errorCount} 帧出错`);
+
+  const cleanFrames = frames.map(({ graphicHash: _g, sceneHash: _s, graphicCount: _c, ...rest }) => rest);
+  return { issues, stagnantPairs, lowCoverageTimesMs, errorCount, cleanFrames };
 }

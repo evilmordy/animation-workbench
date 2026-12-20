@@ -1229,6 +1229,7 @@ textarea:focus,
   top: 1px;
   left: 10px;
   width: 84px;
+  max-width: 120px;
   height: 18px;
   padding: 0;
   border: 0;
@@ -1237,7 +1238,14 @@ textarea:focus,
   color: #8e97a2;
   font-size: 10px;
   line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   pointer-events: none;
+}
+
+.cue.is-collapsed .cue-name {
+  opacity: 0;
 }
 
 .cue.is-end .cue-name {

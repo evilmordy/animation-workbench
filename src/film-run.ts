@@ -67,11 +67,11 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     const prepared = finalizeModelCode(code);
     host.pushCodeHistory();
     host.setProject(setCode(host.getProject(), prepared));
-    if (cues) host.setProject(replaceCues(host.getProject(), cues));
     if (typeof durationMs === "number") {
       const next = setDuration(host.getProject(), durationMs);
       if (next.ok) host.setProject(next.project);
     }
+    if (cues) host.setProject(replaceCues(host.getProject(), cues));
     const cueId = host.getCueId();
     if (cueId && !host.getProject().cues.some((cue) => cue.id === cueId)) host.setCueId(null);
     host.persist();
