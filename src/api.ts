@@ -338,19 +338,6 @@ export async function deleteSkill(slug: string): Promise<void> {
   if (!response.ok) throw failureMessage(payload, "无法删除风格 Skill");
 }
 
-export async function fetchSkillsDir(): Promise<string> {
-  try {
-    const payload = await invokeCommand<unknown>("skills_dir");
-    if (!payload || typeof payload !== "object") throw new ApiError("无法读取风格目录", "skills");
-    const dir = (payload as { path?: unknown }).path;
-    if (typeof dir !== "string" || !dir.trim()) throw new ApiError("无法读取风格目录", "skills");
-    return dir;
-  } catch (error) {
-    if (error instanceof ApiError) throw error;
-    throw failureMessage(error, "无法读取风格目录");
-  }
-}
-
 export function abortFilmRequest() {
   markAgentCancelled();
   if (isDesktop()) {
