@@ -2296,3 +2296,65 @@ textarea:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+
+/* ---- 过程面板：可折叠分镜时间表 ---- */
+.process-storyboard {
+  margin-top: 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+}
+.process-sb-sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--text);
+  list-style: none;
+}
+.process-sb-sum::-webkit-details-marker {
+  display: none;
+}
+.process-sb-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.process-sb-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+.process-sb-list {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.process-sb-row {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.process-sb-time {
+  color: #7dd3fc;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.process-sb-title {
+  color: var(--text);
+  font-weight: 600;
+}
+.process-sb-visual {
+  color: var(--muted);
+  font-size: 11px;
+}

@@ -367,6 +367,64 @@ fn agent_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
+                "name": "plan_storyboard",
+                "description": "新建整片写代码前先提交结构化分镜计划（总时长、配色方案、960×540 功能分区、各幕时间表、退场清理清单与抽查时刻）。宿主会免费硬校验幕数、连续性、分区重叠与板面代谢，通过后返回 recommendedCheckTimesMs 供后续 inspect_layout 直接使用。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "totalDurationMs": { "type": "number", "description": "整片总时长（毫秒）" },
+                        "palette": {
+                            "type": "object",
+                            "properties": {
+                                "background": { "type": "string", "description": "舞台底色（拒绝纯黑 #000/#000000/black）" },
+                                "primary": { "type": "string", "description": "主色（文字或核心图形）" },
+                                "secondary": { "type": "string", "description": "辅助色（可选）" },
+                                "accent": { "type": "string", "description": "强调色（可选）" }
+                            },
+                            "required": ["background", "primary"]
+                        },
+                        "zones": {
+                            "type": "array",
+                            "description": "960×540 舞台上的主要功能分区（至少 2 个，互不明显重叠）",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": { "type": "string" },
+                                    "label": { "type": "string" },
+                                    "x": { "type": "number" },
+                                    "y": { "type": "number" },
+                                    "width": { "type": "number" },
+                                    "height": { "type": "number" }
+                                },
+                                "required": ["id", "label", "x", "y", "width", "height"]
+                            }
+                        },
+                        "scenes": {
+                            "type": "array",
+                            "description": "2–10 幕分镜，时间连续铺满整片；第 2 幕起必须声明 exitElements 说明退场/替换的旧元素",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": { "type": "string" },
+                                    "title": { "type": "string" },
+                                    "startMs": { "type": "number" },
+                                    "endMs": { "type": "number" },
+                                    "concept": { "type": "string" },
+                                    "visual": { "type": "string" },
+                                    "exitElements": { "type": "array", "items": { "type": "string" } },
+                                    "checkTimesMs": { "type": "array", "items": { "type": "number" } }
+                                },
+                                "required": ["id", "title", "startMs", "endMs", "concept", "visual", "exitElements", "checkTimesMs"]
+                            }
+                        }
+                    },
+                    "required": ["totalDurationMs", "palette", "zones", "scenes"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "run_draft",
                 "description": "把草稿代码（或基于当前代码/最新草稿的 SEARCH/REPLACE 补丁）放进隔离环境试跑，并运行语法、禁库与时间轴覆盖校验；绝不覆盖用户当前成片。试跑无运行时错误后会暂存为本次会话的 draft，供后续 inspect_layout 和 capture_frames 检查。",
                 "parameters": {
@@ -795,5 +853,24 @@ pub async fn complete_turn_until(
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         } => Err(CommandError::new("已取消", "cancelled")),
+    }
+}
+
+#[cfg(test)]
+mod storyboard_tool_tests {
+    use super::agent_tools;
+
+    #[test]
+    fn agent_tools_includes_plan_storyboard() {
+        let tools = agent_tools();
+        let arr = tools.as_array().expect("tools array");
+        assert_eq!(arr.len(), 7);
+        let names: Vec<&str> = arr
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        assert_eq!(names[0], "plan_storyboard");
+        assert!(names.contains(&"run_draft"));
+        assert!(names.contains(&"inspect_layout"));
     }
 }

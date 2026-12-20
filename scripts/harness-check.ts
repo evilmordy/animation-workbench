@@ -1,4 +1,5 @@
 import { runAgent, type AgentTools, type ProcessToolEntry } from "../src/agent";
+import { validateStoryboard } from "../src/storyboard";
 import type { TurnResult } from "../src/agent-protocol";
 import { finalizeModelCode } from "../src/film-code";
 import { AppError } from "../src/shared";
@@ -823,6 +824,123 @@ await check("agent tools closed loop: run_draft, inspect_layout, capture_frames(
   assert(toolEntries.some((e) => e.name === "run_draft" && e.status === "error"), "syntax error draft reported");
   assert(toolEntries.some((e) => e.name === "run_draft" && e.status === "ok"), "valid draft saved");
   assert(toolEntries.some((e) => e.name === "read_skill" && e.status === "ok"), "skill read ok");
+});
+
+await check("plan_storyboard rejects pure black, overlapping zones, large gaps, missing exitElements and accepts valid plan", async () => {
+  const validBase = () => ({
+    totalDurationMs: 30_000,
+    palette: { background: "#0d1320", primary: "#e8edf5", secondary: "#7dd3fc", accent: "#f59e0b" },
+    zones: [
+      { id: "left-derivation", label: "左侧推导", x: 36, y: 40, width: 420, height: 460 },
+      { id: "right-diagram", label: "右侧几何图", x: 484, y: 40, width: 440, height: 460 },
+    ],
+    scenes: [
+      {
+        id: "s1",
+        title: "引入问题",
+        startMs: 0,
+        endMs: 9000,
+        concept: "等高截面积相等",
+        visual: "画出半球与掏空圆柱骨架",
+        exitElements: [],
+        checkTimesMs: [3500, 8000],
+      },
+      {
+        id: "s2",
+        title: "截面推导",
+        startMs: 9400,
+        endMs: 20000,
+        concept: "π(R²-h²) = πR² - πh²",
+        visual: "水平截面上下扫描并同步高亮公式",
+        exitElements: ["开场副标题"],
+        checkTimesMs: [14000, 18500],
+      },
+      {
+        id: "s3",
+        title: "球体体积结论",
+        startMs: 20500,
+        endMs: 29200,
+        concept: "V = 4/3 πR³",
+        visual: "淡出草稿，居中展示最终公式",
+        exitElements: ["扫描截面与中间推导行"],
+        checkTimesMs: [24500, 28500],
+      },
+    ],
+  });
+
+  const ok = validateStoryboard(validBase(), { durationAuto: true });
+  assert(ok.ok && ok.recommendedCheckTimesMs.length >= 3 && ok.recommendedCheckTimesMs.length <= 6, "valid storyboard passes");
+
+  const black = validBase();
+  black.palette.background = "#000000";
+  const rBlack = validateStoryboard(black, { durationAuto: true });
+  assert(!rBlack.ok && rBlack.problems.some((p) => p.includes("纯黑")), "rejects pure black background");
+
+  const overlap = validBase();
+  overlap.zones[1] = { id: "right-diagram", label: "右侧几何图", x: 100, y: 40, width: 440, height: 460 };
+  const rOverlap = validateStoryboard(overlap, { durationAuto: true });
+  assert(!rOverlap.ok && rOverlap.problems.some((p) => p.includes("重叠")), "rejects overlapping zones");
+
+  const gap = validBase();
+  gap.scenes[1].startMs = 11_000;
+  const rGap = validateStoryboard(gap, { durationAuto: true });
+  assert(!rGap.ok && rGap.problems.some((p) => p.includes("空档")), "rejects >800ms inter-scene gap");
+
+  const noExit = validBase();
+  noExit.scenes[1].exitElements = [];
+  const rNoExit = validateStoryboard(noExit, { durationAuto: true });
+  assert(!rNoExit.ok && rNoExit.problems.some((p) => p.includes("exitElements")), "rejects missing exitElements from scene 2");
+});
+
+await check("agent closed loop with plan_storyboard -> run_draft -> inspect_layout -> final", async () => {
+  const entries: ProcessToolEntry[] = [];
+  const tools: AgentTools = {
+    captureFrames: async () => [],
+    trialDraft: async () => ({ ok: true, runtimeErrors: [] }),
+    inspectLayout: async (_c, _d, times) =>
+      times.map((t) => ({ timeMs: t, emptyStage: false, visibleCount: 4, coverageRatio: 0.42, overflows: [], overlaps: [], zeroSizeSvgs: [] })),
+    previewErrors: () => [],
+    listSkills: async () => ({ skills: [], errors: [] }),
+    readSkill: async () => "",
+    currentCode: () => "",
+    durationMs: () => 12_000,
+  };
+  const validCode = [
+    'const a = document.createElement("div");',
+    "root.appendChild(a);",
+    "const tl = createTimeline({ autoplay: false });",
+    "tl.add(a, { opacity: [0, 1], duration: 1000 }, 0);",
+    "tl.add(a, { x: [0, 120], duration: 1500 }, 10_200);",
+    "return tl;",
+  ].join("\n");
+  const sbArgs = JSON.stringify({
+    totalDurationMs: 12_000,
+    palette: { background: "#0d1320", primary: "#f1f5f9" },
+    zones: [
+      { id: "left", label: "左侧", x: 30, y: 40, width: 420, height: 460 },
+      { id: "right", label: "右侧", x: 490, y: 40, width: 440, height: 460 },
+    ],
+    scenes: [
+      { id: "s1", title: "第一幕", startMs: 0, endMs: 5600, concept: "引入", visual: "骨架", exitElements: [], checkTimesMs: [2500] },
+      { id: "s2", title: "第二幕", startMs: 6000, endMs: 11500, concept: "收尾", visual: "结论", exitElements: ["第一幕标题"], checkTimesMs: [9500] },
+    ],
+  });
+  const turns = [
+    { content: "", reasoning: "先做分镜", notes: [], toolsDisabled: false, imagesDisabled: false, toolCalls: [{ id: "t1", name: "plan_storyboard", arguments: sbArgs }] },
+    { content: "", reasoning: "写草稿", notes: [], toolsDisabled: false, imagesDisabled: false, toolCalls: [{ id: "t2", name: "run_draft", arguments: JSON.stringify({ code: validCode, durationMs: 12_000 }) }] },
+    { content: "", reasoning: "按推荐时刻查布局", notes: [], toolsDisabled: false, imagesDisabled: false, toolCalls: [{ id: "t3", name: "inspect_layout", arguments: JSON.stringify({ timesMs: [2500, 9500], target: "draft" }) }] },
+    { content: "```js\n" + validCode + "\n```\n```json\n[]\n```", reasoning: "输出成片", notes: [], toolsDisabled: false, imagesDisabled: false, toolCalls: [] },
+  ];
+  let idx = 0;
+  const res = await runAgent(
+    createInput(),
+    async () => turns[idx++]!,
+    [],
+    tools,
+    { note: () => {}, round: () => {}, tool: (e) => entries.push(e) },
+  );
+  assert(res.ok, "plan_storyboard closed loop ok");
+  assert(entries.some((e) => e.name === "plan_storyboard" && e.status === "ok" && Boolean(e.storyboard)), "storyboard entry captured for process panel");
 });
 
 console.log("harness-check ok");

@@ -174,11 +174,18 @@ function hasVisiblePaint(el: Element, tag: string): boolean {
   return hasBg || hasBorder || style.backgroundImage !== "none";
 }
 
+function gridCell(cx: number, cy: number): string {
+  const col = Math.max(0, Math.min(5, Math.floor((cx / STAGE_WIDTH) * 6)));
+  const row = Math.max(0, Math.min(5, Math.floor((cy / STAGE_HEIGHT) * 6)));
+  return String.fromCharCode(65 + col) + String(row + 1);
+}
+
 function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
   const stageRect = root.getBoundingClientRect();
   const overflows: LayoutOverflow[] = [];
   const zeroSizeSvgs: LayoutZeroSvg[] = [];
-  const textBlocks: { el: Element; element: string; text: string; left: number; top: number; right: number; bottom: number }[] = [];
+  const textBlocks: { el: Element; element: string; text: string; grid: string; left: number; top: number; right: number; bottom: number }[] = [];
+  const coveredCells = new Set<number>();
   let visibleCount = 0;
 
   const elements = [...root.querySelectorAll("*")];
@@ -220,7 +227,19 @@ function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
 
     if (!isBackdrop && (dText.length > 0 || hasVisiblePaint(el, tag))) {
       visibleCount += 1;
+      // 16×9 采样网格估算舞台占用率（coverageRatio），跳过超大容器防失真
+      if (width < STAGE_WIDTH * 0.9 || height < STAGE_HEIGHT * 0.9) {
+        const c0 = Math.max(0, Math.min(15, Math.floor((left / STAGE_WIDTH) * 16)));
+        const c1 = Math.max(0, Math.min(15, Math.floor((right / STAGE_WIDTH) * 16)));
+        const r0 = Math.max(0, Math.min(8, Math.floor((top / STAGE_HEIGHT) * 9)));
+        const r1 = Math.max(0, Math.min(8, Math.floor((bottom / STAGE_HEIGHT) * 9)));
+        for (let r = r0; r <= r1; r += 1) {
+          for (let c = c0; c <= c1; c += 1) coveredCells.add(r * 16 + c);
+        }
+      }
     }
+
+    const cell = gridCell((left + right) / 2, (top + bottom) / 2);
 
     // 越界检查（2px 容差；跳过纯布局包装器，只报可见内容块/图形/文本）
     const outLeft = left < -2 ? Math.round(-left) : 0;
@@ -232,6 +251,7 @@ function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
         overflows.push({
           element: describeElement(el),
           text: snippet(dText || fullText),
+          grid: cell,
           outPx: { left: outLeft, top: outTop, right: outRight, bottom: outBottom },
           rect: { left: Math.round(left), top: Math.round(top), width: Math.round(width), height: Math.round(height) },
         });
@@ -249,6 +269,7 @@ function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
         el,
         element: describeElement(el),
         text: snippet(dText || fullText),
+        grid: cell,
         left,
         top,
         right,
@@ -267,8 +288,8 @@ function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
       const iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
       if (ix > 4 && iy > 4 && ix * iy > 40) {
         overlaps.push({
-          a: { element: a.element, text: a.text },
-          b: { element: b.element, text: b.text },
+          a: { element: a.element, text: a.text, grid: a.grid },
+          b: { element: b.element, text: b.text, grid: b.grid },
           overlapWidth: Math.round(ix),
           overlapHeight: Math.round(iy),
           overlapArea: Math.round(ix * iy),
@@ -281,6 +302,7 @@ function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
     timeMs,
     emptyStage: visibleCount === 0,
     visibleCount,
+    coverageRatio: Math.round((coveredCells.size / 144) * 100) / 100,
     overflows,
     overlaps,
     zeroSizeSvgs,

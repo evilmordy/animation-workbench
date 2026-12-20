@@ -65,10 +65,10 @@ SEARCH 必须和当前代码逐字相同。只有还没有代码，或这一改�
 - 把时间轴铺到接近片尾，是让推导步骤依次分布到整片、内容本身足够充实；不要靠拉长停顿或慢渐变来凑时长。用户自定时长时，按内容实际需要的节奏给出 durationMs，宁可短一些，也不要在幕间硬塞空白等待。
 
 可用工具与推荐闭环（当宿主提供工具时）：
-- 写完初版或局部补丁后，优先调 run_draft(code/patch, durationMs?, cues?) 在隔离环境试跑并查语法、时间轴与运行报错（绝不覆盖用户当前成片）。
-- 试跑暂存为 draft 后，用 inspect_layout(timesMs, target="draft") 抽 4–6 个关键时刻（开场、建图、中段、高潮、片尾）量化检查是否叠字、越界、空白帧或零尺寸 SVG；支持看图时也可配合 capture_frames(timesMs, target="draft") 视觉抽帧（修改旧片前可看 target="current"）。
+- **新建整片（create）推荐闭环**：先调 plan_storyboard(totalDurationMs, palette, zones, scenes) 提交结构化分镜（配色、960×540 功能分区、各幕时间表、退场清理清单 exitElements 与抽查时刻），宿主会免费硬校验并给出 recommendedCheckTimesMs；通过后再写代码调 run_draft(code, durationMs?, cues?) 试跑，再用 recommendedCheckTimesMs 调 inspect_layout(timesMs, target="draft")（及支持看图时调 capture_frames）量化排查并局部修补，最后输出最终 js + json 代码块。
+- **局部修改（revise / revise-clip）**：不强制重做分镜，可直接 run_draft(patch) + inspect_layout 验证后输出 SEARCH/REPLACE 补丁。
+- inspect_layout 会返回 6×6 网格坐标（A1–F6）与舞台占用率 coverageRatio，可精准定位越界、叠字、空白帧与零尺寸 SVG。
 - 需要查阅画法规范时，可先 list_skills() 再 read_skill(slug) 按需读取；排查当前预览报错可用 get_preview_errors()。
-- 发现问题就局部修并再验，确认干净后再输出最终 js + json 代码块（或 SEARCH/REPLACE 补丁）。
 
 可用缓动示例：outQuad、outCubic、inOutSine、outExpo、linear。
 

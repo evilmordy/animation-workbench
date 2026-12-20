@@ -24,6 +24,40 @@ function renderTool(entry: ProcessToolEntry): HTMLDivElement {
   const head = el("div", "process-tool-head");
   head.append(el("span", "process-tool-name", entry.name), el("span", "process-tool-summary", entry.summary));
   box.append(head);
+  if (entry.storyboard) {
+    const sb = entry.storyboard;
+    const details = el("details", "process-storyboard");
+    const sum = el("summary", "process-sb-sum");
+    const label = el("span", "", `分镜表（${sb.scenes.length} 幕）`);
+    const swatches = el("span", "process-sb-swatches");
+    const colors = [sb.palette.background, sb.palette.primary, sb.palette.secondary, sb.palette.accent].filter(
+      (c): c is string => Boolean(c),
+    );
+    for (const c of colors) {
+      const dot = el("span", "process-sb-dot");
+      dot.style.background = c;
+      dot.title = c;
+      swatches.append(dot);
+    }
+    sum.append(label, swatches);
+    const list = el("div", "process-sb-list");
+    const fmt = (ms: number) => {
+      const s = Math.round(ms / 100) / 10;
+      const m = Math.floor(s / 60);
+      const rem = (s - m * 60).toFixed(1).padStart(4, "0");
+      return m > 0 ? `${m}:${rem}` : `${s.toFixed(1)}s`;
+    };
+    for (const scene of sb.scenes) {
+      const row = el("div", "process-sb-row");
+      const time = el("span", "process-sb-time mono", `${fmt(scene.startMs)}–${fmt(scene.endMs)}`);
+      const body = el("div", "process-sb-body");
+      body.append(el("div", "process-sb-title", scene.title), el("div", "process-sb-visual", scene.visual));
+      row.append(time, body);
+      list.append(row);
+    }
+    details.append(sum, list);
+    box.append(details);
+  }
   if (entry.frames && entry.frames.length > 0) {
     const strip = el("div", "process-thumbs");
     for (const frame of entry.frames) {

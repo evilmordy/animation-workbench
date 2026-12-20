@@ -22,6 +22,7 @@ import {
 import { applyPatches, parsePatches, scopeProblem, shellProblem } from "./patch";
 import { MAX_CUE_TITLE, MAX_CUES, MAX_DURATION_MS, MIN_DURATION_MS, STAGE_HEIGHT, STAGE_WIDTH, codePointSlice } from "./shared";
 import type { SkillCatalog, SkillText } from "./skills";
+import { validateStoryboard, type StoryboardPlan } from "./storyboard";
 import { outsideWindowTimelineProblem, timelineCoverageProblem } from "./timeline";
 import type { CueDraft, GenerateRequest } from "./types";
 
@@ -50,6 +51,7 @@ export type ProcessToolEntry = {
   status: "ok" | "warn" | "error";
   summary: string;
   frames?: { timeMs: number; png: string }[];
+  storyboard?: StoryboardPlan;
 };
 
 export type ProcessRound = {
@@ -151,6 +153,39 @@ async function runTool(
   imagesAllowed: boolean,
 ): Promise<ToolOutcome> {
   const record = parseJsonArgs(call.arguments);
+
+  if (call.name === "plan_storyboard") {
+    const validated = validateStoryboard(record, {
+      durationAuto: input.mode === "create" && Boolean(input.durationAuto),
+      projectDurationMs: input.durationMs,
+    });
+    if (!validated.ok) {
+      return {
+        text: JSON.stringify({ ok: false, problems: validated.problems }, null, 2),
+        images: [],
+        entry: { name: call.name, status: "warn", summary: `分镜打回（${validated.problems.length} 处问题）` },
+      };
+    }
+    return {
+      text: JSON.stringify(
+        {
+          ok: true,
+          summary: validated.summary,
+          recommendedCheckTimesMs: validated.recommendedCheckTimesMs,
+          note: "分镜校验通过。请按此分镜编写代码并调 run_draft，再用 recommendedCheckTimesMs 调 inspect_layout 自检。",
+        },
+        null,
+        2,
+      ),
+      images: [],
+      entry: {
+        name: call.name,
+        status: "ok",
+        summary: validated.summary,
+        storyboard: validated.plan,
+      },
+    };
+  }
 
   if (call.name === "get_preview_errors") {
     const errors = tools.previewErrors();

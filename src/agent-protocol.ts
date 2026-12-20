@@ -40,13 +40,14 @@ export type DraftTrialResult = {
 export type LayoutOverflow = {
   element: string;
   text: string;
+  grid?: string;
   outPx: { left: number; top: number; right: number; bottom: number };
   rect: { left: number; top: number; width: number; height: number };
 };
 
 export type LayoutOverlap = {
-  a: { element: string; text: string };
-  b: { element: string; text: string };
+  a: { element: string; text: string; grid?: string };
+  b: { element: string; text: string; grid?: string };
   overlapWidth: number;
   overlapHeight: number;
   overlapArea: number;
@@ -62,17 +63,77 @@ export type LayoutFrameReport = {
   timeMs: number;
   emptyStage: boolean;
   visibleCount: number;
+  coverageRatio?: number;
   overflows: LayoutOverflow[];
   overlaps: LayoutOverlap[];
   zeroSizeSvgs: LayoutZeroSvg[];
   error?: string;
 };
 
-export const MAX_TOOL_ROUNDS = 12;
+export const MAX_TOOL_ROUNDS = 14;
 export const MAX_CAPTURE_FRAMES = 4;
 export const MAX_INSPECT_TIMES = 6;
 
 export const AGENT_TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "plan_storyboard",
+      description:
+        "新建整片写代码前先提交结构化分镜计划（总时长、配色方案、960×540 功能分区、各幕时间表、退场清理清单与抽查时刻）。宿主会免费硬校验幕数、连续性、分区重叠与板面代谢，通过后返回 recommendedCheckTimesMs 供后续 inspect_layout 直接使用。",
+      parameters: {
+        type: "object",
+        properties: {
+          totalDurationMs: { type: "number", description: "整片总时长（毫秒）" },
+          palette: {
+            type: "object",
+            properties: {
+              background: { type: "string", description: "舞台底色（拒绝纯黑 #000/#000000/black）" },
+              primary: { type: "string", description: "主色（文字或核心图形）" },
+              secondary: { type: "string", description: "辅助色（可选）" },
+              accent: { type: "string", description: "强调色（可选）" },
+            },
+            required: ["background", "primary"],
+          },
+          zones: {
+            type: "array",
+            description: "960×540 舞台上的主要功能分区（至少 2 个，互不明显重叠）",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                label: { type: "string" },
+                x: { type: "number" },
+                y: { type: "number" },
+                width: { type: "number" },
+                height: { type: "number" },
+              },
+              required: ["id", "label", "x", "y", "width", "height"],
+            },
+          },
+          scenes: {
+            type: "array",
+            description: "2–10 幕分镜，时间连续铺满整片；第 2 幕起必须声明 exitElements 说明退场/替换的旧元素",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                title: { type: "string" },
+                startMs: { type: "number" },
+                endMs: { type: "number" },
+                concept: { type: "string" },
+                visual: { type: "string" },
+                exitElements: { type: "array", items: { type: "string" } },
+                checkTimesMs: { type: "array", items: { type: "number" } },
+              },
+              required: ["id", "title", "startMs", "endMs", "concept", "visual", "exitElements", "checkTimesMs"],
+            },
+          },
+        },
+        required: ["totalDurationMs", "palette", "zones", "scenes"],
+      },
+    },
+  },
   {
     type: "function",
     function: {
