@@ -21,6 +21,13 @@
             <kbd class="api-chip-kbd" aria-hidden="true">Ctrl+K</kbd>
           </button>
         </div>
+        <div class="effort-slot" id="effort-slot">
+          <button id="effort-pill" type="button" class="effort-pill" title="思考强度（Ctrl+Shift+T 循环切换）" aria-haspopup="menu" aria-expanded="false" aria-controls="effort-menu">
+            <span id="effort-pill-label">思考: 高</span>
+            <span class="effort-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="effort-menu" class="effort-menu" role="menu" aria-label="思考强度" hidden></div>
+        </div>
         <div class="spacer"></div>
         <div id="file-slot" class="file-slot" hidden>
           <button id="open-project" type="button" class="btn btn-ghost" disabled title="打开本地文件夹作为工作区（Ctrl+O）">打开工作区</button>

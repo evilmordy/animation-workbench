@@ -1,4 +1,5 @@
 import { runAgent, type AgentTools, type ProcessToolEntry } from "../src/agent";
+import type { ChatMessage } from "../src/agent-protocol";
 import { alignCuesWithStoryboard, detectStagnantPairs, summarizeLayoutFrames, validateStoryboard } from "../src/storyboard";
 import { layoutCueLabels } from "../src/timeline-ui";
 import { createDefaultProject, replaceCues, setDuration } from "../src/model";
@@ -1122,5 +1123,103 @@ await (async () => {
   assert(entries.some((e) => e.name === "run_draft" && e.summary.includes("布局 0 问题")), "run_draft summary reports built-in layoutCheck");
 })();
 
-console.log("harness-check ok");
+// --- token 优化：过期截图清理 + commit_draft 直接定稿 ---
+{
+  const turn = (toolCalls: TurnResult["toolCalls"], content = ""): TurnResult => ({
+    content, reasoning: "", notes: [], toolsDisabled: false, imagesDisabled: false, toolCalls,
+  });
+  const imageCount = (m: ChatMessage) => (Array.isArray(m.content) ? m.content.filter((p) => p.type === "image_url").length : 0);
+  const textOf = (m: ChatMessage) => (Array.isArray(m.content) ? m.content.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("\n") : String(m.content ?? ""));
+  const toolMsg = (messages: ChatMessage[], id: string) => messages.find((m) => m.role === "tool" && m.tool_call_id === id)!;
+  const makeTools = (extra: Partial<AgentTools> = {}): AgentTools => ({
+    captureFrames: async (_c, _d, times) => times.map((timeMs) => ({ timeMs, png: "data:image/png;base64,CAP" + timeMs })),
+    trialDraft: async () => ({ ok: true, runtimeErrors: [] }),
+    inspectLayout: async (_c, _d, times) => times.map((timeMs) => ({ timeMs, emptyStage: false, visibleCount: 3, overflows: [], overlaps: [], zeroSizeSvgs: [] })),
+    previewErrors: () => [],
+    listSkills: async () => ({ skills: [], errors: [] }),
+    readSkill: async () => "",
+    listWorkspaceFiles: async () => ({ workspaceOpen: true, workspaceName: "ws", files: [{ path: "layout.png", type: "image", sizeBytes: 10 }] }),
+    readWorkspaceFile: async (path) => ({ path, kind: "image", dataUrl: "data:image/png;base64,WORKSPACE", mime: "image/png" }),
+    currentCode: () => FILM,
+    durationMs: () => 12_000,
+    ...extra,
+  });
+  const draftFilm = FILM.replace("开场", "DRAFT_COMMIT");
+  const goodCues = [{ timeMs: 0, title: "开场" }, { timeMs: 10000, title: "收尾" }];
 
+  await check("capture_frames: 新一轮截图返回后省略更早轮次截图，工作区图片保留", async () => {
+    const snapshots: ChatMessage[][] = [];
+    const turns = [
+      turn([{ id: "w1", name: "read_workspace_file", arguments: JSON.stringify({ path: "layout.png" }) }]),
+      turn([
+        { id: "d1", name: "run_draft", arguments: JSON.stringify({ code: draftFilm }) },
+        { id: "cap1", name: "capture_frames", arguments: JSON.stringify({ timesMs: [500, 6000], target: "draft" }) },
+      ]),
+      turn([{ id: "cap2", name: "capture_frames", arguments: JSON.stringify({ timesMs: [1000, 9000], target: "draft" }) }]),
+      turn([{ id: "cap3", name: "capture_frames", arguments: JSON.stringify({ timesMs: [11000], target: "draft" }) }]),
+      turn([{ id: "k1", name: "commit_draft", arguments: "{}" }]),
+    ];
+    let idx = 0;
+    const entries: ProcessToolEntry[] = [];
+    const res = await runAgent(
+      createInput(),
+      async (req) => {
+        snapshots.push(req.messages);
+        return turns[idx++]!;
+      },
+      [],
+      makeTools(),
+      { note: () => {}, round: () => {}, tool: (e) => entries.push(e) },
+    );
+    assert(res.ok && res.code.includes("DRAFT_COMMIT"), "commit_draft finalizes the draft");
+    const afterFirst = snapshots[2]!;
+    assert(imageCount(toolMsg(afterFirst, "cap1")) === 2, "1st capture_frames keeps its images");
+    const afterSecond = snapshots[3]!;
+    assert(imageCount(toolMsg(afterSecond, "cap1")) === 0, "2nd capture_frames prunes 1st capture images");
+    assert(textOf(toolMsg(afterSecond, "cap1")).includes("500ms（draft）：已截图"), "pruned message keeps text summary");
+    assert(textOf(toolMsg(afterSecond, "cap1")).includes("更早轮次的草稿截图已省略"), "pruned message gets placeholder");
+    assert(imageCount(toolMsg(afterSecond, "cap2")) === 2, "2nd capture_frames images stay intact");
+    const afterThird = snapshots[4]!;
+    assert(imageCount(toolMsg(afterThird, "cap1")) === 0 && imageCount(toolMsg(afterThird, "cap2")) === 0, "3rd round prunes all earlier captures");
+    assert(imageCount(toolMsg(afterThird, "cap3")) === 1, "latest capture images stay");
+    for (const snap of [afterFirst, afterSecond, afterThird]) {
+      assert(imageCount(toolMsg(snap, "w1")) === 1, "read_workspace_file image untouched across capture rounds");
+    }
+    assert(entries.some((e) => e.name === "commit_draft" && e.status === "ok"), "commit_draft tool entry recorded");
+  });
+
+  await check("commit_draft: 没有 draft 时拒绝，时间轴覆盖不合格时拒绝，合格时立即定稿", async () => {
+    let results: string[] = [];
+    let turns = [turn([{ id: "n1", name: "commit_draft", arguments: "{}" }]), turn([], fenced(draftFilm))];
+    let idx = 0;
+    let res = await runAgent(createInput(), async (req) => {
+      const last = req.messages[req.messages.length - 1]!;
+      if (last.role === "tool") results.push(textOf(last));
+      return turns[idx++]!;
+    }, [], makeTools(), { note: () => {}, round: () => {} });
+    assert(results.some((t) => t.includes("请先调用 run_draft")), "commit without draft rejected");
+    assert(res.ok, "falls back to normal final output");
+
+    // 覆盖不合格：draft 的 cues 全挤在前段
+    results = [];
+    const entries: ProcessToolEntry[] = [];
+    turns = [
+      turn([{ id: "d1", name: "run_draft", arguments: JSON.stringify({ code: draftFilm, cues: [{ timeMs: 0, title: "开场" }, { timeMs: 1500, title: "早" }] }) }]),
+      turn([{ id: "k1", name: "commit_draft", arguments: "{}" }]),
+      turn([{ id: "k2", name: "commit_draft", arguments: JSON.stringify({ cues: goodCues, summary: "补上收尾分割" }) }]),
+    ];
+    idx = 0;
+    res = await runAgent(createInput(), async (req) => {
+      const last = req.messages[req.messages.length - 1]!;
+      if (last.role === "tool" && last.tool_call_id === "k1") results.push(textOf(last));
+      return turns[idx++]!;
+    }, [], makeTools(), { note: () => {}, round: () => {}, tool: (e) => entries.push(e) });
+    assert(results.length === 1 && results[0]!.includes('"ok": false') && results[0]!.includes("validationErrors"), "invalid coverage rejected with validationErrors");
+    assert(entries.some((e) => e.name === "commit_draft" && e.status === "error"), "rejected commit recorded as error");
+    assert(res.ok && res.code.includes("DRAFT_COMMIT"), "cues override lets commit pass");
+    assert(res.ok && res.cues?.some((c) => c.timeMs === 10000), "commit uses overridden cues");
+    assert(idx === 3, "commit ends the loop without another model turn");
+  });
+}
+
+console.log("harness-check ok");

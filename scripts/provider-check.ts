@@ -5,6 +5,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { handleApi } from "../server/plugin";
 import { createProviderStore, type FetchLike } from "../server/provider-store";
+import { parseTurnRequest } from "../server/deepseek";
 import {
   LEGACY_ACCOUNT,
   PRESET_ID,
@@ -19,6 +20,7 @@ import {
   interpretModels,
   interpretTest,
   buildChatBody,
+  parseReasoningEffort,
   normalizeBaseUrl,
   presetBaseUrl,
   probeTarget,
@@ -75,13 +77,33 @@ assert(presetBaseUrl() === expectedBase, "preset base");
 
 const generateBody = buildChatBody("deepseek-flash", [{ role: "user", content: "hi" }], true);
 assert((generateBody.thinking as { type?: string } | undefined)?.type === "enabled", "generate thinking on");
-assert(generateBody.reasoning_effort === "max", "generate max effort");
+assert(generateBody.reasoning_effort === "high", "generate default effort high");
 assert(!("max_tokens" in generateBody), "generate has no output cap");
 const probeBody = buildChatBody("deepseek-flash", [{ role: "user", content: "ping" }], true, 1);
 assert((probeBody.thinking as { type?: string } | undefined)?.type === "disabled", "probe thinking off");
 assert(probeBody.max_tokens === 1, "probe max_tokens 1");
 const plainBody = buildChatBody("other-model", [{ role: "user", content: "hi" }], false);
-assert(!("thinking" in plainBody) && !("reasoning_effort" in plainBody) && !("max_tokens" in plainBody), "plain provider body");
+assert(!("thinking" in plainBody) && plainBody.reasoning_effort === "high" && !("max_tokens" in plainBody), "plain provider body");
+
+// 思考强度五档：off 关思考；low/medium/high/max 原样透传 reasoning_effort。
+const msgs = [{ role: "user", content: "hi" }];
+const thinkType = (body: Record<string, unknown>) => (body.thinking as { type?: string } | undefined)?.type;
+for (const level of ["low", "medium", "high", "max"] as const) {
+  const on = buildChatBody("deepseek-flash", msgs, true, undefined, level);
+  assert(thinkType(on) === "enabled" && on.reasoning_effort === level && !("max_tokens" in on), `thinking provider effort ${level}`);
+  const plain = buildChatBody("other-model", msgs, false, undefined, level);
+  assert(!("thinking" in plain) && plain.reasoning_effort === level, `plain provider effort ${level}`);
+}
+const offThink = buildChatBody("deepseek-flash", msgs, true, undefined, "off");
+assert(thinkType(offThink) === "disabled" && !("reasoning_effort" in offThink), "thinking provider effort off");
+const offPlain = buildChatBody("other-model", msgs, false, undefined, "off");
+assert(!("thinking" in offPlain) && !("reasoning_effort" in offPlain), "plain provider effort off");
+const probeLow = buildChatBody("deepseek-flash", msgs, true, 1, "low");
+assert(thinkType(probeLow) === "disabled" && !("reasoning_effort" in probeLow), "probe ignores effort");
+assert(parseReasoningEffort("low") === "low" && parseReasoningEffort("off") === "off", "parse effort keeps valid");
+assert(parseReasoningEffort("ultra") === "high" && parseReasoningEffort(undefined) === "high", "parse effort falls back to high");
+assert(parseTurnRequest({ messages: [{ role: "user", content: "hi" }], tools: true, reasoningEffort: "max" }).reasoningEffort === "max", "turn request carries effort");
+assert(parseTurnRequest({ messages: [{ role: "user", content: "hi" }] }).reasoningEffort === "high", "turn request defaults effort");
 
 for (const input of ["ftp://example.com/v1", "file:///tmp/x", "javascript:alert(1)", "http://", "not a url", ""]) {
   let rejected = false;

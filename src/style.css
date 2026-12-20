@@ -2890,3 +2890,55 @@ textarea:focus-visible {
 .mm-use-btn {
   flex-shrink: 0;
 }
+
+/* ---- 思考强度切换（OpenCode 风格胶囊 + 小菜单） ---- */
+.effort-slot { position: relative; display: inline-flex; margin-left: 6px; }
+.effort-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.effort-pill:hover,
+.effort-pill[aria-expanded="true"] { border-color: var(--line-strong); color: var(--ink); }
+.effort-pill[data-effort="off"] { color: var(--faint); }
+.effort-pill[data-effort="max"] { color: #d9cbb0; border-color: #3d3a32; }
+.effort-caret { font-size: 9px; opacity: 0.7; }
+.effort-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  min-width: 196px;
+  padding: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+.effort-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+}
+.effort-item:hover,
+.effort-item:focus-visible { background: rgba(255, 255, 255, 0.06); outline: none; }
+.effort-item[aria-checked="true"] { color: #d9cbb0; }
+.effort-item[aria-checked="true"] span:first-child::before { content: "✓ "; }
+.effort-hint { color: var(--faint); font-size: 11px; }
