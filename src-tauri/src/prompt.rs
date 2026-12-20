@@ -11,6 +11,7 @@ struct SharedPrompts {
     create_visual_guide: String,
     create_pacing_guide: String,
     reference_files_guide: String,
+    workspace_files_guide: String,
 }
 
 fn shared() -> &'static SharedPrompts {
@@ -32,6 +33,22 @@ fn kind_label(kind: &str) -> &'static str {
         "image" => "图片",
         _ => "文本",
     }
+}
+
+fn format_workspace_section(files: &[String]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut lines = vec![
+        String::new(),
+        shared().workspace_files_guide.clone(),
+        String::new(),
+        "当前工作区可读文件列表（直接调用 read_workspace_file 读取）：".to_string(),
+    ];
+    for path in files.iter().take(40) {
+        lines.push(format!("- {path}"));
+    }
+    lines.join("\n")
 }
 
 fn format_references_section(references: &[ReferenceAttachment]) -> String {
@@ -85,7 +102,14 @@ fn film_tail(
 
 pub fn build_user_message(input: &GenerateInput) -> String {
     let p = shared();
-    let ref_block = format_references_section(input.references());
+    let ws_block = format_workspace_section(input.workspace_files());
+    let raw_ref_block = format_references_section(input.references());
+    let ref_block = match (ws_block.is_empty(), raw_ref_block.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => ws_block,
+        (true, false) => raw_ref_block,
+        (false, false) => format!("{ws_block}\n{raw_ref_block}"),
+    };
     match input {
         GenerateInput::Create { prompt, duration_ms, duration_auto, .. } => {
             let trimmed = prompt.trim();

@@ -703,7 +703,7 @@ mod storyboard_tool_tests {
     fn agent_tools_includes_plan_storyboard() {
         let tools = agent_tools();
         let arr = tools.as_array().expect("tools array");
-        assert_eq!(arr.len(), 7);
+        assert_eq!(arr.len(), 9);
         let names: Vec<&str> = arr
             .iter()
             .filter_map(|t| t["function"]["name"].as_str())
@@ -711,6 +711,8 @@ mod storyboard_tool_tests {
         assert_eq!(names[0], "plan_storyboard");
         assert!(names.contains(&"run_draft"));
         assert!(names.contains(&"inspect_layout"));
+        assert!(names.contains(&"list_workspace_files"));
+        assert!(names.contains(&"read_workspace_file"));
     }
 }
 

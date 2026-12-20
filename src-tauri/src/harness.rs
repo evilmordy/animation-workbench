@@ -32,6 +32,7 @@ pub enum GenerateInput {
         duration_auto: bool,
         skills: Vec<String>,
         references: Vec<ReferenceAttachment>,
+        workspace_files: Vec<String>,
     },
     Revise {
         prompt: String,
@@ -41,6 +42,7 @@ pub enum GenerateInput {
         cues: Vec<CueDraft>,
         skills: Vec<String>,
         references: Vec<ReferenceAttachment>,
+        workspace_files: Vec<String>,
     },
     ReviseClip {
         prompt: String,
@@ -51,6 +53,7 @@ pub enum GenerateInput {
         cues: Vec<CueDraft>,
         skills: Vec<String>,
         references: Vec<ReferenceAttachment>,
+        workspace_files: Vec<String>,
     },
 }
 
@@ -74,6 +77,14 @@ impl GenerateInput {
             Self::Create { references, .. }
             | Self::Revise { references, .. }
             | Self::ReviseClip { references, .. } => references,
+        }
+    }
+
+    pub fn workspace_files(&self) -> &[String] {
+        match self {
+            Self::Create { workspace_files, .. }
+            | Self::Revise { workspace_files, .. }
+            | Self::ReviseClip { workspace_files, .. } => workspace_files,
         }
     }
 }
@@ -101,6 +112,8 @@ pub struct GenerateBody {
     pub skills: Vec<String>,
     #[serde(default)]
     pub references: Vec<ReferenceAttachment>,
+    #[serde(default)]
+    pub workspace_files: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -241,6 +254,13 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
     let skills = skills::parse_skill_selection(body.skills)
         .map_err(|message| CommandError::new(message, "bad_request"))?;
     let references = sanitize_references(body.references);
+    let workspace_files: Vec<String> = body
+        .workspace_files
+        .into_iter()
+        .map(|s| s.trim().replace('\\', "/"))
+        .filter(|s| !s.is_empty() && s.len() <= 260)
+        .take(40)
+        .collect();
     if body.mode == "create" {
         return Ok(GenerateInput::Create {
             prompt: prompt.to_string(),
@@ -248,6 +268,7 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
             duration_auto: body.duration_auto,
             skills,
             references,
+            workspace_files,
         });
     }
     if body.mode == "revise-clip" {
@@ -266,6 +287,7 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
             cues,
             skills,
             references,
+            workspace_files,
         });
     }
     if body.mode != "revise" {
@@ -282,6 +304,7 @@ pub fn parse_body(body: GenerateBody) -> Result<GenerateInput, CommandError> {
         cues,
         skills,
         references,
+        workspace_files,
     })
 }
 
@@ -644,7 +667,7 @@ mod tests {
             prompt: "方块向右移动".to_string(),
             duration_ms: 12_000,
             duration_auto: false,
-            skills: Vec::new(), references: Vec::new() }
+            skills: Vec::new(), references: Vec::new(), workspace_files: Vec::new() }
     }
 
     fn revise_input(code: &str) -> GenerateInput {
@@ -657,7 +680,7 @@ mod tests {
                 time_ms: 0,
                 title: "开场".to_string(),
             }],
-            skills: Vec::new(), references: Vec::new() }
+            skills: Vec::new(), references: Vec::new(), workspace_files: Vec::new() }
     }
 
     fn fenced(code: &str, cues: &str) -> String {
@@ -944,7 +967,7 @@ mod tests {
             end_ms: 0,
             code: String::new(),
             cues: Vec::new(),
-            skills: Vec::new(), references: Vec::new() })
+            skills: Vec::new(), references: Vec::new(), workspace_files: Vec::new() })
         .expect_err("prompt");
         assert_eq!(error.to_string(), "需要 Prompt");
     }
@@ -960,7 +983,7 @@ mod tests {
                 time_ms: 0,
                 title: "开场".to_string(),
             }],
-            skills: Vec::new(), references: Vec::new() }
+            skills: Vec::new(), references: Vec::new(), workspace_files: Vec::new() }
     }
 
     fn clip_body(start_ms: i64, end_ms: i64) -> GenerateBody {
@@ -974,7 +997,7 @@ mod tests {
             end_ms,
             code: FILM.to_string(),
             cues: Vec::new(),
-            skills: Vec::new(), references: Vec::new() }
+            skills: Vec::new(), references: Vec::new(), workspace_files: Vec::new() }
     }
 
     #[test]
@@ -1080,7 +1103,7 @@ mod tests {
             end_ms: 0,
             code: FILM.to_string(),
             cues: Vec::new(),
-            skills: vec!["../secret".to_string()], references: Vec::new() })
+            skills: vec!["../secret".to_string()], references: Vec::new(), workspace_files: Vec::new() })
         .expect_err("slug");
         assert_eq!(bad.to_string(), "风格 Skill 名称不合法");
         let mut script = Script::new(vec![fenced(FILM, "[]")]);
@@ -1137,7 +1160,7 @@ mod tests {
                 time_ms: 0,
                 title: "开场".to_string(),
             }],
-            skills: Vec::new(), references: Vec::new() };
+            skills: Vec::new(), references: Vec::new(), workspace_files: Vec::new() };
         let mut script = Script::new(vec![bad, good]);
         let result = drive(&input, &mut script).expect("run");
         assert!(result.ok && result.steps == 2);
@@ -1188,7 +1211,7 @@ return tl;"#;
             prompt: "自定时长".to_string(),
             duration_ms: 12_000,
             duration_auto: true,
-            skills: Vec::new(), references: Vec::new() };
+            skills: Vec::new(), references: Vec::new(), workspace_files: Vec::new() };
         let mut script = Script::new(vec![without, with]);
         let result = drive(&input, &mut script).expect("auto");
         assert!(result.ok && result.steps == 2);
@@ -1236,7 +1259,7 @@ return tl;"#;
             prompt: "淡入".to_string(),
             duration_ms: 12_000,
             duration_auto: true,
-            skills: Vec::new(), references: Vec::new() });
+            skills: Vec::new(), references: Vec::new(), workspace_files: Vec::new() });
         assert!(message.contains("自定整片时长"));
         assert!(!message.contains("整片时长 12000"));
     }

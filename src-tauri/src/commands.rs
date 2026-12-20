@@ -79,6 +79,10 @@ pub struct WorkspaceFile {
     pub size_bytes: Option<u64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -574,13 +578,19 @@ fn asset_kind(path: &Path) -> (&'static str, Option<&'static str>) {
         "jpg" | "jpeg" => ("image", Some("image/jpeg")),
         "gif" => ("image", Some("image/gif")),
         "webp" => ("image", Some("image/webp")),
+        "pdf" => ("pdf", Some("application/pdf")),
+        "docx" => (
+            "docx",
+            Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ),
         "svg" => ("text", Some("image/svg+xml")),
         "json" => ("json", Some("application/json")),
         "html" | "htm" => ("text", Some("text/html")),
         "css" => ("text", Some("text/css")),
         "js" | "mjs" | "cjs" => ("text", Some("text/javascript")),
-        "ts" => ("text", Some("text/typescript")),
-        "md" | "txt" | "csv" => ("text", Some("text/plain")),
+        "ts" | "tsx" | "jsx" => ("text", Some("text/typescript")),
+        "md" | "markdown" | "txt" | "csv" | "py" | "rs" | "c" | "cpp" | "h" | "hpp" | "java"
+        | "go" | "yaml" | "yml" | "toml" | "xml" | "sh" | "sql" => ("text", Some("text/plain")),
         _ => ("binary", None),
     }
 }
@@ -1096,21 +1106,117 @@ pub async fn export_mp4_cancel(
     Ok(())
 }
 
-#[tauri::command]
-pub fn read_workspace_file(
-    session: tauri::State<'_, Session>,
-    relative_path: String,
-) -> Result<WorkspaceFile, CommandError> {
-    let root = lock(&session.workspace_dir)
-        .clone()
-        .ok_or_else(|| CommandError::new("未打开工作区", "no_workspace"))?;
-    let path = resolve_under_workspace(&root, &relative_path)?;
+const MAX_WORKSPACE_TEXT_CHARS: usize = 24_000;
+const MAX_WORKSPACE_RECURSIVE_DEPTH: usize = 4;
+
+fn is_ignored_workspace_dir(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist")
+}
+
+fn collect_workspace_files_recursive(
+    root: &Path,
+    dir: &Path,
+    rel_prefix: &str,
+    depth: usize,
+    out: &mut Vec<WorkspaceEntry>,
+    max_entries: usize,
+) {
+    if depth > MAX_WORKSPACE_RECURSIVE_DEPTH || out.len() >= max_entries {
+        return;
+    }
+    let Ok(reader) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<std::fs::DirEntry> = reader.filter_map(Result::ok).collect();
+    items.sort_by(|a, b| {
+        a.file_name()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .cmp(&b.file_name().to_string_lossy().to_ascii_lowercase())
+    });
+    for item in items {
+        if out.len() >= max_entries {
+            break;
+        }
+        let name = item.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = item.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let child_rel = if rel_prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+        if file_type.is_dir() {
+            if is_ignored_workspace_dir(&name) {
+                continue;
+            }
+            if depth < MAX_WORKSPACE_RECURSIVE_DEPTH {
+                collect_workspace_files_recursive(
+                    root,
+                    &item.path(),
+                    &child_rel,
+                    depth + 1,
+                    out,
+                    max_entries,
+                );
+            }
+            continue;
+        }
+        if !file_type.is_file() || name == PROJECT_FILE {
+            continue;
+        }
+        let (file_kind, _) = asset_kind(&item.path());
+        if file_kind == "binary" {
+            continue;
+        }
+        let size_bytes = item.metadata().ok().map(|meta| meta.len());
+        out.push(WorkspaceEntry {
+            path: child_rel,
+            name: name.to_string(),
+            kind: "file".to_string(),
+            file_kind: Some(file_kind.to_string()),
+            size_bytes,
+        });
+    }
+}
+
+pub(crate) fn read_workspace_file_in(root: &Path, relative_path: &str) -> Result<WorkspaceFile, CommandError> {
+    let path = resolve_under_workspace(root, relative_path)?;
     let meta = std::fs::metadata(&path).map_err(|_| CommandError::new("无法读取", "io"))?;
-    if !meta.is_file() || meta.len() > MAX_ASSET_BYTES {
-        return Err(CommandError::new("无法读取", "too_large"));
+    let max_bytes = crate::reference_files::MAX_REFERENCE_FILE_BYTES as u64;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return Err(CommandError::new("文件太大或无法读取", "too_large"));
     }
     let (kind, mime) = asset_kind(&path);
     let rel = relative_path.trim().replace('\\', "/");
+    if kind == "pdf" || kind == "docx" {
+        let bytes = std::fs::read(&path).map_err(|_| CommandError::new("无法读取", "io"))?;
+        let name = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .unwrap_or(&rel);
+        let parsed = crate::reference_files::parse_reference_file_bytes(name, &bytes)?;
+        return Ok(WorkspaceFile {
+            path: rel,
+            kind: parsed.kind,
+            text: Some(parsed.text),
+            base64: None,
+            mime: mime.map(str::to_string),
+            size_bytes: Some(bytes.len() as u64),
+            width: None,
+            height: None,
+            summary: Some(parsed.summary),
+            truncated: Some(parsed.truncated),
+        });
+    }
     if kind == "image" || kind == "binary" {
         let bytes = std::fs::read(&path).map_err(|_| CommandError::new("无法读取", "io"))?;
         let (width, height) = image_dimensions(&bytes, kind, mime);
@@ -1123,12 +1229,22 @@ pub fn read_workspace_file(
             size_bytes: Some(bytes.len() as u64),
             width,
             height,
+            summary: width.zip(height).map(|(w, h)| format!("{w}×{h}")),
+            truncated: None,
         });
     }
-    let text = std::fs::read_to_string(&path).map_err(|_| CommandError::new("无法读取", "io"))?;
-    if text.len() > MAX_ASSET_BYTES as usize {
-        return Err(CommandError::new("无法读取", "too_large"));
-    }
+    let raw = std::fs::read_to_string(&path).map_err(|_| CommandError::new("无法读取文本内容", "io"))?;
+    let total_chars = raw.chars().count();
+    let (text, truncated) = if total_chars > MAX_WORKSPACE_TEXT_CHARS {
+        let head: String = raw.chars().take(MAX_WORKSPACE_TEXT_CHARS).collect();
+        (
+            format!("{}\n…（正文过长，已截断至前 {MAX_WORKSPACE_TEXT_CHARS} 字）", head.trim_end()),
+            true,
+        )
+    } else {
+        (raw, false)
+    };
+    let summary = format!("{} 字{}", total_chars, if truncated { "（已截断）" } else { "" });
     Ok(WorkspaceFile {
         path: rel,
         kind: kind.to_string(),
@@ -1138,13 +1254,27 @@ pub fn read_workspace_file(
         size_bytes: Some(meta.len()),
         width: None,
         height: None,
+        summary: Some(summary),
+        truncated: Some(truncated),
     })
+}
+
+#[tauri::command]
+pub fn read_workspace_file(
+    session: tauri::State<'_, Session>,
+    relative_path: String,
+) -> Result<WorkspaceFile, CommandError> {
+    let root = lock(&session.workspace_dir)
+        .clone()
+        .ok_or_else(|| CommandError::new("未打开工作区", "no_workspace"))?;
+    read_workspace_file_in(&root, &relative_path)
 }
 
 #[tauri::command]
 pub fn list_workspace_files(
     session: tauri::State<'_, Session>,
     relative_dir: Option<String>,
+    recursive: Option<bool>,
 ) -> Result<Vec<WorkspaceEntry>, CommandError> {
     const MAX_ENTRIES: usize = 200;
     let root = lock(&session.workspace_dir)
@@ -1159,6 +1289,11 @@ pub fn list_workspace_files(
     let meta = std::fs::metadata(&dir).map_err(|_| CommandError::new("无法读取", "io"))?;
     if !meta.is_dir() {
         return Err(CommandError::new("无法读取", "bad_path"));
+    }
+    if recursive == Some(true) {
+        let mut entries = Vec::new();
+        collect_workspace_files_recursive(&root, &dir, &rel, 0, &mut entries, MAX_ENTRIES);
+        return Ok(entries);
     }
     let mut entries = Vec::new();
     let reader = std::fs::read_dir(&dir).map_err(|_| CommandError::new("无法读取", "io"))?;
@@ -1339,4 +1474,42 @@ pub fn parse_reference_file(
 ) -> Result<crate::reference_files::ParsedReferenceFile, CommandError> {
     let bytes = crate::mp4::decode_base64(&data_base64)?;
     crate::reference_files::parse_reference_file_bytes(&name, &bytes)
+}
+
+#[cfg(test)]
+mod workspace_agent_tests {
+    use super::*;
+
+    #[test]
+    fn recursive_listing_ignores_noise_and_reads_text() {
+        let base = std::env::temp_dir().join(format!(
+            "awb_ws_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(base.join("docs")).unwrap();
+        std::fs::create_dir_all(base.join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(base.join(".git")).unwrap();
+        std::fs::write(base.join("project.json"), "{}").unwrap();
+        std::fs::write(base.join("node_modules/pkg/a.txt"), "skip").unwrap();
+        std::fs::write(base.join(".git/HEAD"), "skip").unwrap();
+        std::fs::write(base.join("docs/notes.md"), "# Hello\nΔv = 3.12 km/s").unwrap();
+
+        let mut out = Vec::new();
+        collect_workspace_files_recursive(&base, &base, "", 0, &mut out, 200);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].path, "docs/notes.md");
+        assert_eq!(out[0].file_kind.as_deref(), Some("text"));
+
+        let file = read_workspace_file_in(&base, "docs/notes.md").unwrap();
+        assert_eq!(file.kind, "text");
+        assert!(file.text.unwrap().contains("3.12 km/s"));
+
+        // Path traversal must be rejected
+        assert!(read_workspace_file_in(&base, "../etc/passwd").is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
