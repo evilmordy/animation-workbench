@@ -273,5 +273,35 @@
         ]
       }
     }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_workspace_files",
+      "description": "列出当前已打开的本地工作区文件夹内可供阅读的文件（递归最多 4 层，自动忽略 .git、node_modules、target、dist、project.json 与隐藏目录）。返回 workspaceOpen 与文件列表（path、type、sizeBytes）。",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_workspace_file",
+      "description": "直接读取当前本地工作区文件夹内的指定文件。支持 PDF、Word（.docx）、图片（.png/.jpg/.jpeg/.webp）及文本/Markdown/代码/JSON/CSV。PDF 与 Word 会自动提取文本；图片会直接附带图像供视觉查看。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的相对路径，例如 brief.docx、docs/spec.pdf 或 layout.png"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
   }
 ]

@@ -7,6 +7,7 @@ import { activeGate } from "../src/providers";
 import { completeTurn, generateFilm, parseGenerateRequest, parseTurnRequest, repoSkillsDir } from "./deepseek";
 import { openingChatMessages } from "../src/harness";
 import { parseReferenceFileBuffer } from "./reference-files";
+import { WorkspaceSession } from "./workspace";
 import {
   defaultUserSkillsDir,
   deleteUserSkill,
@@ -121,12 +122,20 @@ const MP4_PATHS = new Set([
   "/api/export/mp4/cancel",
 ]);
 
+const WORKSPACE_PATHS = new Set([
+  "/api/workspace/info",
+  "/api/workspace/open",
+  "/api/workspace/files",
+  "/api/workspace/read",
+]);
+
 export async function handleApi(
   req: IncomingMessage,
   res: ServerResponse,
   store: ProviderStore,
   skillsDir = repoSkillsDir(),
   userSkillsDir: string | null = defaultUserSkillsDir(),
+  workspace = new WorkspaceSession(),
 ): Promise<boolean> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
@@ -137,9 +146,47 @@ export async function handleApi(
     path !== "/api/parse-file" &&
     !isSkillRoute &&
     !PROVIDER_PATHS.has(path) &&
-    !MP4_PATHS.has(path)
+    !MP4_PATHS.has(path) &&
+    !WORKSPACE_PATHS.has(path)
   ) {
     return false;
+  }
+
+  if (WORKSPACE_PATHS.has(path)) {
+    try {
+      if (path === "/api/workspace/info") {
+        if (req.method !== "GET") {
+          sendJson(res, 405, { message: "请求方法不对。", error: "method" });
+          return true;
+        }
+        sendJson(res, 200, workspace.info());
+        return true;
+      }
+      if (path === "/api/workspace/files") {
+        if (req.method !== "GET") {
+          sendJson(res, 405, { message: "请求方法不对。", error: "method" });
+          return true;
+        }
+        sendJson(res, 200, workspace.listFiles());
+        return true;
+      }
+      if (req.method !== "POST") {
+        sendJson(res, 405, { message: "请求方法不对。", error: "method" });
+        return true;
+      }
+      const raw = await readJson(req, res, 65_536);
+      if (raw === undefined) return true;
+      const body = asRecord(raw);
+      if (path === "/api/workspace/open") {
+        sendJson(res, 200, workspace.open(textField(body, "dir")));
+        return true;
+      }
+      sendJson(res, 200, await workspace.readFile(textField(body, "path")));
+      return true;
+    } catch (error) {
+      sendFailure(res, error, store);
+      return true;
+    }
   }
 
   if (MP4_PATHS.has(path)) {
@@ -376,9 +423,9 @@ export async function handleApi(
   return true;
 }
 
-function createMiddleware(store: ProviderStore, skillsDir: string): Connect.NextHandleFunction {
+function createMiddleware(store: ProviderStore, skillsDir: string, workspace: WorkspaceSession): Connect.NextHandleFunction {
   return (req, res, next) => {
-    void handleApi(req, res, store, skillsDir)
+    void handleApi(req, res, store, skillsDir, defaultUserSkillsDir(), workspace)
       .then((handled) => {
         if (!handled) next();
       })
@@ -390,13 +437,14 @@ function createMiddleware(store: ProviderStore, skillsDir: string): Connect.Next
 
 export function deepseekPlugin(fileEnv: Record<string, string>, skillsDir = repoSkillsDir()): Plugin {
   const store = createProviderStore(fileEnv, undefined, { dataDir: defaultConfigDir() });
+  const workspace = new WorkspaceSession(fileEnv.AWB_WORKSPACE_DIR);
   return {
     name: "awb-deepseek",
     configureServer(server) {
-      server.middlewares.use(createMiddleware(store, skillsDir));
+      server.middlewares.use(createMiddleware(store, skillsDir, workspace));
     },
     configurePreviewServer(server) {
-      server.middlewares.use(createMiddleware(store, skillsDir));
+      server.middlewares.use(createMiddleware(store, skillsDir, workspace));
     },
   };
 }
