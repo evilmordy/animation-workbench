@@ -10,11 +10,13 @@ import {
   setCode,
   setDuration,
   setPrompt,
+  setScenes,
+  setSubtitles,
 } from "./model";
 import { buildQueueJobs, jobKey, jobLabel, selectedQueueJobs } from "./queue";
 import type { RunState } from "./editor-state";
 import { formatTime } from "./time";
-import type { CueDraft, Project, ReferenceAttachment } from "./types";
+import type { CueDraft, Project, ProjectScene, ReferenceAttachment, SubtitleLine } from "./types";
 
 export type FilmRunTone = "info" | "ok" | "error";
 
@@ -51,7 +53,12 @@ export type FilmRunHost = {
 };
 
 export type FilmRun = {
-  applyFilmResult: (code: string, cues: CueDraft[] | null, durationMs?: number) => void;
+  applyFilmResult: (
+    code: string,
+    cues: CueDraft[] | null,
+    durationMs?: number,
+    multiScene?: { scenes?: ProjectScene[]; subtitles?: SubtitleLine[] },
+  ) => void;
   flushSelectedPrompts: () => void;
   requireApiReady: () => boolean;
   handleApiFailure: (error: unknown) => boolean;
@@ -64,14 +71,40 @@ export type FilmRun = {
 };
 
 export function createFilmRun(host: FilmRunHost): FilmRun {
-  function applyFilmResult(code: string, cues: CueDraft[] | null, durationMs?: number) {
+  function applyFilmResult(
+    code: string,
+    cues: CueDraft[] | null,
+    durationMs?: number,
+    multiScene?: { scenes?: ProjectScene[]; subtitles?: SubtitleLine[] },
+  ) {
     // 桌面 Rust 定稿后仍二次 finalize：引擎语法失败抛错，不落盘（见 AGENTS.md）。
+    if (multiScene?.scenes && multiScene.scenes.length > 0) {
+      const checkedScenes = multiScene.scenes.map((scene) => ({
+        ...scene,
+        code: scene.code.trim() ? finalizeModelCode(scene.code) : "",
+      }));
+      host.pushCodeHistory();
+      let nextProject = setScenes(host.getProject(), checkedScenes, true);
+      if (multiScene.subtitles) {
+        nextProject = setSubtitles(nextProject, multiScene.subtitles);
+      }
+      if (cues && cues.length > 0) nextProject = replaceCues(nextProject, cues);
+      host.setProject(nextProject);
+      const cueId = host.getCueId();
+      if (cueId && !host.getProject().cues.some((cue) => cue.id === cueId)) host.setCueId(null);
+      host.persist();
+      host.syncProject();
+      return;
+    }
     const prepared = finalizeModelCode(code);
     host.pushCodeHistory();
     host.setProject(setCode(host.getProject(), prepared));
     if (typeof durationMs === "number") {
       const next = setDuration(host.getProject(), durationMs);
       if (next.ok) host.setProject(next.project);
+    }
+    if (multiScene?.subtitles) {
+      host.setProject(setSubtitles(host.getProject(), multiScene.subtitles));
     }
     if (cues) host.setProject(replaceCues(host.getProject(), cues));
     const cueId = host.getCueId();
@@ -187,7 +220,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
       }, host.agentTools, processSink());
       if (!host.runState.isCurrent(token)) return;
-      applyFilmResult(result.code, result.cues, result.durationMs);
+      applyFilmResult(result.code, result.cues, result.durationMs, { scenes: result.scenes, subtitles: result.subtitles });
       host.setStatus(finishedStatus(result.mode, result.steps), "ok");
     } catch (error) {
       if (!host.runState.isCurrent(token)) return;

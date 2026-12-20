@@ -22,6 +22,21 @@ export type Clip = {
   prompt: string;
 };
 
+export type ProjectScene = {
+  id: string;
+  title: string;
+  durationMs: number;
+  code: string;
+};
+
+export type SubtitleLine = {
+  id: string;
+  sceneId?: string;
+  startMs: number;
+  endMs: number;
+  text: string;
+};
+
 export type ReferenceFileKind = "image" | "pdf" | "docx" | "text";
 
 export type ReferenceAttachment = {
@@ -53,6 +68,12 @@ export type Project = {
   breakpoints: Breakpoint[];
   clips: Clip[];
   skills: string[];
+  /** 多幕长片场景列表；省略或为空时视为经典单文件模式。 */
+  scenes?: ProjectScene[];
+  /** 独立字幕/旁白时间真值表（纯数据层）。 */
+  subtitles?: SubtitleLine[];
+  /** 预览、抓帧与导出时是否显示底部字幕条（默认 true）。 */
+  showSubtitles?: boolean;
 };
 
 export type GenerateRequest =
@@ -97,6 +118,9 @@ export type HostToPreview =
       timeMs: number;
       durationMs: number;
       code: string;
+      scenes?: ProjectScene[];
+      subtitles?: SubtitleLine[];
+      showSubtitles?: boolean;
     }
   | {
       type: "time";

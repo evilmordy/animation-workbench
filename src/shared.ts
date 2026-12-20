@@ -3,6 +3,12 @@
 export const MIN_GAP_MS = 250;
 export const MIN_DURATION_MS = 2_000;
 export const MAX_DURATION_MS = 180_000;
+export const MAX_SCENE_DURATION_MS = MAX_DURATION_MS;
+export const MAX_PROJECT_DURATION_MS = 3_600_000;
+export const MAX_SCENES = 60;
+export const MAX_SUBTITLES = 2_000;
+export const MAX_SCENE_TITLE = 48;
+export const MAX_SUBTITLE_TEXT = 300;
 export const DEFAULT_DURATION_MS = 12_000;
 export const MAX_BREAKPOINTS = 32;
 export const MAX_CUES = 16;

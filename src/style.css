@@ -3064,3 +3064,98 @@ textarea:focus-visible {
     max-height: 240px;
   }
 }
+
+
+/* 侧边栏分幕·字幕标签与舞台字幕控制 */
+.ws-tabs { display: inline-flex; gap: 2px; }
+.ws-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 3px 7px;
+  border-radius: 5px;
+}
+.ws-tab:hover { color: var(--ink); background: rgba(255, 255, 255, 0.06); }
+.ws-tab[aria-selected="true"] { color: var(--ink); background: rgba(255, 255, 255, 0.11); font-weight: 500; }
+.ws-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+.lf-pane { padding: 8px; gap: 10px; overflow-y: auto; }
+.lf-section { display: flex; flex-direction: column; gap: 6px; }
+.lf-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.lf-title { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 5px; }
+.lf-list { display: flex; flex-direction: column; gap: 4px; }
+.lf-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--well);
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+.lf-row:hover { border-color: var(--line); }
+.lf-row.active { border-color: var(--line-strong); background: rgba(255, 255, 255, 0.06); }
+.lf-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.lf-row-meta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.lf-row-del {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  padding: 0 3px;
+  font-size: 13px;
+  line-height: 1;
+}
+.lf-row-del:hover { color: var(--err); }
+.lf-sub-list { max-height: 280px; overflow-y: auto; }
+.lf-sub-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  background: var(--well);
+  border: 1px solid transparent;
+}
+.lf-sub-row:hover { border-color: var(--line); }
+.lf-sub-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; cursor: pointer; }
+.lf-sub-input {
+  width: 100%;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 5px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.lf-import-box { display: flex; flex-direction: column; gap: 6px; }
+.lf-import-text {
+  width: 100%;
+  resize: vertical;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.lf-import-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.lf-empty { font-size: 12px; color: var(--faint); padding: 4px 2px; margin: 0; }
+.scene-indicator {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subtitle-toggle[aria-pressed="true"] {
+  color: var(--ink);
+  border-color: var(--line-strong);
+  background: rgba(255, 255, 255, 0.08);
+}

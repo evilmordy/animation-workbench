@@ -1337,6 +1337,69 @@ await (async () => {
     }), { note: () => {}, round: () => {} });
     assert(!capText.includes("可直接调用 commit_draft 收尾"), "no hint when layout has issues: " + capText);
   });
+  await check("多幕长片闭环：set_script_plan -> 按 sceneId 逐幕 run_draft + commit_draft -> 自动定稿多幕与字幕", async () => {
+    const validSceneCode = (label: string) =>
+      `const box = document.createElement("div"); box.textContent = "${label}"; root.append(box); const tl = createTimeline(); tl.add(box, { opacity: [0, 1], duration: 800 }, 0); tl.add(box, { translateX: [0, 80], duration: 1200 }, duration - 1200); return tl;`;
+    const turns: TurnResult[] = [
+      {
+        content: "",
+        reasoning: "",
+        toolCalls: [
+          {
+            id: "sp1",
+            name: "set_script_plan",
+            arguments: JSON.stringify({
+              scenes: [
+                { id: "intro", title: "开场", lines: [{ text: "欢迎来到控制理论。", durationMs: 2500 }] },
+                { id: "step", title: "阶跃响应", lines: [{ text: "观察系统阶跃曲线。", durationMs: 3000 }] },
+              ],
+            }),
+          },
+        ],
+        notes: [], toolsDisabled: false, imagesDisabled: false,
+      },
+      {
+        content: "",
+        reasoning: "",
+        toolCalls: [{ id: "rd1", name: "run_draft", arguments: JSON.stringify({ sceneId: "intro", code: validSceneCode("开场") }) }],
+        notes: [], toolsDisabled: false, imagesDisabled: false,
+      },
+      {
+        content: "",
+        reasoning: "",
+        toolCalls: [{ id: "cm1", name: "commit_draft", arguments: JSON.stringify({ sceneId: "intro" }) }],
+        notes: [], toolsDisabled: false, imagesDisabled: false,
+      },
+      {
+        content: "",
+        reasoning: "",
+        toolCalls: [{ id: "rd2", name: "run_draft", arguments: JSON.stringify({ sceneId: "step", code: validSceneCode("阶跃") }) }],
+        notes: [], toolsDisabled: false, imagesDisabled: false,
+      },
+      {
+        content: "",
+        reasoning: "",
+        toolCalls: [{ id: "cm2", name: "commit_draft", arguments: JSON.stringify({ sceneId: "step" }) }],
+        notes: [], toolsDisabled: false, imagesDisabled: false,
+      },
+    ];
+    let idx = 0;
+    const res = await runAgent(
+      createInput(),
+      async () => turns[idx++]!,
+      [],
+      makeTools(),
+      { note: () => {}, round: () => {} },
+    );
+    assert(res.ok, "multi-scene agent run succeeds");
+    assert(Array.isArray(res.scenes) && res.scenes.length === 2, "returns 2 committed scenes");
+    assert(res.scenes![0]!.id === "intro" && res.scenes![1]!.id === "step", "scenes ordered per timetable");
+    assert(Array.isArray(res.subtitles) && res.subtitles.length === 2, "returns 2 subtitle lines");
+    assert(res.subtitles![0]!.text === "欢迎来到控制理论。" && res.subtitles![1]!.sceneId === "step", "subtitles bound to scenes");
+    assert(typeof res.durationMs === "number" && res.durationMs > 5000, "total duration reflects timetable");
+  });
+
 }
+
 
 console.log("harness-check ok");

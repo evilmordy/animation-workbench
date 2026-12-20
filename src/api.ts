@@ -1,6 +1,6 @@
 import type { SkillCatalog, SkillDetail, SkillInfo, SkillSource } from "./skills";
 import type { ModelRef } from "./providers";
-import type { CueDraft, GenerateRequest } from "./types";
+import type { CueDraft, GenerateRequest, ProjectScene, SubtitleLine } from "./types";
 import { invokeCommand, isDesktop, readFailure } from "./tauri";
 import { runAgent, type AgentTools, type ProcessSink } from "./agent";
 import { loadReasoningEffort } from "./storage";
@@ -61,6 +61,8 @@ export type FilmResult = {
   steps: number;
   mode: "create" | "revise" | "revise-clip";
   durationMs?: number;
+  scenes?: ProjectScene[];
+  subtitles?: SubtitleLine[];
 };
 
 function failureMessage(payload: unknown, fallback: string): ApiError {
@@ -448,6 +450,8 @@ export async function runFilmAgent(
     steps: result.steps,
     mode: result.mode,
     ...(typeof result.durationMs === "number" ? { durationMs: result.durationMs } : {}),
+    ...(result.scenes ? { scenes: result.scenes } : {}),
+    ...(result.subtitles ? { subtitles: result.subtitles } : {}),
   };
 }
 

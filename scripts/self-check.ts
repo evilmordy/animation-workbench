@@ -5,6 +5,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { finalizeModelCode, prepareSegmentCode } from "../src/film-code";
 import { buildFilmHtml } from "../src/export";
+import { buildMp4ExportPlan } from "../src/mp4-export";
+import { normalizeSegmentFrames } from "../server/mp4-export";
+import {
+  buildScriptTimetable,
+  formatSrt,
+  getActiveSubtitle,
+  parseMarkedScript,
+  parseSrt,
+  resolveSceneAt,
+} from "../src/subtitles";
 import { runFilmFixtures } from "../src/film-fixtures";
 import { timelineCoverageProblem } from "../src/timeline";
 import { parseTimeInput } from "../src/time";
@@ -1459,6 +1469,104 @@ assert(exported.includes("root.textContent"), "export code");
 
   const delCustom = await callSkills("DELETE", "/api/skills/test-neon-hud");
   assert(delCustom.status === 200, "delete custom skill succeeds");
+}
+
+
+{
+  // --- 多幕长片、独立字幕时间真值表、.srt 互转与分段 MP4 计划 ---
+  const marked = `<!-- step:1 开场引入 -->
+今天我们来拆解自动控制中的二阶系统。
+先看它的标准传递函数。
+
+<!-- step:2 阶跃响应 -->
+阻尼比决定了超调量与调节时间。
+`;
+  const parsedScript = parseMarkedScript(marked);
+  assert(parsedScript.length === 2, "parseMarkedScript detects 2 scenes");
+  assert(parsedScript[0]!.id === "scene-1" && parsedScript[0]!.title === "开场引入", "scene 1 id and title");
+  assert(parsedScript[0]!.lines.length === 2 && parsedScript[1]!.lines.length === 1, "lines grouped per scene");
+
+  // 真实 durationMs 优先于语速估算
+  const tt = buildScriptTimetable([
+    { id: "intro", title: "开场", lines: [{ text: "第一句", durationMs: 2500 }, { text: "第二句", durationMs: 3000 }] },
+    { id: "body", title: "核心", lines: [{ text: "第三句", durationMs: 4000 }] },
+  ]);
+  assert(tt.scenes.length === 2, "2 scenes in timetable");
+  assert(tt.subtitles.length === 3, "3 subtitles in timetable");
+  assert(tt.subtitles[0]!.startMs === 0 && tt.subtitles[0]!.endMs === 2500, "sub 1 exact timing");
+  assert(tt.subtitles[1]!.startMs === 2950 && tt.subtitles[1]!.endMs === 5950, "sub 2 includes 450ms line gap");
+  assert(tt.scenes[0]!.durationMs === 6800, "scene 1 includes 850ms scene gap");
+  assert(tt.scenes[1]!.startMs === 6800 && tt.subtitles[2]!.startMs === 6800 && tt.subtitles[2]!.endMs === 10800, "scene 2 aligned");
+  assert(tt.totalDurationMs === 10800, "total duration sums scenes");
+
+  // 30 分钟长片（15 幕 × 120s = 1,800,000ms）时间表与 parseProject 校验
+  const longScenesInput = Array.from({ length: 15 }, (_, i) => ({
+    id: `ch-${i + 1}`,
+    title: `第 ${i + 1} 章`,
+    minDurationMs: 120_000,
+    lines: [{ text: `这是第 ${i + 1} 章的讲解内容。`, durationMs: 5_000 }],
+  }));
+  const longTt = buildScriptTimetable(longScenesInput);
+  assert(longTt.totalDurationMs === 1_800_000, "30-minute timetable totals 1,800,000ms");
+
+  const longProjectRaw = {
+    ...createDefaultProject(),
+    durationMs: longTt.totalDurationMs,
+    scenes: longTt.scenes.map((s) => ({ id: s.id, title: s.title, durationMs: s.durationMs, code: "" })),
+    subtitles: longTt.subtitles,
+    showSubtitles: true,
+    cues: longTt.cues.map((c, i) => ({ id: `cue-${i}`, timeMs: c.timeMs, title: c.title })),
+  };
+  const parsedLong = parseProject(longProjectRaw);
+  assert(parsedLong !== null && parsedLong.durationMs === 1_800_000 && parsedLong.scenes?.length === 15, "parseProject accepts 30-min multi-scene project");
+
+  // 向后兼容：旧版无 scenes/subtitles 单文件项目照常解析，且超 180s 单文件仍被拒
+  const legacyOk = parseProject(createDefaultProject());
+  assert(legacyOk !== null && legacyOk.scenes === undefined && legacyOk.subtitles === undefined, "legacy v2 single-file project compatible");
+  assert(parseProject({ ...createDefaultProject(), durationMs: 200_000 }) === null, "single-file project still rejects > 180s");
+
+  // resolveSceneAt & getActiveSubtitle
+  const scenes3 = [
+    { id: "s1", title: "一", durationMs: 5000, code: "/*1*/" },
+    { id: "s2", title: "二", durationMs: 6000, code: "/*2*/" },
+    { id: "s3", title: "三", durationMs: 4000, code: "/*3*/" },
+  ];
+  const r0 = resolveSceneAt(scenes3, 0);
+  const r1 = resolveSceneAt(scenes3, 5000);
+  const r2 = resolveSceneAt(scenes3, 12500);
+  assert(r0?.scene.id === "s1" && r0.localMs === 0, "resolveSceneAt 0 -> s1@0");
+  assert(r1?.scene.id === "s2" && r1.localMs === 0, "resolveSceneAt 5000 -> s2@0");
+  assert(r2?.scene.id === "s3" && r2.localMs === 1500, "resolveSceneAt 12500 -> s3@1500");
+
+  assert(getActiveSubtitle(tt.subtitles, 1000)?.text === "第一句", "active subtitle at 1000ms");
+  assert(getActiveSubtitle(tt.subtitles, 2700) === null, "gap between lines has no subtitle");
+  assert(getActiveSubtitle(tt.subtitles, 7000)?.text === "第三句", "active subtitle in scene 2");
+
+  // .srt 格式化与解析往返
+  const srt = formatSrt(tt.subtitles);
+  assert(srt.includes("00:00:00,000 --> 00:00:02,500") && srt.includes("第三句"), "formatSrt valid timestamps and text");
+  const roundtrip = parseSrt(srt);
+  assert(roundtrip.length === 3 && roundtrip[2]!.startMs === 6800 && roundtrip[2]!.text === "第三句", "parseSrt roundtrip exact");
+
+  // 导出 HTML 嵌入多幕与字幕
+  const multiHtml = buildFilmHtml({
+    ...createDefaultProject(),
+    durationMs: 15_000,
+    scenes: scenes3,
+    subtitles: tt.subtitles,
+    showSubtitles: true,
+  });
+  assert(multiHtml.includes("const SCENES =") && multiHtml.includes("const SUBTITLES ="), "exported HTML embeds SCENES and SUBTITLES");
+  assert(multiHtml.includes("subtitle-toggle") && multiHtml.includes("第一句"), "exported HTML includes subtitle toggle and text");
+
+  // 分段 MP4 导出计划与 30 分钟帧数校验
+  const plan3 = buildMp4ExportPlan({ ...createDefaultProject(), durationMs: 15_000, scenes: scenes3 }, 30);
+  assert(plan3.length === 3 && plan3[0]!.frameCount === 150 && plan3[1]!.frameCount === 180 && plan3[2]!.frameCount === 120, "buildMp4ExportPlan splits by scene");
+  const plan30m = buildMp4ExportPlan(parsedLong!, 30);
+  const segFrames30m = plan30m.map((s) => s.frameCount);
+  const total30m = segFrames30m.reduce((a, b) => a + b, 0);
+  assert(total30m === 54_000 && segFrames30m.length === 15, "30-minute plan has 54,000 frames across 15 segments");
+  assert(normalizeSegmentFrames(total30m, segFrames30m).length === 15, "server normalizeSegmentFrames accepts 30-min multi-segment plan");
 }
 
 console.log("self-check ok");

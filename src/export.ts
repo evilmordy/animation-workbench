@@ -1,10 +1,26 @@
 import animeUmd from "./vendor/anime.umd.min.js?raw";
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./shared";
-import type { Project } from "./types";
+import { isMultiScene } from "./subtitles";
+import type { Project, ProjectScene, SubtitleLine } from "./types";
+
+function escapeInlineJson(value: unknown): string {
+  return JSON.stringify(value).replace(/<\//g, "<\\/");
+}
 
 export function buildFilmHtml(project: Project): string {
   const durationMs = Math.max(0, Math.round(project.durationMs));
-  const codeLiteral = JSON.stringify(project.code ?? "");
+  const scenes: ProjectScene[] = isMultiScene(project)
+    ? project.scenes!.map((scene) => ({
+        id: scene.id,
+        title: scene.title,
+        durationMs: Math.max(0, Math.round(scene.durationMs)),
+        code: scene.code ?? "",
+      }))
+    : [{ id: "main", title: "整片", durationMs, code: project.code ?? "" }];
+  const subtitles: SubtitleLine[] = Array.isArray(project.subtitles) ? project.subtitles : [];
+  const showSubtitles = project.showSubtitles !== false;
+  const scenesLiteral = escapeInlineJson(scenes);
+  const subtitlesLiteral = escapeInlineJson(subtitles);
   // Escape </script> so an adversarial/odd UMD never breaks out of the classic script tag.
   const runtime = String(animeUmd).replace(/<\/script/gi, "<\\/script");
   return `<!doctype html>
@@ -31,6 +47,7 @@ export function buildFilmHtml(project: Project): string {
         box-sizing: border-box;
       }
       #stage {
+        position: relative;
         width: ${STAGE_WIDTH}px;
         height: ${STAGE_HEIGHT}px;
         max-width: 100%;
@@ -54,6 +71,32 @@ export function buildFilmHtml(project: Project): string {
         padding: 24px;
         text-align: center;
         color: #ffb4a2;
+      }
+      .awb-subtitle-layer {
+        position: absolute;
+        left: 48px;
+        right: 48px;
+        bottom: 20px;
+        z-index: 9999;
+        display: flex;
+        justify-content: center;
+        pointer-events: none;
+      }
+      .awb-subtitle-layer[hidden] { display: none; }
+      .awb-subtitle-pill {
+        max-width: 840px;
+        padding: 8px 18px;
+        border-radius: 8px;
+        background: rgba(8, 10, 14, 0.78);
+        color: #f8fafc;
+        font-size: 20px;
+        line-height: 1.45;
+        font-weight: 500;
+        text-align: center;
+        white-space: pre-wrap;
+        word-break: break-word;
+        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+        border: 1px solid rgba(255, 255, 255, 0.1);
       }
       .controls {
         display: flex;
@@ -108,12 +151,27 @@ export function buildFilmHtml(project: Project): string {
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
       }
+      .rate[aria-pressed="true"] {
+        border-color: #8ab4f8;
+        color: #ffffff;
+      }
+      .scene-badge {
+        font-size: 12px;
+        color: #9aa0a6;
+        max-width: 180px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
       input[type="range"] { flex: 1; }
       .mono { font-variant-numeric: tabular-nums; min-width: 5.5em; }
     </style>
   </head>
   <body>
-    <div id="stage"></div>
+    <div id="stage">
+      <div id="scene-host" class="root"></div>
+      <div id="subtitle-layer" class="awb-subtitle-layer" hidden><div id="subtitle-pill" class="awb-subtitle-pill"></div></div>
+    </div>
     <div class="controls">
       <div class="transport" role="group" aria-label="播放控制">
         <button id="jump-start" class="icon-btn" type="button" title="跳到片头（Home）" aria-label="跳到片头（Home）">
@@ -134,6 +192,8 @@ export function buildFilmHtml(project: Project): string {
         </button>
       </div>
       <button id="rate" class="rate" type="button" title="倍速 1×，点击或按 \\ 切换 0.5× / 1× / 2×" aria-label="倍速 1×">1×</button>
+      ${subtitles.length > 0 ? `<button id="subtitle-toggle" class="rate" type="button" aria-pressed="${showSubtitles ? "true" : "false"}" title="切换字幕显示">字幕</button>` : ""}
+      ${scenes.length > 1 ? `<span id="scene-badge" class="scene-badge"></span>` : ""}
       <input id="seek" type="range" min="0" max="${durationMs}" value="0" step="1" />
       <span id="time" class="mono">0:00.0</span>
     </div>
@@ -144,8 +204,15 @@ ${runtime}
       const { animate, createTimeline, stagger } = globalThis.anime;
 
       const durationMs = ${durationMs};
-      const code = ${codeLiteral};
-      const stage = document.getElementById("stage");
+      const SCENES = ${scenesLiteral};
+      const SUBTITLES = ${subtitlesLiteral};
+      let showSubtitles = ${showSubtitles ? "true" : "false"};
+
+      const sceneHost = document.getElementById("scene-host");
+      const subtitleLayer = document.getElementById("subtitle-layer");
+      const subtitlePill = document.getElementById("subtitle-pill");
+      const subtitleToggle = document.getElementById("subtitle-toggle");
+      const sceneBadge = document.getElementById("scene-badge");
       const playButton = document.getElementById("play");
       const playIcon = playButton.querySelector(".icon-play");
       const pauseIcon = playButton.querySelector(".icon-pause");
@@ -153,7 +220,7 @@ ${runtime}
       const prevBreakpointButton = document.getElementById("prev-breakpoint");
       const nextBreakpointButton = document.getElementById("next-breakpoint");
       const jumpEndButton = document.getElementById("jump-end");
-      const breakpoints = ${JSON.stringify(
+      const breakpoints = ${escapeInlineJson(
         [...(project.breakpoints ?? [])].map((point) => Math.round(point.timeMs)).filter((t) => Number.isFinite(t)).sort((a, b) => a - b),
       )};
       const rateButton = document.getElementById("rate");
@@ -162,6 +229,16 @@ ${runtime}
       const STEP_LARGE_MS = 1000;
       const seekInput = document.getElementById("seek");
       const timeLabel = document.getElementById("time");
+
+      const offsets = [];
+      let cursor = 0;
+      for (let i = 0; i < SCENES.length; i += 1) {
+        const sc = SCENES[i];
+        const startMs = cursor;
+        const endMs = startMs + Math.max(0, Math.round(sc.durationMs || 0));
+        offsets.push({ index: i, scene: sc, startMs, endMs });
+        cursor = endMs;
+      }
 
       function formatTime(ms) {
         const total = Math.max(0, Math.round(ms));
@@ -172,11 +249,11 @@ ${runtime}
       }
 
       function showNote(message) {
-        stage.replaceChildren();
+        sceneHost.replaceChildren();
         const note = document.createElement("p");
         note.className = "note";
         note.textContent = message;
-        stage.append(note);
+        sceneHost.append(note);
       }
 
       function remember(created, value) {
@@ -191,10 +268,14 @@ ${runtime}
         created.push(value);
       }
 
-      function mount(codeText) {
+      function mountScene(scene) {
         const root = document.createElement("div");
         root.className = "root";
-        stage.replaceChildren(root);
+        sceneHost.replaceChildren(root);
+        if (!scene.code || !scene.code.trim()) {
+          showNote("当前幕还没有成片代码");
+          return () => {};
+        }
         const created = [];
         const animateTracked = (targets, parameters) => {
           const animation = animate(targets, { ...parameters, autoplay: false });
@@ -214,21 +295,84 @@ ${runtime}
           "animate",
           "createTimeline",
           "stagger",
-          '"use strict";\\n' + codeText,
+          '"use strict";\n' + scene.code,
         );
-        remember(created, fn(root, durationMs, animateTracked, timelineTracked, stagger));
+        remember(created, fn(root, scene.durationMs, animateTracked, timelineTracked, stagger));
         return (ms) => {
-          const time = Math.max(0, Math.min(durationMs, ms));
+          const time = Math.max(0, Math.min(scene.durationMs, ms));
           for (const item of created) item.seek(time, true);
         };
       }
 
-      let seek = () => {};
+      function resolveScene(ms) {
+        const clamped = Math.max(0, ms);
+        for (let i = 0; i < offsets.length; i += 1) {
+          const entry = offsets[i];
+          if (clamped < entry.endMs || i === offsets.length - 1) {
+            return { entry, localMs: Math.max(0, Math.min(entry.scene.durationMs, clamped - entry.startMs)) };
+          }
+        }
+        return null;
+      }
+
+      function findSubtitle(ms) {
+        if (!showSubtitles || SUBTITLES.length === 0) return null;
+        let lo = 0;
+        let hi = SUBTITLES.length - 1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const item = SUBTITLES[mid];
+          if (ms < item.startMs) hi = mid - 1;
+          else if (ms >= item.endMs) lo = mid + 1;
+          else return item.text;
+        }
+        return null;
+      }
+
+      let activeSceneId = null;
+      let activeSeek = () => {};
       let playing = false;
       let playhead = 0;
       let last = 0;
       let raf = 0;
       let rate = 1;
+
+      function seek(ms) {
+        if (!animate || !createTimeline || !stagger) {
+          showNote("缺少 anime.js 运行时");
+          return;
+        }
+        const resolved = resolveScene(ms);
+        if (resolved) {
+          if (activeSceneId !== resolved.entry.scene.id) {
+            activeSceneId = resolved.entry.scene.id;
+            try {
+              activeSeek = mountScene(resolved.entry.scene);
+            } catch (error) {
+              activeSeek = () => {};
+              showNote(error instanceof Error ? error.message : "运行失败");
+            }
+          }
+          if (sceneBadge) {
+            sceneBadge.textContent = (resolved.entry.index + 1) + "/" + offsets.length + " · " + resolved.entry.scene.title;
+          }
+          activeSeek(resolved.localMs);
+        }
+        const sub = findSubtitle(ms);
+        if (sub) {
+          subtitlePill.textContent = sub;
+          subtitleLayer.hidden = false;
+        } else {
+          subtitlePill.textContent = "";
+          subtitleLayer.hidden = true;
+        }
+      }
+
+      window.__awbSeek = (ms) => {
+        stop();
+        playhead = Math.max(0, Math.min(durationMs, Number(ms) || 0));
+        paint();
+      };
 
       function paint() {
         seekInput.value = String(playhead);
@@ -302,13 +446,6 @@ ${runtime}
         raf = requestAnimationFrame(tick);
       }
 
-      try {
-        if (!code.trim()) showNote("还没有成片代码");
-        else if (!animate || !createTimeline || !stagger) showNote("缺少 anime.js 运行时");
-        else seek = mount(code);
-      } catch (error) {
-        showNote(error instanceof Error ? error.message : "运行失败");
-      }
       paint();
 
       function togglePlay() {
@@ -323,7 +460,6 @@ ${runtime}
         raf = requestAnimationFrame(tick);
       }
 
-      /** 键盘 ← / → 步进是绝对时间，不受倍速影响；播放中步进先暂停。 */
       function stepBy(direction, large) {
         const step = large ? STEP_LARGE_MS : STEP_MS;
         jumpTo(playhead + direction * step);
@@ -334,7 +470,7 @@ ${runtime}
         rate = RATES[(index + 1) % RATES.length];
         const label = rate + "×";
         rateButton.textContent = label;
-        rateButton.title = "倍速 " + label + "，点击或按 \\\\ 切换 0.5× / 1× / 2×";
+        rateButton.title = "倍速 " + label + "，点击或按 \\ 切换 0.5× / 1× / 2×";
         rateButton.setAttribute("aria-label", "倍速 " + label);
       }
 
@@ -360,6 +496,13 @@ ${runtime}
         if (target !== null) jumpTo(target);
       });
       rateButton.addEventListener("click", cycleRate);
+      if (subtitleToggle) {
+        subtitleToggle.addEventListener("click", () => {
+          showSubtitles = !showSubtitles;
+          subtitleToggle.setAttribute("aria-pressed", showSubtitles ? "true" : "false");
+          paint();
+        });
+      }
       seekInput.addEventListener("input", () => {
         stop();
         playhead = Number(seekInput.value) || 0;

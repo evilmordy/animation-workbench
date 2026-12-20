@@ -10,7 +10,7 @@ import {
   REVISE_NEAR_MS,
   timelineCoverageProblem,
 } from "./timeline";
-import type { CueDraft, GenerateRequest } from "./types";
+import type { CueDraft, GenerateRequest, ProjectScene, SubtitleLine } from "./types";
 
 export const MAX_HARNESS_STEPS = 4;
 
@@ -29,6 +29,8 @@ export type HarnessResult =
       steps: number;
       mode: GenerateRequest["mode"];
       durationMs?: number;
+      scenes?: ProjectScene[];
+      subtitles?: SubtitleLine[];
     }
   | {
       ok: false;

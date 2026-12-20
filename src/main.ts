@@ -19,8 +19,23 @@ import {
   setCode,
   setDuration,
   setDurationAuto,
+  addScene,
+  removeScene,
+  setScenes,
+  setShowSubtitles,
   setSkills,
+  setSubtitles,
 } from "./model";
+import {
+  buildScriptTimetable,
+  formatSrt,
+  hasRenderableFilm,
+  isMultiScene,
+  parseMarkedScript,
+  parseSrt,
+  resolveSceneAt,
+  sceneTimeOffsets,
+} from "./subtitles";
 import { createCodeHistory, createSaveState, shouldWarnBeforeLeave, type CodeSnapshot } from "./editor-state";
 import { buildFilmHtml } from "./export";
 import { exportProjectMp4 } from "./mp4-export";
@@ -134,6 +149,23 @@ const saveAsButton = byId<HTMLButtonElement>("save-project-as");
 const exportMp4Button = byId<HTMLButtonElement>("export-mp4");
 const cancelExportButton = byId<HTMLButtonElement>("cancel-export");
 const exportButton = byId<HTMLButtonElement>("export-film");
+const exportSrtButton = byId<HTMLButtonElement>("export-srt");
+const subtitleToggleButton = byId<HTMLButtonElement>("subtitle-toggle");
+const sceneIndicator = byId<HTMLSpanElement>("scene-indicator");
+const sidebarTabFiles = byId<HTMLButtonElement>("sidebar-tab-files");
+const sidebarTabChapters = byId<HTMLButtonElement>("sidebar-tab-chapters");
+const wsFilesPane = byId<HTMLElement>("ws-files-pane");
+const wsChaptersPane = byId<HTMLElement>("ws-chapters-pane");
+const lfSceneCount = byId<HTMLSpanElement>("lf-scene-count");
+const lfSceneList = byId<HTMLElement>("lf-scene-list");
+const lfAddSceneButton = byId<HTMLButtonElement>("lf-add-scene");
+const lfSubCount = byId<HTMLSpanElement>("lf-sub-count");
+const lfSubList = byId<HTMLElement>("lf-sub-list");
+const lfImportToggle = byId<HTMLButtonElement>("lf-import-toggle");
+const lfImportBox = byId<HTMLElement>("lf-import-box");
+const lfImportText = byId<HTMLTextAreaElement>("lf-import-text");
+const lfImportApply = byId<HTMLButtonElement>("lf-import-apply");
+const lfImportCancel = byId<HTMLButtonElement>("lf-import-cancel");
 
 const desktop = isDesktop();
 let desktopReady = !desktop;
@@ -348,7 +380,13 @@ function post(message: HostToPreview): boolean {
 }
 
 function sendFilm(force = false) {
-  const payload = JSON.stringify({ code: project.code, durationMs: project.durationMs });
+  const payload = JSON.stringify({
+    code: project.code,
+    durationMs: project.durationMs,
+    scenes: project.scenes ?? null,
+    subtitles: project.subtitles ?? null,
+    showSubtitles: project.showSubtitles !== false,
+  });
   if (!force && payload === lastFilm) return;
   const nextRevision = revision + 1;
   clearPreviewError();
@@ -358,6 +396,9 @@ function sendFilm(force = false) {
     timeMs: playheadMs,
     durationMs: project.durationMs,
     code: project.code,
+    ...(project.scenes ? { scenes: project.scenes } : {}),
+    ...(project.subtitles ? { subtitles: project.subtitles } : {}),
+    showSubtitles: project.showSubtitles !== false,
   });
   if (!sent) return;
   revision = nextRevision;
@@ -394,16 +435,136 @@ function syncPlayhead() {
   playButton.title = playTip;
   playButton.dataset.tip = playTip;
   paintJumpButtons();
+  if (isMultiScene(project)) {
+    const active = resolveSceneAt(project.scenes!, playheadMs);
+    sceneIndicator.hidden = !active;
+    if (active) sceneIndicator.textContent = `第 ${active.index + 1}/${project.scenes!.length} 幕 · ${active.scene.title}`;
+  }
   sendTime();
 }
 
-function syncDurationControls() {
-  durationModeSelect.value = project.durationAuto ? "auto" : "manual";
-  durationInput.disabled = project.durationAuto;
-  durationUnit.textContent = project.durationAuto ? "Auto" : "秒";
-  if (document.activeElement !== durationInput) {
-    durationInput.value = String(project.durationMs / 1000);
+function paintLongFilmControls() {
+  const scenes = project.scenes ?? [];
+  const subs = project.subtitles ?? [];
+  const showSubs = project.showSubtitles !== false;
+
+  exportSrtButton.hidden = subs.length === 0;
+  subtitleToggleButton.hidden = subs.length === 0;
+  subtitleToggleButton.setAttribute("aria-pressed", showSubs ? "true" : "false");
+
+  if (scenes.length > 0) {
+    const active = resolveSceneAt(scenes, playheadMs);
+    sceneIndicator.hidden = !active;
+    if (active) sceneIndicator.textContent = `第 ${active.index + 1}/${scenes.length} 幕 · ${active.scene.title}`;
+  } else {
+    sceneIndicator.hidden = true;
+    sceneIndicator.textContent = "";
   }
+
+  lfSceneCount.textContent = String(scenes.length);
+  lfSceneList.replaceChildren();
+  if (scenes.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "lf-empty";
+    empty.textContent = "当前为单文件短片，添加幕或导入分幕讲稿即可升级为长片。";
+    lfSceneList.append(empty);
+  } else {
+    const offsets = sceneTimeOffsets(scenes);
+    const active = resolveSceneAt(scenes, playheadMs);
+    for (const entry of offsets) {
+      const row = document.createElement("div");
+      row.className = "lf-row" + (active && active.scene.id === entry.scene.id ? " active" : "");
+      const title = document.createElement("span");
+      title.className = "lf-row-title";
+      title.textContent = `${entry.index + 1}. ${entry.scene.title}`;
+      const meta = document.createElement("span");
+      meta.className = "lf-row-meta";
+      meta.textContent = `${Math.round(entry.scene.durationMs / 1000)}s`;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "lf-row-del";
+      del.title = "删除该幕";
+      del.textContent = "×";
+      del.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        project = removeScene(project, entry.scene.id);
+        persist();
+        syncProject();
+      });
+      row.addEventListener("click", () => {
+        stop();
+        playheadMs = entry.startMs;
+        syncPlayhead();
+        paintLongFilmControls();
+      });
+      row.append(title, meta, del);
+      lfSceneList.append(row);
+    }
+  }
+
+  lfSubCount.textContent = String(subs.length);
+  lfSubList.replaceChildren();
+  if (subs.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "lf-empty";
+    empty.textContent = "暂无独立字幕。可点击上方「导入讲稿/SRT」生成时间真值表。";
+    lfSubList.append(empty);
+  } else {
+    for (const line of subs) {
+      const row = document.createElement("div");
+      row.className = "lf-sub-row";
+      const meta = document.createElement("div");
+      meta.className = "lf-sub-meta";
+      const ts = document.createElement("span");
+      ts.textContent = `${formatTime(line.startMs)} → ${formatTime(line.endMs)}`;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "lf-row-del";
+      del.title = "删除字幕句";
+      del.textContent = "×";
+      del.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        project = setSubtitles(project, subs.filter((s) => s.id !== line.id));
+        persist();
+        syncProject();
+      });
+      meta.addEventListener("click", () => {
+        stop();
+        playheadMs = line.startMs + 10;
+        syncPlayhead();
+      });
+      meta.append(ts, del);
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "lf-sub-input";
+      input.value = line.text;
+      input.addEventListener("change", () => {
+        const text = input.value.trim();
+        if (!text) return;
+        project = setSubtitles(
+          project,
+          (project.subtitles ?? []).map((s) => (s.id === line.id ? { ...s, text } : s)),
+        );
+        persist();
+        syncProject();
+      });
+      row.append(meta, input);
+      lfSubList.append(row);
+    }
+  }
+}
+
+function syncDurationControls() {
+  const multi = isMultiScene(project);
+  durationModeSelect.value = project.durationAuto ? "auto" : "manual";
+  durationModeSelect.disabled = multi;
+  durationInput.max = multi ? "3600" : "180";
+  durationInput.disabled = multi || project.durationAuto;
+  durationUnit.textContent = multi ? "秒（分幕汇总）" : project.durationAuto ? "Auto" : "秒";
+  if (document.activeElement !== durationInput) {
+    durationInput.value = String(Math.round((project.durationMs / 1000) * 10) / 10);
+  }
+  paintLongFilmControls();
 }
 
 function syncProject() {
@@ -1226,7 +1387,7 @@ let mp4Abort: AbortController | null = null;
 
 async function onExportMp4() {
   if (mp4Abort) return;
-  if (!project.code.trim()) {
+  if (!hasRenderableFilm(project)) {
     setStatus("还没有成片代码", "error");
     return;
   }
@@ -1243,9 +1404,10 @@ async function onExportMp4() {
     if (desktop) await flushDesktopSave();
     const res = await exportProjectMp4(project, {
       signal: controller.signal,
-      onProgress: (pct, frame, total) => {
+      onProgress: (pct, frame, total, detail) => {
         exportMp4Button.textContent = `导出 MP4 ${pct}%`;
-        setStatus(`正在导出 MP4（${pct}% · ${frame}/${total} 帧）…`, "info");
+        const segNote = detail && detail.segmentCount > 1 ? ` · 第 ${detail.segmentIndex}/${detail.segmentCount} 段（${detail.segmentTitle}）` : "";
+        setStatus(`正在导出 MP4（${pct}% · ${frame}/${total} 帧${segNote}）…`, "info");
       },
     });
     if (res.kind === "cancelled") {
@@ -1272,9 +1434,101 @@ async function onExportMp4() {
   }
 }
 
+function onExportSrt() {
+  const subs = project.subtitles ?? [];
+  if (subs.length === 0) {
+    setStatus("当前没有可导出的字幕", "error");
+    return;
+  }
+  const srt = formatSrt(subs);
+  const blob = new Blob([srt], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "subtitles.srt";
+  document.body.append(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  setStatus(`已导出字幕（subtitles.srt · ${subs.length} 句）`, "ok");
+}
+
+function setSidebarTab(tab: "files" | "chapters") {
+  const isFiles = tab === "files";
+  sidebarTabFiles.setAttribute("aria-selected", isFiles ? "true" : "false");
+  sidebarTabChapters.setAttribute("aria-selected", isFiles ? "false" : "true");
+  wsFilesPane.hidden = !isFiles;
+  wsChaptersPane.hidden = isFiles;
+}
+
+sidebarTabFiles.addEventListener("click", () => setSidebarTab("files"));
+sidebarTabChapters.addEventListener("click", () => setSidebarTab("chapters"));
+
+subtitleToggleButton.addEventListener("click", () => {
+  project = setShowSubtitles(project, !(project.showSubtitles !== false));
+  persist();
+  syncProject();
+});
+
+exportSrtButton.addEventListener("click", onExportSrt);
+
+lfAddSceneButton.addEventListener("click", () => {
+  project = addScene(project);
+  persist();
+  syncProject();
+  setStatus(`已添加分幕（共 ${project.scenes?.length ?? 0} 幕）`, "ok");
+});
+
+lfImportToggle.addEventListener("click", () => {
+  lfImportBox.hidden = !lfImportBox.hidden;
+  if (!lfImportBox.hidden) lfImportText.focus();
+});
+
+lfImportCancel.addEventListener("click", () => {
+  lfImportBox.hidden = true;
+});
+
+lfImportApply.addEventListener("click", () => {
+  const raw = lfImportText.value.trim();
+  if (!raw) {
+    setStatus("请先粘贴讲稿或 SRT 字幕内容", "error");
+    return;
+  }
+  try {
+    if (/-->/.test(raw)) {
+      const subs = parseSrt(raw);
+      if (subs.length === 0) throw new Error("未解析到有效的 SRT 字幕");
+      project = setSubtitles(project, subs);
+      lfImportBox.hidden = true;
+      lfImportText.value = "";
+      persist();
+      syncProject();
+      setStatus(`已导入 ${subs.length} 句 SRT 字幕`, "ok");
+      return;
+    }
+    const parsedScenes = parseMarkedScript(raw);
+    const timetable = buildScriptTimetable(parsedScenes);
+    const existingById = new Map((project.scenes ?? []).map((s) => [s.id, s]));
+    const nextScenes = timetable.scenes.map((s) => ({
+      id: s.id,
+      title: s.title,
+      durationMs: s.durationMs,
+      code: existingById.get(s.id)?.code ?? "",
+    }));
+    project = setSubtitles(setScenes(project, nextScenes, true), timetable.subtitles);
+    lfImportBox.hidden = true;
+    lfImportText.value = "";
+    persist();
+    syncProject();
+    setStatus(`已生成时间真值表（${nextScenes.length} 幕 · ${timetable.subtitles.length} 句字幕）`, "ok");
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "导入失败", "error");
+  }
+});
+
 async function onExportFilm() {
   if (exportButton.disabled) return;
-  if (!project.code.trim()) {
+  if (!hasRenderableFilm(project)) {
     setStatus("还没有成片代码", "error");
     return;
   }

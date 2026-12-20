@@ -764,7 +764,8 @@ mod storyboard_tool_tests {
     fn agent_tools_includes_plan_storyboard() {
         let tools = agent_tools();
         let arr = tools.as_array().expect("tools array");
-        assert_eq!(arr.len(), 10);
+        assert_eq!(arr.len(), 11);
+        assert!(arr.iter().any(|t| t["function"]["name"] == "set_script_plan"));
         assert!(arr.iter().any(|t| t["function"]["name"] == "commit_draft"));
         let names: Vec<&str> = arr
             .iter()

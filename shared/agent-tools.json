@@ -133,6 +133,74 @@
   {
     "type": "function",
     "function": {
+      "name": "set_script_plan",
+      "description": "制作 2 分钟以上长片或带字幕的多幕课程动画时，先提交分幕讲稿/字幕列表。宿主会自动按语速（或每句自带的 durationMs）计算唯一时间真值表（每幕起止、每幕时长、每句字幕 startMs/endMs），无需手算秒数。提交后请按 sceneId 逐幕调用 run_draft / inspect_layout / capture_frames / commit_draft 完成各幕。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "scenes": {
+            "type": "array",
+            "description": "按顺序排列的分幕列表（1–60 幕，单幕时长不超过 180 秒，总片最长 60 分钟）",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "可选幕 ID，如 scene-1"
+                },
+                "title": {
+                  "type": "string",
+                  "description": "幕标题（如：开场与问题引入）"
+                },
+                "minDurationMs": {
+                  "type": "number",
+                  "description": "可选该幕最小时长（毫秒，默认 2000）"
+                },
+                "lines": {
+                  "type": "array",
+                  "description": "该幕的旁白/字幕句列表（一行一句）",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "description": "字幕/讲稿文本"
+                      },
+                      "durationMs": {
+                        "type": "number",
+                        "description": "可选真实朗读时长（毫秒）；省略时由宿主按语速估算"
+                      }
+                    },
+                    "required": [
+                      "text"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "title",
+                "lines"
+              ]
+            }
+          },
+          "lineGapMs": {
+            "type": "number",
+            "description": "句间停顿毫秒（默认 450）"
+          },
+          "sceneGapMs": {
+            "type": "number",
+            "description": "幕间停顿毫秒（默认 850）"
+          }
+        },
+        "required": [
+          "scenes"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
       "name": "run_draft",
       "description": "把草稿代码（或基于当前代码/最新草稿的 SEARCH/REPLACE 补丁）放进隔离环境试跑，并运行语法、禁库与时间轴覆盖校验；绝不覆盖用户当前成片。试跑通过后会暂存为 draft 并附带关键时刻的 layoutCheck 摘要，供后续 inspect_layout 和 capture_frames 检查。",
       "parameters": {
@@ -168,6 +236,10 @@
               ]
             },
             "description": "可选参考分割列表，用于一并检查时间轴与分割覆盖"
+          },
+          "sceneId": {
+            "type": "string",
+            "description": "多幕长片模式下指定目标幕 ID（来自 set_script_plan）；单文件短片留空。"
           }
         }
       }
@@ -203,6 +275,10 @@
           "summary": {
             "type": "string",
             "description": "可选：一句定稿说明"
+          },
+          "sceneId": {
+            "type": "string",
+            "description": "多幕长片模式下指定目标幕 ID（来自 set_script_plan）；单文件短片留空。"
           }
         }
       }
@@ -230,6 +306,10 @@
               "draft"
             ],
             "description": "检查对象：current 表示用户当前成片，draft 表示最近一次 run_draft 暂存的草稿。省略时若已有 draft 则默认 draft，否则为 current。"
+          },
+          "sceneId": {
+            "type": "string",
+            "description": "多幕长片模式下指定目标幕 ID（来自 set_script_plan）；单文件短片留空。"
           }
         },
         "required": [
@@ -260,6 +340,10 @@
               "draft"
             ],
             "description": "截图对象：current 表示用户当前成片，draft 表示最近一次 run_draft 暂存的草稿。省略时若已有 draft 则默认 draft，否则为 current。"
+          },
+          "sceneId": {
+            "type": "string",
+            "description": "多幕长片模式下指定目标幕 ID（来自 set_script_plan）；单文件短片留空。"
           }
         },
         "required": [

@@ -24,8 +24,9 @@ import { applyPatches, parsePatches, scopeProblem, shellProblem } from "./patch"
 import { MAX_CUE_TITLE, MAX_CUES, MAX_DURATION_MS, MIN_DURATION_MS, STAGE_HEIGHT, STAGE_WIDTH, codePointSlice } from "./shared";
 import type { SkillCatalog, SkillText } from "./skills";
 import { alignCuesWithStoryboard, summarizeLayoutFrames, validateStoryboard, type StoryboardPlan } from "./storyboard";
+import { buildScriptTimetable, type ScriptSceneInput, type ScriptTimetable } from "./subtitles";
 import { outsideWindowTimelineProblem, timelineCoverageProblem } from "./timeline";
-import type { CueDraft, GenerateRequest } from "./types";
+import type { CueDraft, GenerateRequest, ProjectScene } from "./types";
 
 export type { CapturedFrame, DraftTrialResult, LayoutFrameReport };
 
@@ -95,6 +96,12 @@ type SessionDraft = {
 type SessionStoryboard = {
   plan: StoryboardPlan;
   recommendedCheckTimesMs: number[];
+};
+
+type MultiSceneSession = {
+  scriptPlan: ScriptTimetable | null;
+  sceneDrafts: Map<string, SessionDraft>;
+  committedScenes: Map<string, ProjectScene>;
 };
 
 function observation(problem: string, draftReady: boolean, toolsEnabled: boolean): string {
@@ -170,11 +177,30 @@ function readDraftCues(value: unknown): CueDraft[] | null {
   return cues;
 }
 
+function readSceneId(record: Record<string, unknown>): string {
+  return typeof record.sceneId === "string" ? record.sceneId.trim() : "";
+}
+
 function resolveTarget(
   record: Record<string, unknown>,
   draft: SessionDraft | null,
+  multi: MultiSceneSession,
   tools: AgentTools,
-): { ok: true; target: "current" | "draft"; code: string; durationMs: number } | { ok: false; message: string } {
+): { ok: true; target: "current" | "draft"; code: string; durationMs: number; sceneId?: string } | { ok: false; message: string } {
+  const sceneId = readSceneId(record);
+  if (sceneId) {
+    const sceneDraft = multi.sceneDrafts.get(sceneId) ?? null;
+    const committed = multi.committedScenes.get(sceneId) ?? null;
+    const requested = record.target === "current" || record.target === "draft" ? record.target : sceneDraft ? "draft" : "current";
+    if (requested === "draft") {
+      if (!sceneDraft) return { ok: false, message: `幕 ${sceneId} 还没有试跑通过的草稿，请先调用 run_draft({ sceneId: "${sceneId}", ... })。` };
+      return { ok: true, target: "draft", code: sceneDraft.code, durationMs: sceneDraft.durationMs, sceneId };
+    }
+    if (committed) {
+      return { ok: true, target: "current", code: committed.code, durationMs: committed.durationMs, sceneId };
+    }
+    return { ok: false, message: `幕 ${sceneId} 尚未定稿。` };
+  }
   const requested = record.target === "current" || record.target === "draft" ? record.target : draft ? "draft" : "current";
   if (requested === "draft") {
     if (!draft) return { ok: false, message: "还没有试跑通过的草稿，请先调用 run_draft。" };
@@ -188,6 +214,9 @@ type ToolOutcome = {
   images: { timeMs: number; png: string }[];
   entry: ProcessToolEntry;
   nextDraft?: SessionDraft;
+  nextSceneDraft?: { sceneId: string; draft: SessionDraft };
+  nextScriptPlan?: ScriptTimetable;
+  committedScene?: ProjectScene;
   nextStoryboard?: SessionStoryboard;
   commit?: Extract<HarnessResult, { ok: true }>;
   /** run_draft 的结果状态，供无进展检测使用。problems 越小越好。 */
@@ -204,9 +233,47 @@ async function runTool(
   tools: AgentTools,
   draft: SessionDraft | null,
   storyboard: SessionStoryboard | null,
+  multi: MultiSceneSession,
   imagesAllowed: boolean,
 ): Promise<ToolOutcome> {
   const record = parseJsonArgs(call.arguments);
+
+  if (call.name === "set_script_plan") {
+    const rawScenes = Array.isArray(record.scenes) ? (record.scenes as ScriptSceneInput[]) : [];
+    const lineGapMs = typeof record.lineGapMs === "number" && Number.isFinite(record.lineGapMs) ? record.lineGapMs : undefined;
+    const sceneGapMs = typeof record.sceneGapMs === "number" && Number.isFinite(record.sceneGapMs) ? record.sceneGapMs : undefined;
+    try {
+      const timetable = buildScriptTimetable(rawScenes, { lineGapMs, sceneGapMs });
+      return {
+        text: JSON.stringify(
+          {
+            ok: true,
+            totalDurationMs: timetable.totalDurationMs,
+            sceneCount: timetable.scenes.length,
+            subtitleCount: timetable.subtitles.length,
+            scenes: timetable.scenes,
+            note: "时间真值表已锁定。请按 sceneId 逐幕编写单幕代码：run_draft({ sceneId, code }) -> inspect_layout / capture_frames({ sceneId, target: 'draft' }) -> commit_draft({ sceneId })，全部幕定稿后自动完成整片。",
+          },
+          null,
+          2,
+        ),
+        images: [],
+        entry: {
+          name: call.name,
+          status: "ok",
+          summary: `已生成分幕时间表（${timetable.scenes.length} 幕 · ${timetable.subtitles.length} 句字幕 · ${Math.round(timetable.totalDurationMs / 1000)}s）`,
+        },
+        nextScriptPlan: timetable,
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "分幕讲稿校验失败";
+      return {
+        text: JSON.stringify({ ok: false, error: msg }, null, 2),
+        images: [],
+        entry: { name: call.name, status: "warn", summary: msg },
+      };
+    }
+  }
 
   if (call.name === "plan_storyboard") {
     const validated = validateStoryboard(record, {
@@ -388,6 +455,9 @@ async function runTool(
   }
 
   if (call.name === "run_draft") {
+    const sceneId = readSceneId(record);
+    const plannedScene = sceneId ? multi.scriptPlan?.scenes.find((s) => s.id === sceneId) ?? null : null;
+    const activeSceneDraft = sceneId ? multi.sceneDrafts.get(sceneId) ?? null : null;
     const validationErrors: string[] = [];
     const warnings: string[] = [];
     const rawPatch = typeof record.patch === "string" ? record.patch.trim() : "";
@@ -397,9 +467,21 @@ async function runTool(
       ? Math.round(record.durationMs)
       : null;
     const autoCreate = input.mode === "create" && input.durationAuto === true;
-    let effectiveDuration = input.durationMs;
-    const inheritedDuration = draft?.durationMs ?? storyboard?.plan.totalDurationMs ?? null;
-    if (autoCreate) {
+    let effectiveDuration = plannedScene?.durationMs ?? input.durationMs;
+    const inheritedDuration = (sceneId ? activeSceneDraft?.durationMs : draft?.durationMs) ?? storyboard?.plan.totalDurationMs ?? null;
+    if (sceneId) {
+      if (multi.scriptPlan && !plannedScene) {
+        return {
+          text: JSON.stringify({ ok: false, savedAsDraft: false, validationErrors: [`未知 sceneId：${sceneId}，请使用 set_script_plan 返回的幕 ID。`] }, null, 2),
+          images: [],
+          entry: { name: call.name, status: "error", summary: `未知幕 ID：${sceneId}` },
+          draftStatus: { passed: false, problems: DRAFT_FAIL_PROBLEMS, signature: `unknown-scene:${sceneId}` },
+        };
+      }
+      if (!plannedScene && reqDuration !== null && reqDuration >= MIN_DURATION_MS && reqDuration <= MAX_DURATION_MS) {
+        effectiveDuration = reqDuration;
+      }
+    } else if (autoCreate) {
       const looksLikeDefaultFallback =
         inheritedDuration !== null &&
         reqDuration === input.durationMs &&
@@ -428,7 +510,7 @@ async function runTool(
 
     let candidate = "";
     if (rawPatch) {
-      const base = draft?.code ?? (input.mode === "create" ? "" : input.code);
+      const base = sceneId ? (activeSceneDraft?.code ?? multi.committedScenes.get(sceneId)?.code ?? "") : (draft?.code ?? (input.mode === "create" ? "" : input.code));
       if (!base.trim()) return draftFail("当前没有可打补丁的基础代码，请改传完整 code。", "缺少基础代码");
       const parsed = parsePatches(rawPatch);
       if (!parsed.ok) return draftFail(parsed.problem);
@@ -452,7 +534,7 @@ async function runTool(
       return draftFail(error instanceof Error ? error.message : "代码校验失败");
     }
 
-    if (input.mode !== "create" && input.code.trim()) {
+    if (!sceneId && input.mode !== "create" && input.code.trim()) {
       const shell = shellProblem(input.code, finalized);
       if (shell) validationErrors.push(shell);
       const window = reviseWindowOf(input);
@@ -523,18 +605,23 @@ async function runTool(
         ? `，布局：${layoutCheck.issues.join("、")}`
         : "，布局 0 问题"
       : "";
+    const sceneTag = sceneId ? `[${sceneId}] ` : "";
     const summary = !trial.ok
-      ? `运行报错（${trial.runtimeErrors[0] ?? "运行失败"}）`
+      ? `${sceneTag}运行报错（${trial.runtimeErrors[0] ?? "运行失败"}）`
       : validationErrors.length > 0
-        ? `试跑已暂存，但有 ${validationErrors.length} 项校验问题`
-        : `试跑通过（${Math.round(effectiveDuration / 1000)}s${layoutNote}，已暂存 draft）`;
+        ? `${sceneTag}试跑已暂存，但有 ${validationErrors.length} 项校验问题`
+        : `${sceneTag}试跑通过（${Math.round(effectiveDuration / 1000)}s${layoutNote}，已暂存 draft）`;
     const hasLayoutIssues = Boolean(layoutCheck && layoutCheck.issues.length > 0);
     const layoutProblems = layoutCheck ? layoutCheck.issues.length + layoutCheck.lowCoverageTimesMs.length : 0;
     return {
-      text: JSON.stringify(result, null, 2),
+      text: JSON.stringify(sceneId ? { ...result, sceneId } : result, null, 2),
       images: [],
       entry: { name: call.name, status: !trial.ok ? "error" : ok && !hasLayoutIssues ? "ok" : "warn", summary },
-      ...(savedAsDraft ? { nextDraft: { code: finalized, durationMs: effectiveDuration, cues: effectiveCues } } : {}),
+      ...(savedAsDraft
+        ? sceneId
+          ? { nextSceneDraft: { sceneId, draft: { code: finalized, durationMs: effectiveDuration, cues: effectiveCues } } }
+          : { nextDraft: { code: finalized, durationMs: effectiveDuration, cues: effectiveCues } }
+        : {}),
       draftStatus: {
         passed: ok,
         problems: !trial.ok
@@ -547,7 +634,7 @@ async function runTool(
   }
 
   if (call.name === "inspect_layout") {
-    const resolved = resolveTarget(record, draft, tools);
+    const resolved = resolveTarget(record, draft, multi, tools);
     if (!resolved.ok) {
       return { text: resolved.message, images: [], entry: { name: call.name, status: "error", summary: resolved.message } };
     }
@@ -574,7 +661,7 @@ async function runTool(
   }
 
   if (call.name === "capture_frames") {
-    const resolved = resolveTarget(record, draft, tools);
+    const resolved = resolveTarget(record, draft, multi, tools);
     if (!resolved.ok) {
       return { text: resolved.message, images: [], entry: { name: call.name, status: "error", summary: resolved.message } };
     }
@@ -610,6 +697,87 @@ async function runTool(
       images: [],
       entry: { name: call.name, status: "error", summary },
     });
+    const sceneId = readSceneId(record);
+    if (sceneId) {
+      const sceneDraft = multi.sceneDrafts.get(sceneId) ?? null;
+      if (!sceneDraft) return fail([`幕 ${sceneId} 还没有试跑通过的草稿，请先调用 run_draft({ sceneId: "${sceneId}", ... })。`], `幕 ${sceneId} 无 draft`);
+      let finalizedScene = "";
+      try {
+        finalizedScene = finalizeModelCode(sceneDraft.code);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "代码校验失败";
+        return fail([msg], msg);
+      }
+      const sceneCoverage = timelineCoverageProblem(sceneDraft.durationMs, finalizedScene, sceneDraft.cues);
+      if (sceneCoverage) return fail([sceneCoverage], `幕 ${sceneId} 定稿未通过`);
+      const planned = multi.scriptPlan?.scenes.find((s) => s.id === sceneId);
+      const committedScene: ProjectScene = {
+        id: sceneId,
+        title: planned?.title ?? sceneId,
+        durationMs: planned?.durationMs ?? sceneDraft.durationMs,
+        code: finalizedScene,
+      };
+      const nextCommitted = new Map(multi.committedScenes);
+      nextCommitted.set(sceneId, committedScene);
+      const remaining = multi.scriptPlan
+        ? multi.scriptPlan.scenes.filter((s) => !nextCommitted.has(s.id)).map((s) => s.id)
+        : [];
+      if (multi.scriptPlan && remaining.length === 0) {
+        const orderedScenes = multi.scriptPlan.scenes.map((s) => nextCommitted.get(s.id)!);
+        return {
+          text: JSON.stringify({ ok: true, committed: true, sceneId, allScenesCommitted: true, sceneCount: orderedScenes.length }),
+          images: [],
+          entry: { name: call.name, status: "ok", summary: `全部 ${orderedScenes.length} 幕已定稿（${Math.round(multi.scriptPlan.totalDurationMs / 1000)}s）` },
+          committedScene,
+          commit: {
+            ok: true,
+            code: "",
+            cues: multi.scriptPlan.cues,
+            durationMs: multi.scriptPlan.totalDurationMs,
+            scenes: orderedScenes,
+            subtitles: multi.scriptPlan.subtitles,
+            steps: 0,
+            mode: input.mode,
+          },
+        };
+      }
+      return {
+        text: JSON.stringify({
+          ok: true,
+          sceneCommitted: sceneId,
+          committedCount: nextCommitted.size,
+          totalScenes: multi.scriptPlan?.scenes.length ?? nextCommitted.size,
+          remainingSceneIds: remaining,
+        }),
+        images: [],
+        entry: {
+          name: call.name,
+          status: "ok",
+          summary: `已定稿幕 ${sceneId}（${nextCommitted.size}/${multi.scriptPlan?.scenes.length ?? nextCommitted.size}）`,
+        },
+        committedScene,
+      };
+    }
+    if (!draft && multi.scriptPlan && multi.committedScenes.size > 0) {
+      const orderedScenes: ProjectScene[] = multi.scriptPlan.scenes.map((s) =>
+        multi.committedScenes.get(s.id) ?? { id: s.id, title: s.title, durationMs: s.durationMs, code: "" },
+      );
+      return {
+        text: JSON.stringify({ ok: true, committed: true, sceneCount: orderedScenes.length }),
+        images: [],
+        entry: { name: call.name, status: "ok", summary: `已定稿多幕项目（${multi.committedScenes.size}/${orderedScenes.length} 幕有代码）` },
+        commit: {
+          ok: true,
+          code: "",
+          cues: multi.scriptPlan.cues,
+          durationMs: multi.scriptPlan.totalDurationMs,
+          scenes: orderedScenes,
+          subtitles: multi.scriptPlan.subtitles,
+          steps: 0,
+          mode: input.mode,
+        },
+      };
+    }
     if (!draft) return fail(["还没有试跑通过的草稿，请先调用 run_draft。"], "没有可定稿的 draft");
     let finalized = "";
     try {
@@ -705,6 +873,11 @@ export async function runAgent(
   let toolRounds = 0;
   let draft: SessionDraft | null = null;
   let storyboard: SessionStoryboard | null = null;
+  const multi: MultiSceneSession = {
+    scriptPlan: null,
+    sceneDrafts: new Map(),
+    committedScenes: new Map(),
+  };
   const captureCallIds = new Set<string>();
   let lastProblem = "仍未通过校验";
   // 最近一份通过 run_draft 校验（试跑通过且无校验问题）的草稿
@@ -725,6 +898,7 @@ export async function runAgent(
       tools,
       lastPassingDraft,
       storyboard,
+      multi,
       imagesAllowed,
     );
     if (!outcome.commit) return null;
@@ -774,11 +948,17 @@ export async function runAgent(
             });
             continue;
           }
-          const outcome = await runTool(call, input, tools, draft, storyboard, imagesAllowed);
+          const outcome = await runTool(call, input, tools, draft, storyboard, multi, imagesAllowed);
           if (outcome.nextDraft) {
             draft = outcome.nextDraft;
             draftClean = Boolean(outcome.draftClean);
           }
+          if (outcome.nextSceneDraft) {
+            multi.sceneDrafts.set(outcome.nextSceneDraft.sceneId, outcome.nextSceneDraft.draft);
+            draftClean = Boolean(outcome.draftClean);
+          }
+          if (outcome.nextScriptPlan) multi.scriptPlan = outcome.nextScriptPlan;
+          if (outcome.committedScene) multi.committedScenes.set(outcome.committedScene.id, outcome.committedScene);
           if (outcome.nextStoryboard) storyboard = outcome.nextStoryboard;
           if (call.name === "run_draft" && outcome.draftStatus) {
             const status = outcome.draftStatus;

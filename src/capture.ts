@@ -7,6 +7,8 @@ import type {
 } from "./agent-protocol";
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./shared";
 import { mountStageFilm, type MountedStage } from "./stage-runtime";
+import { getActiveSubtitle } from "./subtitles";
+import type { SubtitleLine } from "./types";
 
 // 隐藏隔离页：sandbox="allow-scripts"（无 allow-same-origin，拿不到主界面的存储和密钥）。
 // 负责三项隔离操作：capture（截 PNG）、trial（试跑草稿捕获运行时错误）、inspect（量化布局检查）。
@@ -332,7 +334,13 @@ function inspectFrame(root: HTMLElement, timeMs: number): LayoutFrameReport {
 }
 
 let chain: Promise<void> = Promise.resolve();
-let renderSession: { mounted: MountedStage; scale: number } | null = null;
+let renderSession: {
+  mounted: MountedStage;
+  scale: number;
+  subtitleOffsetMs: number;
+  subtitles: SubtitleLine[];
+  showSubtitles: boolean;
+} | null = null;
 
 window.addEventListener("message", (event: MessageEvent) => {
   if (event.source !== window.parent) return;
@@ -344,6 +352,9 @@ window.addEventListener("message", (event: MessageEvent) => {
     timesMs?: unknown;
     timeMs?: unknown;
     scale?: unknown;
+    subtitleOffsetMs?: unknown;
+    subtitles?: unknown;
+    showSubtitles?: unknown;
   } | null;
   if (!data || typeof data.id !== "number") return;
   const id = data.id;
@@ -353,6 +364,9 @@ window.addEventListener("message", (event: MessageEvent) => {
 
   if (data.type === "render-open") {
     const scale = data.scale === 2 ? 2 : 1;
+    const subtitleOffsetMs = Number(data.subtitleOffsetMs) || 0;
+    const subtitles = Array.isArray(data.subtitles) ? (data.subtitles as SubtitleLine[]) : [];
+    const showSubtitles = data.showSubtitles !== false;
     chain = chain.then(async () => {
       renderSession = null;
       try {
@@ -361,7 +375,7 @@ window.addEventListener("message", (event: MessageEvent) => {
           post({ type: "render-opened", id, ok: false, error: mounted.error });
           return;
         }
-        renderSession = { mounted, scale };
+        renderSession = { mounted, scale, subtitleOffsetMs, subtitles, showSubtitles };
         post({ type: "render-opened", id, ok: true });
       } catch (err) {
         post({ type: "render-opened", id, ok: false, error: err instanceof Error ? err.message : "渲染初始化失败" });
@@ -379,6 +393,10 @@ window.addEventListener("message", (event: MessageEvent) => {
       }
       try {
         renderSession.mounted.seek(timeMs);
+        const subText = renderSession.showSubtitles
+          ? getActiveSubtitle(renderSession.subtitles, renderSession.subtitleOffsetMs + timeMs)?.text ?? null
+          : null;
+        renderSession.mounted.setSubtitle(subText);
         void stage.offsetWidth;
         const png = await snapshot(renderSession.mounted.shadow, renderSession.scale);
         post({ type: "render-frame-ok", id, png });

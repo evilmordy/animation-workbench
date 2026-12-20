@@ -1,4 +1,5 @@
 import type { CapturedFrame, DraftTrialResult, LayoutFrameReport } from "./agent-protocol";
+import type { SubtitleLine } from "./types";
 
 // 主界面一侧：把隔离试跑、布局检查、截图请求交给隐藏的 sandbox 页，并记录预览运行错误。
 
@@ -105,8 +106,24 @@ export async function inspectLayout(code: string, durationMs: number, timesMs: n
   return Array.isArray(data.frames) ? (data.frames as LayoutFrameReport[]) : [];
 }
 
-export async function openRenderSession(code: string, durationMs: number, scale: 1 | 2): Promise<{ ok: true } | { ok: false; error: string }> {
-  const data = await sendSandbox({ type: "render-open", code, durationMs, scale }, 15_000);
+export async function openRenderSession(
+  code: string,
+  durationMs: number,
+  scale: 1 | 2,
+  options?: { subtitleOffsetMs?: number; subtitles?: SubtitleLine[]; showSubtitles?: boolean },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const data = await sendSandbox(
+    {
+      type: "render-open",
+      code,
+      durationMs,
+      scale,
+      subtitleOffsetMs: options?.subtitleOffsetMs ?? 0,
+      subtitles: options?.subtitles ?? [],
+      showSubtitles: options?.showSubtitles !== false,
+    },
+    15_000,
+  );
   if (!data) return { ok: false, error: "渲染页超时或不可用" };
   if (data.ok === true) return { ok: true };
   return { ok: false, error: typeof data.error === "string" ? data.error : "渲染初始化失败" };

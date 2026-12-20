@@ -1,4 +1,4 @@
-//! 桌面端 MP4 流式导出会话（image2pipe PNG → ffmpeg libx264 yuv420p +faststart）。
+//! 桌面端 MP4 分段流式导出会话（image2pipe PNG → 分段 libx264 → ffmpeg concat 无损拼接）。
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Write};
@@ -13,26 +13,48 @@ pub const MISSING_FFMPEG_MESSAGE: &str =
 const MAX_FPS: u32 = 60;
 const MAX_WIDTH: u32 = 1920;
 const MAX_HEIGHT: u32 = 1080;
-const MAX_TOTAL_FRAMES: u32 = 10_800;
+const MAX_SEGMENT_FRAMES: u32 = 10_800; // 单段 6 分钟 @ 30fps
+const MAX_TOTAL_FRAMES: u32 = 108_000; // 总片 60 分钟 @ 30fps
+const MAX_SEGMENTS: usize = 120;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BATCH: usize = 32;
 const MAX_SESSIONS: usize = 2;
 
-struct Mp4Session {
+struct ActiveEncoder {
     child: Child,
     stdin: Option<ChildStdin>,
-    temp_path: PathBuf,
+}
+
+impl ActiveEncoder {
+    fn abort(mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Mp4Session {
+    bin: String,
+    fps: u32,
+    width: u32,
+    height: u32,
+    temp_dir: PathBuf,
     out_path: PathBuf,
+    segment_frames: Vec<u32>,
+    segment_paths: Vec<PathBuf>,
+    seg_index: usize,
+    seg_written: u32,
+    encoder: Option<ActiveEncoder>,
     total_frames: u32,
     written_frames: u32,
 }
 
 impl Mp4Session {
     fn abort(mut self) {
-        self.stdin.take();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.temp_path);
+        if let Some(enc) = self.encoder.take() {
+            enc.abort();
+        }
+        let _ = std::fs::remove_dir_all(&self.temp_dir);
     }
 }
 
@@ -50,8 +72,9 @@ impl Mp4Manager {
         width: u32,
         height: u32,
         total_frames: u32,
+        segment_frames: Option<Vec<u32>>,
     ) -> Result<String, CommandError> {
-        self.start_with_bin("ffmpeg", out_path, fps, width, height, total_frames)
+        self.start_with_bin("ffmpeg", out_path, fps, width, height, total_frames, segment_frames)
     }
 
     pub fn start_with_bin(
@@ -62,6 +85,7 @@ impl Mp4Manager {
         width: u32,
         height: u32,
         total_frames: u32,
+        segment_frames: Option<Vec<u32>>,
     ) -> Result<String, CommandError> {
         if self.sessions.len() >= MAX_SESSIONS {
             return Err(CommandError::new(
@@ -70,60 +94,40 @@ impl Mp4Manager {
             ));
         }
         validate_params(fps, width, height, total_frames)?;
+        let segments = normalize_segments(total_frames, segment_frames)?;
 
         self.next_id = self.next_id.wrapping_add(1);
         let id = format!("mp4-{}", self.next_id);
-        let temp_path = make_temp_path(&out_path, self.next_id);
-        let vf = format!("scale={width}:{height}:flags=lanczos,format=yuv420p");
+        let temp_dir = make_temp_dir(&out_path, self.next_id);
+        std::fs::create_dir_all(&temp_dir)
+            .map_err(|err| CommandError::new(format!("无法创建临时目录：{err}"), "io_error"))?;
 
-        let mut child = Command::new(bin)
-            .args([
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "png",
-                "-framerate",
-                &fps.to_string(),
-                "-i",
-                "pipe:0",
-                "-vf",
-                &vf,
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-preset",
-                "medium",
-                "-crf",
-                "18",
-                "-movflags",
-                "+faststart",
-            ])
-            .arg(&temp_path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| {
-                if err.kind() == ErrorKind::NotFound {
-                    CommandError::new(MISSING_FFMPEG_MESSAGE, "missing_ffmpeg")
-                } else {
-                    CommandError::new(format!("无法启动 ffmpeg：{err}"), "ffmpeg_error")
-                }
-            })?;
+        let segment_paths: Vec<PathBuf> = (0..segments.len())
+            .map(|i| temp_dir.join(format!("seg-{i:03}.mp4")))
+            .collect();
 
-        let stdin = child.stdin.take();
+        let encoder = match spawn_encoder(bin, &segment_paths[0], fps, width, height) {
+            Ok(enc) => enc,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&temp_dir);
+                return Err(err);
+            }
+        };
+
         self.sessions.insert(
             id.clone(),
             Mp4Session {
-                child,
-                stdin,
-                temp_path,
+                bin: bin.to_string(),
+                fps,
+                width,
+                height,
+                temp_dir,
                 out_path,
+                segment_frames: segments,
+                segment_paths,
+                seg_index: 0,
+                seg_written: 0,
+                encoder: Some(encoder),
                 total_frames,
                 written_frames: 0,
             },
@@ -135,28 +139,57 @@ impl Mp4Manager {
         if frames.is_empty() || frames.len() > MAX_BATCH {
             return Err(CommandError::new("帧批次数量不对。", "bad_request"));
         }
-        let session = self
-            .sessions
-            .get_mut(id)
-            .ok_or_else(|| CommandError::new("导出会话不存在或已取消。", "not_found"))?;
-        let next_count = session
-            .written_frames
-            .checked_add(frames.len() as u32)
-            .unwrap_or(u32::MAX);
-        if next_count > session.total_frames {
-            return Err(CommandError::new("写入帧数超出预设总帧数。", "bad_request"));
+        {
+            let session = self
+                .sessions
+                .get(id)
+                .ok_or_else(|| CommandError::new("导出会话不存在或已取消。", "not_found"))?;
+            let next_count = session
+                .written_frames
+                .checked_add(frames.len() as u32)
+                .unwrap_or(u32::MAX);
+            if next_count > session.total_frames {
+                return Err(CommandError::new("写入帧数超出预设总帧数。", "bad_request"));
+            }
         }
 
         for raw in frames {
             let png = decode_png_base64(raw)?;
-            let write_res = match session.stdin.as_mut() {
-                Some(stdin) => stdin.write_all(&png),
-                None => Err(std::io::Error::new(
-                    ErrorKind::BrokenPipe,
-                    "ffmpeg stdin closed",
-                )),
+            let write_result = {
+                let session = self
+                    .sessions
+                    .get_mut(id)
+                    .ok_or_else(|| CommandError::new("导出会话不存在或已取消。", "not_found"))?;
+
+                if session.encoder.is_none() {
+                    if session.seg_index >= session.segment_paths.len() {
+                        return Err(CommandError::new("写入帧数超出分段总数。", "bad_request"));
+                    }
+                    let enc = spawn_encoder(
+                        &session.bin,
+                        &session.segment_paths[session.seg_index],
+                        session.fps,
+                        session.width,
+                        session.height,
+                    )?;
+                    session.encoder = Some(enc);
+                }
+
+                let res = match session.encoder.as_mut().and_then(|e| e.stdin.as_mut()) {
+                    Some(stdin) => stdin.write_all(&png),
+                    None => Err(std::io::Error::new(
+                        ErrorKind::BrokenPipe,
+                        "ffmpeg stdin closed",
+                    )),
+                };
+                if res.is_ok() {
+                    session.written_frames += 1;
+                    session.seg_written += 1;
+                }
+                res
             };
-            if let Err(err) = write_res {
+
+            if let Err(err) = write_result {
                 if let Some(dead) = self.sessions.remove(id) {
                     dead.abort();
                 }
@@ -165,9 +198,33 @@ impl Mp4Manager {
                     "ffmpeg_error",
                 ));
             }
-            session.written_frames += 1;
+
+            // 段满时关闭当前段 ffmpeg，及时落盘并释放内存
+            let seg_done = self
+                .sessions
+                .get(id)
+                .map(|s| s.seg_written >= s.segment_frames[s.seg_index])
+                .unwrap_or(false);
+            if seg_done {
+                let close_res = self
+                    .sessions
+                    .get_mut(id)
+                    .map(close_active_encoder)
+                    .unwrap_or(Ok(()));
+                if let Err(err) = close_res {
+                    if let Some(dead) = self.sessions.remove(id) {
+                        dead.abort();
+                    }
+                    return Err(err);
+                }
+                if let Some(session) = self.sessions.get_mut(id) {
+                    session.seg_index += 1;
+                    session.seg_written = 0;
+                }
+            }
         }
-        Ok(session.written_frames)
+
+        Ok(self.sessions.get(id).map(|s| s.written_frames).unwrap_or(0))
     }
 
     pub fn finish(&mut self, id: &str) -> Result<String, CommandError> {
@@ -175,28 +232,43 @@ impl Mp4Manager {
             .sessions
             .remove(id)
             .ok_or_else(|| CommandError::new("导出会话不存在或已取消。", "not_found"))?;
-        // 关闭 stdin，让 ffmpeg 完成编码与 faststart 封装
-        session.stdin.take();
-        let output = session.child.wait_with_output().map_err(|err| {
-            let _ = std::fs::remove_file(&session.temp_path);
-            CommandError::new(format!("等待 ffmpeg 失败：{err}"), "ffmpeg_error")
-        })?;
-        if !output.status.success() {
-            let _ = std::fs::remove_file(&session.temp_path);
-            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            let msg = if detail.is_empty() {
-                format!("ffmpeg 退出异常（{}）", output.status)
-            } else {
-                format!("MP4 编码失败：{detail}")
-            };
-            return Err(CommandError::new(msg, "ffmpeg_error"));
+
+        if let Err(err) = close_active_encoder(&mut session) {
+            let _ = std::fs::remove_dir_all(&session.temp_dir);
+            return Err(err);
         }
-        if let Err(_) = std::fs::rename(&session.temp_path, &session.out_path) {
-            std::fs::copy(&session.temp_path, &session.out_path)
-                .map_err(|_| CommandError::new("无法保存 MP4 文件", "io"))?;
-            let _ = std::fs::remove_file(&session.temp_path);
+
+        let completed_count = session.seg_index.max(1).min(session.segment_paths.len());
+        let final_temp = if completed_count == 1 {
+            session.segment_paths[0].clone()
+        } else {
+            let merged = session.temp_dir.join("merged.mp4");
+            if let Err(err) = concat_segments(
+                &session.bin,
+                &session.temp_dir,
+                &session.segment_paths[..completed_count],
+                &merged,
+            ) {
+                let _ = std::fs::remove_dir_all(&session.temp_dir);
+                return Err(err);
+            }
+            merged
+        };
+
+        if let Some(parent) = session.out_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
         }
-        Ok(session.out_path.display().to_string())
+        if let Err(err) = std::fs::rename(&final_temp, &session.out_path) {
+            if let Err(copy_err) = std::fs::copy(&final_temp, &session.out_path) {
+                let _ = std::fs::remove_dir_all(&session.temp_dir);
+                return Err(CommandError::new(
+                    format!("保存 MP4 失败：{err} / {copy_err}"),
+                    "io_error",
+                ));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&session.temp_dir);
+        Ok(session.out_path.to_string_lossy().into_owned())
     }
 
     pub fn cancel(&mut self, id: &str) {
@@ -206,61 +278,243 @@ impl Mp4Manager {
     }
 }
 
-fn validate_params(fps: u32, width: u32, height: u32, total_frames: u32) -> Result<(), CommandError> {
-    if !(1..=MAX_FPS).contains(&fps) {
-        return Err(CommandError::new("fps 参数超出允许范围。", "bad_request"));
-    }
-    if !(160..=MAX_WIDTH).contains(&width) || width % 2 != 0 {
-        return Err(CommandError::new("视频宽度必须为 160–1920 的偶数。", "bad_request"));
-    }
-    if !(90..=MAX_HEIGHT).contains(&height) || height % 2 != 0 {
-        return Err(CommandError::new("视频高度必须为 90–1080 的偶数。", "bad_request"));
-    }
-    if !(1..=MAX_TOTAL_FRAMES).contains(&total_frames) {
-        return Err(CommandError::new("总帧数超出允许范围。", "bad_request"));
+fn spawn_encoder(
+    bin: &str,
+    out_path: &Path,
+    fps: u32,
+    width: u32,
+    height: u32,
+) -> Result<ActiveEncoder, CommandError> {
+    let vf = format!("scale={width}:{height}:flags=lanczos,format=yuv420p");
+    let fps_str = fps.to_string();
+    let mut child = Command::new(bin)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "-framerate",
+            &fps_str,
+            "-i",
+            "pipe:0",
+            "-vf",
+            &vf,
+            "-r",
+            &fps_str,
+            "-video_track_timescale",
+            "90000",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "medium",
+            "-crf",
+            "18",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(out_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                CommandError::new(MISSING_FFMPEG_MESSAGE, "missing_ffmpeg")
+            } else {
+                CommandError::new(format!("无法启动 ffmpeg：{err}"), "ffmpeg_error")
+            }
+        })?;
+    let stdin = child.stdin.take();
+    Ok(ActiveEncoder { child, stdin })
+}
+
+fn close_active_encoder(session: &mut Mp4Session) -> Result<(), CommandError> {
+    let Some(mut enc) = session.encoder.take() else {
+        return Ok(());
+    };
+    enc.stdin.take();
+    let output = enc
+        .child
+        .wait_with_output()
+        .map_err(|err| CommandError::new(format!("等待 ffmpeg 结束失败：{err}"), "ffmpeg_error"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(CommandError::new(
+            if stderr.is_empty() {
+                format!("ffmpeg 退出异常（{}）", output.status)
+            } else {
+                format!("MP4 编码失败：{stderr}")
+            },
+            "ffmpeg_error",
+        ));
     }
     Ok(())
 }
 
-fn make_temp_path(out_path: &Path, seq: u64) -> PathBuf {
+fn concat_segments(
+    bin: &str,
+    temp_dir: &Path,
+    segment_paths: &[PathBuf],
+    out_path: &Path,
+) -> Result<(), CommandError> {
+    let list_path = temp_dir.join("concat.txt");
+    let mut lines = String::new();
+    for seg in segment_paths {
+        let name = seg
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| CommandError::new("无效的分段文件名。", "io_error"))?;
+        let escaped = name.replace('\'', "'\\''");
+        lines.push_str(&format!("file '{escaped}'\n"));
+    }
+    std::fs::write(&list_path, lines)
+        .map_err(|err| CommandError::new(format!("写入拼接清单失败：{err}"), "io_error"))?;
+
+    let output = Command::new(bin)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+        ])
+        .arg(&list_path)
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(out_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                CommandError::new(MISSING_FFMPEG_MESSAGE, "missing_ffmpeg")
+            } else {
+                CommandError::new(format!("无法启动 ffmpeg 拼接：{err}"), "ffmpeg_error")
+            }
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(CommandError::new(
+            if stderr.is_empty() {
+                format!("ffmpeg 拼接退出异常（{}）", output.status)
+            } else {
+                format!("MP4 拼接失败：{stderr}")
+            },
+            "ffmpeg_error",
+        ));
+    }
+    Ok(())
+}
+
+fn make_temp_dir(out_path: &Path, seq: u64) -> PathBuf {
     let parent = out_path.parent().unwrap_or_else(|| Path::new("."));
-    parent.join(format!(".awb-export-{}-{seq}.mp4", std::process::id()))
+    let pid = std::process::id();
+    parent.join(format!(".awb-mp4-tmp-{pid}-{seq}"))
+}
+
+fn validate_params(fps: u32, width: u32, height: u32, total_frames: u32) -> Result<(), CommandError> {
+    if fps == 0 || fps > MAX_FPS {
+        return Err(CommandError::new("fps 参数超出允许范围（1–60）", "bad_request"));
+    }
+    if width < 160 || width > MAX_WIDTH || width % 2 != 0 {
+        return Err(CommandError::new("视频宽度超出范围或不是偶数。", "bad_request"));
+    }
+    if height < 90 || height > MAX_HEIGHT || height % 2 != 0 {
+        return Err(CommandError::new("视频高度超出范围或不是偶数。", "bad_request"));
+    }
+    if total_frames == 0 || total_frames > MAX_TOTAL_FRAMES {
+        return Err(CommandError::new(
+            format!("总帧数超出允许范围（1–{MAX_TOTAL_FRAMES}）。"),
+            "bad_request",
+        ));
+    }
+    Ok(())
+}
+
+fn normalize_segments(
+    total_frames: u32,
+    segment_frames: Option<Vec<u32>>,
+) -> Result<Vec<u32>, CommandError> {
+    match segment_frames {
+        None => {
+            if total_frames > MAX_SEGMENT_FRAMES {
+                return Err(CommandError::new(
+                    format!("单段帧数超过上限（{MAX_SEGMENT_FRAMES}），请启用分段导出。"),
+                    "bad_request",
+                ));
+            }
+            Ok(vec![total_frames])
+        }
+        Some(segs) => {
+            if segs.is_empty() || segs.len() > MAX_SEGMENTS {
+                return Err(CommandError::new(
+                    format!("分段数量超出允许范围（1–{MAX_SEGMENTS}）。"),
+                    "bad_request",
+                ));
+            }
+            let mut sum: u32 = 0;
+            for &n in &segs {
+                if n == 0 || n > MAX_SEGMENT_FRAMES {
+                    return Err(CommandError::new(
+                        format!("单段帧数超出允许范围（1–{MAX_SEGMENT_FRAMES}）。"),
+                        "bad_request",
+                    ));
+                }
+                sum = sum
+                    .checked_add(n)
+                    .ok_or_else(|| CommandError::new("分段帧数溢出。", "bad_request"))?;
+            }
+            if sum != total_frames {
+                return Err(CommandError::new(
+                    "分段帧数之和与总帧数不一致。",
+                    "bad_request",
+                ));
+            }
+            Ok(segs)
+        }
+    }
+}
+
+pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, CommandError> {
+    base64_decode(input).ok_or_else(|| CommandError::new("不是有效的 base64 数据。", "bad_request"))
 }
 
 fn decode_png_base64(raw: &str) -> Result<Vec<u8>, CommandError> {
-    let b64 = match raw.find(',') {
-        Some(idx) => &raw[idx + 1..],
-        None => raw,
-    };
-    let bytes = decode_base64(b64.trim())?;
+    let b64 = raw.split_once(',').map(|(_, rest)| rest).unwrap_or(raw);
+    let bytes = decode_base64(b64)?;
     if bytes.len() < 24 || bytes.len() > MAX_FRAME_BYTES {
         return Err(CommandError::new("单帧 PNG 大小超出限制。", "bad_request"));
     }
-    if bytes[0..4] != [0x89, 0x50, 0x4e, 0x47] {
+    if bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4e || bytes[3] != 0x47 {
         return Err(CommandError::new("帧数据不是有效的 PNG。", "bad_request"));
     }
     Ok(bytes)
 }
 
-pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, CommandError> {
-    let mut out = Vec::with_capacity((input.len() / 4) * 3);
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf: u32 = 0;
-    let mut bits: u32 = 0;
-    for byte in input.bytes() {
-        if matches!(byte, b' ' | b'\n' | b'\r' | b'\t') {
-            continue;
-        }
-        if byte == b'=' {
-            break;
-        }
-        let val = match byte {
-            b'A'..=b'Z' => (byte - b'A') as u32,
-            b'a'..=b'z' => (byte - b'a' + 26) as u32,
-            b'0'..=b'9' => (byte - b'0' + 52) as u32,
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
             b'+' => 62,
             b'/' => 63,
-            _ => return Err(CommandError::new("帧 base64 格式不对。", "bad_request")),
-        };
+            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return None,
+        } as u32;
         buf = (buf << 6) | val;
         bits += 6;
         if bits >= 8 {
@@ -268,7 +522,7 @@ pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, CommandError> {
             out.push(((buf >> bits) & 0xff) as u8);
         }
     }
-    Ok(out)
+    Some(out)
 }
 
 #[cfg(test)]
@@ -284,6 +538,20 @@ mod tests {
         assert!(validate_params(30, 1920, 1080, 0).is_err());
         assert!(validate_params(30, 1920, 1080, MAX_TOTAL_FRAMES + 1).is_err());
         assert!(validate_params(30, 1920, 1080, 90).is_ok());
+        // 支持 30 分钟长片（54,000 帧 @ 30fps）
+        assert!(validate_params(30, 1920, 1080, 54_000).is_ok());
+    }
+
+    #[test]
+    fn validates_multi_segment_plans() {
+        // 30 分钟分 15 段 × 3600 帧
+        let segs = vec![3600u32; 15];
+        assert!(normalize_segments(54_000, Some(segs)).is_ok());
+        // 单段超上限被拒
+        assert!(normalize_segments(54_000, None).is_err());
+        assert!(normalize_segments(MAX_SEGMENT_FRAMES + 1, Some(vec![MAX_SEGMENT_FRAMES + 1])).is_err());
+        // 分段之和与总帧数不符被拒
+        assert!(normalize_segments(300, Some(vec![100, 100])).is_err());
     }
 
     #[test]
@@ -297,6 +565,7 @@ mod tests {
                 1920,
                 1080,
                 30,
+                None,
             )
             .expect_err("should fail when binary is missing");
         assert_eq!(err, CommandError::new(MISSING_FFMPEG_MESSAGE, "missing_ffmpeg"));
@@ -306,7 +575,6 @@ mod tests {
     fn decode_png_base64_validates_magic_and_data_url() {
         let mut fake_png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
         fake_png.extend_from_slice(&[0u8; 24]);
-        // 手工 base64 编码 32 字节样本：89 50 4e 47 0d 0a 1a 0a + 24 个 0
         let sample = "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
         let decoded = decode_png_base64(sample).expect("valid png header");
         assert_eq!(decoded, fake_png);

@@ -1068,6 +1068,7 @@ pub async fn export_mp4_start(
     width: u32,
     height: u32,
     total_frames: u32,
+    segment_frames: Option<Vec<u32>>,
 ) -> Result<Option<Mp4SessionStart>, CommandError> {
     let out_path = if let Some(dir) = lock(&session.workspace_dir).clone() {
         dir.join(EXPORT_MP4_FILE)
@@ -1077,7 +1078,7 @@ pub async fn export_mp4_start(
         };
         file_path(file, "无法导出 MP4")?
     };
-    let id = lock(&session.mp4).start(out_path, fps, width, height, total_frames)?;
+    let id = lock(&session.mp4).start(out_path, fps, width, height, total_frames, segment_frames)?;
     Ok(Some(Mp4SessionStart { session_id: id }))
 }
 
