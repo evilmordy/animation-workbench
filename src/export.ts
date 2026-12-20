@@ -295,7 +295,7 @@ ${runtime}
           "animate",
           "createTimeline",
           "stagger",
-          '"use strict";\n' + scene.code,
+          '"use strict";\\n' + scene.code,
         );
         remember(created, fn(root, scene.durationMs, animateTracked, timelineTracked, stagger));
         return (ms) => {
