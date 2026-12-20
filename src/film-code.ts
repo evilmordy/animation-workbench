@@ -11,7 +11,7 @@ function isBannedSpecifier(specifier: string): boolean {
   return normalized.includes("gsap") || normalized.includes("greensock");
 }
 
-function stripCommentsAndStrings(code: string): string {
+export function stripJsComments(code: string, keepStrings = false): string {
   let out = "";
   let index = 0;
   while (index < code.length) {
@@ -32,12 +32,20 @@ function stripCommentsAndStrings(code: string): string {
     }
     if (char === "'" || char === '"' || char === "`") {
       const quote = char;
+      if (keepStrings) out += char;
       index += 1;
       while (index < code.length && code[index] !== quote) {
-        index += code[index] === "\\" ? 2 : 1;
+        if (code[index] === "\\") {
+          if (keepStrings) out += code.slice(index, index + 2);
+          index += 2;
+        } else {
+          if (keepStrings) out += code[index];
+          index += 1;
+        }
       }
+      if (keepStrings && index < code.length) out += code[index];
       index += 1;
-      out += " ";
+      if (!keepStrings) out += " ";
       continue;
     }
     out += char;
@@ -59,12 +67,12 @@ export function findBannedLibrary(code: string): string | null {
   if (/greensock\.com|\/gsap(?:@|\/|\.min\.js|\.js)/i.test(code)) return "gsap";
   const imported = bannedImport(code);
   if (imported) return imported;
-  const identifier = BANNED_IDENTIFIER.exec(stripCommentsAndStrings(code));
+  const identifier = BANNED_IDENTIFIER.exec(stripJsComments(code));
   return identifier ? identifier[0] : null;
 }
 
 export function findLegacyAnime(code: string): boolean {
-  return /\banime\b/.test(stripCommentsAndStrings(code));
+  return /\banime\b/.test(stripJsComments(code));
 }
 
 function fenceLanguage(fence: string): string {

@@ -288,23 +288,20 @@ async function runTool(
       }
     }
 
+    const draftFail = (msg: string, summary = msg): ToolOutcome => ({
+      text: JSON.stringify({ ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: [msg], warnings }, null, 2),
+      images: [],
+      entry: { name: call.name, status: "error", summary },
+    });
+
     let candidate = "";
     if (rawPatch) {
       const base = draft?.code ?? (input.mode === "create" ? "" : input.code);
-      if (!base.trim()) {
-        const result = { ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: ["当前没有可打补丁的基础代码，请改传完整 code。"], warnings };
-        return { text: JSON.stringify(result, null, 2), images: [], entry: { name: call.name, status: "error", summary: "缺少基础代码" } };
-      }
+      if (!base.trim()) return draftFail("当前没有可打补丁的基础代码，请改传完整 code。", "缺少基础代码");
       const parsed = parsePatches(rawPatch);
-      if (!parsed.ok) {
-        const result = { ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: [parsed.problem], warnings };
-        return { text: JSON.stringify(result, null, 2), images: [], entry: { name: call.name, status: "error", summary: parsed.problem } };
-      }
+      if (!parsed.ok) return draftFail(parsed.problem);
       const applied = applyPatches(base, parsed.patches);
-      if (!applied.ok) {
-        const result = { ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: [applied.problem], warnings };
-        return { text: JSON.stringify(result, null, 2), images: [], entry: { name: call.name, status: "error", summary: applied.problem } };
-      }
+      if (!applied.ok) return draftFail(applied.problem);
       if (input.mode !== "create" && !draft) {
         const scope = scopeProblem(base, parsed.patches);
         if (scope) validationErrors.push(scope);
@@ -313,17 +310,14 @@ async function runTool(
     } else if (rawCode) {
       candidate = rawCode;
     } else {
-      const result = { ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: ["请提供 code 或 patch 参数。"], warnings };
-      return { text: JSON.stringify(result, null, 2), images: [], entry: { name: call.name, status: "error", summary: "缺少 code/patch" } };
+      return draftFail("请提供 code 或 patch 参数。", "缺少 code/patch");
     }
 
     let finalized = "";
     try {
       finalized = finalizeModelCode(candidate);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : "代码校验失败";
-      const result = { ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: [msg], warnings };
-      return { text: JSON.stringify(result, null, 2), images: [], entry: { name: call.name, status: "error", summary: msg } };
+      return draftFail(error instanceof Error ? error.message : "代码校验失败");
     }
 
     if (input.mode !== "create" && input.code.trim()) {

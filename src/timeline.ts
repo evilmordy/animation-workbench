@@ -1,3 +1,4 @@
+import { stripJsComments } from "./film-code";
 import type { CueDraft } from "./types";
 
 /** 最后参考分割 / 最晚时间轴时刻至少到整片时长的这一比例。 */
@@ -8,41 +9,6 @@ export const MAX_SINGLE_DURATION_RATIO = 0.8;
 
 /** 有参考分割且片长足够时，大约每这么多毫秒至少一条。 */
 export const CUE_DENSITY_MS = 30_000;
-
-function stripCommentsAndStrings(code: string): string {
-  let out = "";
-  let index = 0;
-  while (index < code.length) {
-    const char = code[index];
-    const next = code[index + 1];
-    if (char === "/" && next === "/") {
-      index += 2;
-      while (index < code.length && code[index] !== "\n") index += 1;
-      out += " ";
-      continue;
-    }
-    if (char === "/" && next === "*") {
-      index += 2;
-      while (index < code.length && !(code[index] === "*" && code[index + 1] === "/")) index += 1;
-      index = Math.min(code.length, index + 2);
-      out += " ";
-      continue;
-    }
-    if (char === "'" || char === '"' || char === "`") {
-      const quote = char;
-      index += 1;
-      while (index < code.length && code[index] !== quote) {
-        index += code[index] === "\\" ? 2 : 1;
-      }
-      index += 1;
-      out += " ";
-      continue;
-    }
-    out += char;
-    index += 1;
-  }
-  return out;
-}
 
 type Position =
   | { kind: "abs"; value: number }
@@ -147,50 +113,6 @@ function extractAddArgLists(text: string): string[] | null {
  * 字符串字面量在 strip 后会变成空格，所以相对时间要在 strip 前的源码上扫，
  * 这里改为：不剥字符串地找 `.add`，但注释仍去掉以免干扰。
  */
-function stripCommentsOnly(code: string): string {
-  let out = "";
-  let index = 0;
-  while (index < code.length) {
-    const char = code[index];
-    const next = code[index + 1];
-    if (char === "/" && next === "/") {
-      index += 2;
-      while (index < code.length && code[index] !== "\n") index += 1;
-      out += " ";
-      continue;
-    }
-    if (char === "/" && next === "*") {
-      index += 2;
-      while (index < code.length && !(code[index] === "*" && code[index + 1] === "/")) index += 1;
-      index = Math.min(code.length, index + 2);
-      out += " ";
-      continue;
-    }
-    if (char === "'" || char === '"' || char === "`") {
-      const quote = char;
-      out += char;
-      index += 1;
-      while (index < code.length && code[index] !== quote) {
-        if (code[index] === "\\") {
-          out += code[index] + (code[index + 1] ?? "");
-          index += 2;
-          continue;
-        }
-        out += code[index];
-        index += 1;
-      }
-      if (index < code.length) {
-        out += code[index];
-        index += 1;
-      }
-      continue;
-    }
-    out += char;
-    index += 1;
-  }
-  return out;
-}
-
 function splitTopLevelArgs(args: string): string[] | null {
   const parts: string[] = [];
   let start = 0;
@@ -243,7 +165,7 @@ function splitTopLevelArgs(args: string): string[] | null {
  */
 function scanRelativeExtentMs(code: string): number | null {
   if (!/\bcreateTimeline\b|\.add\s*\(/.test(code)) return null;
-  const text = stripCommentsOnly(code);
+  const text = stripJsComments(code, true);
   const lists = extractAddArgLists(text);
   if (!lists) return null;
   if (lists.length === 0) return null;
@@ -268,7 +190,7 @@ function scanRelativeExtentMs(code: string): number | null {
 }
 
 function scanAbsoluteExtentMs(code: string): number | null {
-  const text = stripCommentsAndStrings(code);
+  const text = stripJsComments(code);
   if (!/\bcreateTimeline\b|\.add\s*\(/.test(text)) return null;
 
   const positions: number[] = [];
@@ -314,7 +236,7 @@ export function minCueCount(durationMs: number): number {
 }
 
 function scanLiteralDurations(code: string): number[] {
-  const text = stripCommentsAndStrings(code);
+  const text = stripJsComments(code);
   const values: number[] = [];
   for (const match of text.matchAll(/\bduration\s*:\s*(\d{2,})/g)) {
     const value = Number(match[1]);
@@ -324,7 +246,7 @@ function scanLiteralDurations(code: string): number[] {
 }
 
 function createTimelineProblem(code: string): string | null {
-  const text = stripCommentsAndStrings(code);
+  const text = stripJsComments(code);
   if (/\bcreateTimeline\b/.test(text)) return null;
   return "代码里必须出现 createTimeline（并 return 该时间轴）；当前没有扫到 createTimeline。";
 }
@@ -382,7 +304,7 @@ export const REVISE_NEAR_MS = 8_000;
  */
 export function collectAbsoluteAddTimes(code: string): number[] | null {
   if (!/\bcreateTimeline\b|\.add\s*\(/.test(code)) return [];
-  const text = stripCommentsOnly(code);
+  const text = stripJsComments(code, true);
   const lists = extractAddArgLists(text);
   if (!lists) return null;
   const times: number[] = [];
@@ -402,7 +324,7 @@ export function collectAbsoluteAddTimes(code: string): number[] | null {
  */
 export function collectResolvedAddTimes(code: string): number[] | null {
   if (!/\bcreateTimeline\b|\.add\s*\(/.test(code)) return [];
-  const text = stripCommentsOnly(code);
+  const text = stripJsComments(code, true);
   const lists = extractAddArgLists(text);
   if (!lists) return null;
   if (lists.length === 0) return [];

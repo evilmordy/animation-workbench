@@ -136,8 +136,10 @@ assert(clipMessage.includes("整段逻辑重写") && clipMessage.includes("叙�
 assert(clipMessage.includes("保持连贯") && clipMessage.includes("2000") && clipMessage.includes("6000"), "clip range");
 assert(clipMessage.includes("return root;") && clipMessage.includes("SEARCH/REPLACE"), "clip sees the film");
 const rustPrompt = readFileSync(path.join(process.cwd(), "src-tauri/src/prompt.rs"), "utf8");
-assert(rustPrompt.includes("<<<<<<< SEARCH"), "rust prompt patch");
-assert(rustPrompt.includes("anime.timeline()"), "rust prompt anime");
+const sharedPrompts = readFileSync(path.join(process.cwd(), "shared/prompts.json"), "utf8");
+assert(rustPrompt.includes("shared/prompts.json"), "rust shares prompts.json");
+assert(sharedPrompts.includes("<<<<<<< SEARCH"), "shared prompt patch");
+assert(sharedPrompts.includes("anime.timeline()"), "shared prompt anime");
 assert(rustPrompt.includes("整段逻辑重写") && rustPrompt.includes("保持连贯"), "rust clip prompt");
 const rustHarness = readFileSync(path.join(process.cwd(), "src-tauri/src/harness.rs"), "utf8");
 assert(rustHarness.includes("const MAX_STEPS: u32 = 4"), "rust step cap");
