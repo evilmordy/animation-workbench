@@ -16,7 +16,8 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
-    "animejs": "^4.5.0"
+    "animejs": "^4.5.0",
+    "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",
