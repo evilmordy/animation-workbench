@@ -11,6 +11,20 @@ function kindLabel(kind: ReferenceAttachment["kind"]): string {
   return "文本";
 }
 
+function formatWorkspaceSection(files?: readonly string[]): string {
+  if (!files || files.length === 0) return "";
+  const lines: string[] = [
+    "",
+    prompts.workspaceFilesGuide,
+    "",
+    "当前工作区可读文件列表（直接调用 read_workspace_file 读取）：",
+  ];
+  for (const file of files.slice(0, 40)) {
+    lines.push(`- ${file}`);
+  }
+  return lines.join("\n");
+}
+
 function formatReferencesSection(references?: readonly ReferenceAttachment[]): string {
   if (!references || references.length === 0) return "";
   const lines: string[] = ["", prompts.referenceFilesGuide, "", "附带的本地参考文件："];
@@ -27,7 +41,9 @@ function formatReferencesSection(references?: readonly ReferenceAttachment[]): s
 }
 
 export function buildUserMessage(input: GenerateRequest): string {
-  const refBlock = formatReferencesSection(input.references);
+  const wsBlock = formatWorkspaceSection(input.workspaceFiles);
+  const rawRefBlock = formatReferencesSection(input.references);
+  const refBlock = [wsBlock, rawRefBlock].filter(Boolean).join("\n");
   if (input.mode === "create") {
     const promptText = input.prompt.trim();
     if (input.durationAuto) {

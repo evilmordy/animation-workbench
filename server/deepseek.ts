@@ -172,7 +172,17 @@ export function parseGenerateRequest(value: unknown): GenerateRequest {
   const skills = readSkillSlugs(body.skills);
   if (!skills.ok) throw new AppError(skills.message, 400, "bad_request");
   const references = readReferences(body.references);
-  const refsField = references.length > 0 ? { references } : {};
+  const workspaceFiles = Array.isArray(body.workspaceFiles)
+    ? body.workspaceFiles
+        .filter((item): item is string => typeof item === "string")
+        .map((s) => s.trim().replace(/\\/g, "/"))
+        .filter((s) => s.length > 0 && s.length <= 260)
+        .slice(0, 40)
+    : [];
+  const refsField = {
+    ...(references.length > 0 ? { references } : {}),
+    ...(workspaceFiles.length > 0 ? { workspaceFiles } : {}),
+  };
   if (body.mode === "create") {
     const { durationMs, durationAuto } = readCreateDuration(body);
     return {

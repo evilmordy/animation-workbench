@@ -81,7 +81,7 @@ export type LayoutFrameReport = {
   error?: string;
 };
 
-export const MAX_TOOL_ROUNDS = 14;
+export const MAX_TOOL_ROUNDS = 20;
 export const MAX_CAPTURE_FRAMES = 4;
 export const MAX_INSPECT_TIMES = 6;
 

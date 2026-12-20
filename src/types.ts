@@ -64,6 +64,7 @@ export type GenerateRequest =
       durationAuto?: boolean;
       skills?: string[];
       references?: ReferenceAttachment[];
+      workspaceFiles?: string[];
     }
   | {
       mode: "revise";
@@ -74,6 +75,7 @@ export type GenerateRequest =
       cues: CueDraft[];
       skills?: string[];
       references?: ReferenceAttachment[];
+      workspaceFiles?: string[];
     }
   | {
       mode: "revise-clip";
@@ -85,6 +87,7 @@ export type GenerateRequest =
       cues: CueDraft[];
       skills?: string[];
       references?: ReferenceAttachment[];
+      workspaceFiles?: string[];
     };
 
 export type HostToPreview =
