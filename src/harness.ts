@@ -1,4 +1,5 @@
-import { SYSTEM_PROMPT, buildUserMessage } from "../server/prompt";
+import { SYSTEM_PROMPT, buildUserContent, buildUserMessage } from "../server/prompt";
+import type { ChatMessage } from "./agent-protocol";
 import { finalizeModelCode } from "./film-code";
 import { AppError } from "./shared";
 import { extractCues, extractFilmJson, parseFilmResponse } from "./film-code";
@@ -199,6 +200,15 @@ export function openingMessages(input: GenerateRequest, skills: readonly SkillTe
   return [
     { role: "system", content: composed.prompt },
     { role: "user", content: buildUserMessage(input) },
+  ];
+}
+
+export function openingChatMessages(input: GenerateRequest, skills: readonly SkillText[] = []): ChatMessage[] {
+  const composed = composeSystemPrompt(SYSTEM_PROMPT, skills);
+  if (!composed.ok) throw new AppError(composed.message, 400, "bad_request");
+  return [
+    { role: "system", content: composed.prompt },
+    { role: "user", content: buildUserContent(input) },
   ];
 }
 

@@ -449,3 +449,48 @@ export async function runFilmAgent(
     ...(typeof result.durationMs === "number" ? { durationMs: result.durationMs } : {}),
   };
 }
+
+export type ParsedReferenceFileResult = {
+  kind: "pdf" | "docx" | "text";
+  text: string;
+  summary: string;
+  truncated: boolean;
+};
+
+export async function parseReferenceFile(name: string, dataBase64: string): Promise<ParsedReferenceFileResult> {
+  if (isDesktop()) {
+    try {
+      const payload = await invokeCommand<unknown>("parse_reference_file", { name, dataBase64 });
+      const body = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+      const kind = body.kind === "pdf" || body.kind === "docx" || body.kind === "text" ? body.kind : "text";
+      return {
+        kind,
+        text: typeof body.text === "string" ? body.text : "",
+        summary: typeof body.summary === "string" ? body.summary : "",
+        truncated: body.truncated === true,
+      };
+    } catch (error) {
+      throw failureMessage(error, "无法解析参考文件");
+    }
+  }
+  let response: Response;
+  try {
+    response = await fetch("/api/parse-file", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, dataBase64 }),
+    });
+  } catch {
+    throw new ApiError("无法连接解析服务", "network");
+  }
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw failureMessage(payload, "无法解析参考文件");
+  const body = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  const kind = body.kind === "pdf" || body.kind === "docx" || body.kind === "text" ? body.kind : "text";
+  return {
+    kind,
+    text: typeof body.text === "string" ? body.text : "",
+    summary: typeof body.summary === "string" ? body.summary : "",
+    truncated: body.truncated === true,
+  };
+}

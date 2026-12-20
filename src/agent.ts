@@ -14,7 +14,7 @@ import { finalizeModelCode } from "./film-code";
 import {
   interpret,
   MAX_HARNESS_STEPS,
-  openingMessages,
+  openingChatMessages,
   reviseWindowOf,
   summarizeFailure,
   type HarnessResult,
@@ -493,7 +493,7 @@ export async function runAgent(
   sink: ProcessSink,
   opening?: ChatMessage[],
 ): Promise<HarnessResult> {
-  const messages: ChatMessage[] = opening ? opening.map((message) => ({ ...message })) : openingMessages(input, skills);
+  const messages: ChatMessage[] = opening ? opening.map((message) => ({ ...message })) : openingChatMessages(input, skills);
   let toolsEnabled = true;
   let imagesAllowed = true;
   let toolRounds = 0;
