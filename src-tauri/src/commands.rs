@@ -313,7 +313,7 @@ pub async fn generate(
             "ok": true,
             "messages": [
                 { "role": "system", "content": system },
-                { "role": "user", "content": crate::prompt::build_user_message(&input) },
+                { "role": "user", "content": crate::prompt::build_user_content(&input) },
             ],
         }));
     }
@@ -1330,4 +1330,13 @@ pub fn import_workspace_bytes(
         file_kind: Some(kind.to_string()),
         size_bytes: Some(dest_meta.len()),
     })
+}
+
+#[tauri::command]
+pub fn parse_reference_file(
+    name: String,
+    data_base64: String,
+) -> Result<crate::reference_files::ParsedReferenceFile, CommandError> {
+    let bytes = crate::mp4::decode_base64(&data_base64)?;
+    crate::reference_files::parse_reference_file_bytes(&name, &bytes)
 }
