@@ -59,6 +59,8 @@ pub fn run() {
             commands::save_skill,
             commands::delete_skill,
             commands::skills_dir,
+            commands::latest_release,
+            commands::open_release_page,
         ])
         .run(tauri::generate_context!())
         .expect("animation-workbench failed to start");

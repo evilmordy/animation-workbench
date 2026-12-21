@@ -442,7 +442,14 @@ export async function completeTurn(
     const attempt = await postChatRetrying(target, body, secrets);
     if (attempt.status >= 200 && attempt.status < 300) {
       if (attempt.payload === null) throw new AppError("返回内容无法识别", 502, "upstream");
-      return { ...readModelReply(attempt.payload), notes, toolsDisabled, imagesDisabled };
+      const usage = attempt.payload && typeof attempt.payload === "object" ? (attempt.payload as { usage?: unknown }).usage : undefined;
+      return {
+        ...readModelReply(attempt.payload),
+        notes,
+        toolsDisabled,
+        imagesDisabled,
+        ...(usage && typeof usage === "object" ? { usage } : {}),
+      };
     }
     if (attempt.status === 401 || attempt.status === 403 || attempt.status === 429) raiseAttempt(attempt);
     const why = shortDetail(attempt.detail);

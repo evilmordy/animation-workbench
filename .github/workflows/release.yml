@@ -117,3 +117,50 @@ jobs:
           tag_name: ${{ inputs.tag || github.ref_name }}
           fail_on_unmatched_files: true
           files: release-assets/*
+
+  finalize:
+    name: SHA256 checksums
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          mkdir -p release-assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'Htmlcise_*' --dir release-assets --clobber
+          cd release-assets
+          ls -la
+          test "$(ls Htmlcise_* | wc -l)" -ge 6
+
+      - name: Write SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum Htmlcise_* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh release upload "$TAG" release-assets/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Add checksum and unsigned-app notes to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > body.md
+          if grep -q 'SHA256SUMS.txt' body.md; then
+            echo 'Release notes already mention SHA256SUMS.txt'
+            exit 0
+          fi
+          cat >> body.md <<-'NOTES'
+
+          	## 校验与未签名提示
+
+          	- `SHA256SUMS.txt` 记录各安装包的 SHA256。Linux：`sha256sum -c SHA256SUMS.txt --ignore-missing`；macOS：`shasum -a 256 -c SHA256SUMS.txt`；Windows PowerShell：`Get-FileHash .\Htmlcise_*.exe -Algorithm SHA256` 后与文件中对应行比对。
+          	- 安装包未做代码签名。Windows SmartScreen：点「更多信息」→「仍要运行」。macOS Gatekeeper：执行 `xattr -cr /Applications/Htmlcise.app`，或到「系统设置 → 隐私与安全性」点「仍要打开」。
+          NOTES
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file body.md

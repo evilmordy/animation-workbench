@@ -1,4 +1,5 @@
-import { ApiError, runFilmAgent } from "./api";
+import { ApiError, runFilmAgent, takeLastRunUsage } from "./api";
+import { emptyRunUsage, mergeRunUsage, type RunUsage } from "./usage";
 import type { AgentTools } from "./agent";
 import { processSink, startProcessGroup } from "./process-panel";
 import { finalizeModelCode } from "./film-code";
@@ -50,6 +51,8 @@ export type FilmRunHost = {
   getReferences: (prompt: string) => Promise<ReferenceAttachment[]>;
   getWorkspaceFiles?: () => string[];
   agentTools: AgentTools;
+  /** 一次生成 / 修改 / 队列结束后回报本次消耗统计（失败或取消时也回报已发生的部分）。 */
+  reportUsage?: (usage: RunUsage) => void;
 };
 
 export type FilmRun = {
@@ -71,6 +74,24 @@ export type FilmRun = {
 };
 
 export function createFilmRun(host: FilmRunHost): FilmRun {
+  let actionUsage: RunUsage | null = null;
+
+  function beginUsage() {
+    actionUsage = emptyRunUsage();
+  }
+
+  /** 取出刚结束的一次 runFilmAgent 统计并并入本次操作。 */
+  function collectUsage() {
+    const usage = takeLastRunUsage();
+    if (usage && actionUsage) mergeRunUsage(actionUsage, usage);
+  }
+
+  function endUsage() {
+    const usage = actionUsage;
+    actionUsage = null;
+    if (usage && usage.calls > 0) host.reportUsage?.(usage);
+  }
+
   function applyFilmResult(
     code: string,
     cues: CueDraft[] | null,
@@ -158,6 +179,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     const project = host.getProject();
     const current = project.breakpoints.find((item) => item.id === id);
     if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
+    if (!actionUsage) beginUsage();
     startProcessGroup(`断点 ${formatTime(current.timeMs)}`, host.runState.kind() === "queue");
     const result = await runFilmAgent({
       mode: "revise",
@@ -169,7 +191,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       skills: project.skills,
       ...(await referencesOf(current.prompt.trim())),
       ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
-    }, host.agentTools, processSink());
+    }, host.agentTools, processSink()).finally(collectUsage);
     applyFilmResult(result.code, result.cues);
     return finishedStatus(result.mode, result.steps);
   }
@@ -178,6 +200,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     const project = host.getProject();
     const current = project.clips.find((item) => item.id === id);
     if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
+    if (!actionUsage) beginUsage();
     startProcessGroup(`片段 ${formatTime(current.startMs)}–${formatTime(current.endMs)}`, host.runState.kind() === "queue");
     const result = await runFilmAgent({
       mode: "revise-clip",
@@ -190,7 +213,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       skills: project.skills,
       ...(await referencesOf(current.prompt.trim())),
       ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
-    }, host.agentTools, processSink());
+    }, host.agentTools, processSink()).finally(collectUsage);
     applyFilmResult(result.code, result.cues);
     return finishedStatus(result.mode, result.steps);
   }
@@ -211,6 +234,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       return;
     }
     const token = host.runState.begin("create");
+    beginUsage();
     startProcessGroup("整片", false);
     host.startPendingWatch("整片生成中");
     host.paintInspector();
@@ -223,7 +247,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
         skills: project.skills,
         ...(await referencesOf(project.prompt.trim())),
       ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
-      }, host.agentTools, processSink());
+      }, host.agentTools, processSink()).finally(collectUsage);
       if (!host.runState.isCurrent(token)) return;
       applyFilmResult(result.code, result.cues, result.durationMs, { scenes: result.scenes, subtitles: result.subtitles });
       host.setStatus(finishedStatus(result.mode, result.steps), "ok");
@@ -232,6 +256,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       if (handleApiFailure(error)) return;
       host.setStatus(error instanceof Error ? error.message : "生成失败", "error");
     } finally {
+      endUsage();
       if (host.runState.finish(token)) host.paintInspector();
     }
   }
@@ -251,6 +276,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     if (host.runState.kind()) return;
     if (!requireApiReady()) return;
     const token = host.runState.begin("revise");
+    beginUsage();
     host.runState.setRunningJobKey(`point:${current.id}`);
     host.startPendingWatch(`修改断点 ${formatTime(current.timeMs)}`);
     host.paintInspector();
@@ -263,6 +289,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       if (handleApiFailure(error)) return;
       host.setStatus(error instanceof Error ? error.message : "修改失败", "error");
     } finally {
+      endUsage();
       if (host.runState.finish(token)) host.paintInspector();
     }
   }
@@ -282,6 +309,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     if (host.runState.kind()) return;
     if (!requireApiReady()) return;
     const token = host.runState.begin("revise-clip");
+    beginUsage();
     host.runState.setRunningJobKey(`clip:${current.id}`);
     host.startPendingWatch(`修改片段 ${formatTime(current.startMs)}–${formatTime(current.endMs)}`);
     host.paintInspector();
@@ -294,6 +322,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       if (handleApiFailure(error)) return;
       host.setStatus(error instanceof Error ? error.message : "修改失败", "error");
     } finally {
+      endUsage();
       if (host.runState.finish(token)) host.paintInspector();
     }
   }
@@ -310,6 +339,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     if (host.runState.kind()) return;
     if (!requireApiReady()) return;
     const token = host.runState.begin("queue");
+    beginUsage();
     let done = 0;
     host.paintInspector();
     try {
@@ -338,6 +368,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       host.stopPendingWatch();
       host.setStatus(done === 1 ? "一并发完成" : `一并发完成（${done}）`, "ok");
     } finally {
+      endUsage();
       if (host.runState.finish(token)) host.paintInspector();
     }
   }

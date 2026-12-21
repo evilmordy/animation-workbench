@@ -12,6 +12,8 @@
     <div class="app">
       <header class="topbar">
         <div class="brand">Htmlcise</div>
+        <button id="app-version" type="button" class="app-version" title="检查更新"></button>
+        <a id="update-badge" class="update-badge" href="https://github.com/evilmordy/animation-workbench/releases" target="_blank" rel="noopener noreferrer" hidden></a>
         <span id="workspace-chip" class="workspace-chip" hidden title=""></span>
         <button id="workspace-sidebar-toggle" type="button" class="ws-toggle" title="工作区文件栏（Ctrl+B）" aria-label="工作区文件栏" aria-controls="workspace-sidebar" aria-expanded="false">
           <svg class="ws-toggle-icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -214,6 +216,7 @@
               <button id="copy-code" type="button" class="btn btn-ghost" title="复制成片代码到剪贴板">复制代码</button>
             </div>
             <p id="status" class="status" role="status"></p>
+            <span id="usage-stats" class="usage-stats" hidden></span>
           </div>
           <div id="process-slot" class="process-slot"></div>
         </aside>

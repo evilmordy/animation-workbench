@@ -1517,3 +1517,47 @@ mod workspace_agent_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+
+
+const RELEASES_PAGE: &str = "https://github.com/evilmordy/animation-workbench/releases";
+
+/// 查询 GitHub 最新 Release（桌面端页面受 CSP 限制不能直连外网）。失败时返回 Null，前端静默忽略。
+#[tauri::command]
+pub async fn latest_release() -> serde_json::Value {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .user_agent(concat!("Htmlcise/", env!("CARGO_PKG_VERSION")))
+        .build()
+    else {
+        return serde_json::Value::Null;
+    };
+    let response = client
+        .get("https://api.github.com/repos/evilmordy/animation-workbench/releases/latest")
+        .header("accept", "application/vnd.github+json")
+        .send()
+        .await;
+    let Ok(response) = response else {
+        return serde_json::Value::Null;
+    };
+    if !response.status().is_success() {
+        return serde_json::Value::Null;
+    }
+    let payload = response.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
+    serde_json::json!({
+        "tag_name": payload.get("tag_name").cloned().unwrap_or(serde_json::Value::Null),
+        "html_url": payload.get("html_url").cloned().unwrap_or(serde_json::Value::Null),
+        "draft": payload.get("draft").cloned().unwrap_or(serde_json::Value::Null),
+    })
+}
+
+/// 用系统浏览器打开本仓库的 Release 页面；只接受本仓库 releases 路径下的 https 链接。
+#[tauri::command]
+pub fn open_release_page(url: String) -> Result<(), CommandError> {
+    let rest = url.strip_prefix(RELEASES_PAGE).unwrap_or("\u{0}");
+    let safe = (rest.is_empty() || rest.starts_with('/'))
+        && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_'));
+    if !safe {
+        return Err(CommandError::new("链接不允许打开", "bad_request"));
+    }
+    spawn_open(Path::new(&url))
+}

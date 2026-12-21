@@ -507,6 +507,9 @@ pub struct TurnResult {
     pub notes: Vec<String>,
     pub tools_disabled: bool,
     pub images_disabled: bool,
+    /// 上游响应里的 usage 原样透传（prompt/completion/total_tokens 与缓存命中），前端负责解析与累计。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<serde_json::Value>,
 }
 
 pub fn read_model_reply(payload: &serde_json::Value) -> (String, String, Vec<TurnToolCall>) {
@@ -675,6 +678,7 @@ async fn complete_turn_inner(
                 return Err(CommandError::new("返回内容无法识别", "upstream"));
             };
             let (content, reasoning, tool_calls) = read_model_reply(&payload);
+            let usage = payload.get("usage").filter(|usage| usage.is_object()).cloned();
             return Ok(TurnResult {
                 ok: true,
                 content,
@@ -683,6 +687,7 @@ async fn complete_turn_inner(
                 notes,
                 tools_disabled,
                 images_disabled,
+                usage,
             });
         }
         if matches!(attempt.status, 401 | 403 | 429) {

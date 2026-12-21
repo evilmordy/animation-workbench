@@ -29,6 +29,8 @@ export type TurnResult = ModelReply & {
   notes: string[];
   toolsDisabled: boolean;
   imagesDisabled: boolean;
+  /** 上游响应的 usage 原样透传，由 usage.ts 解析。 */
+  usage?: unknown;
 };
 
 export type CapturedFrame = { timeMs: number; png?: string; error?: string };

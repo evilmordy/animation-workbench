@@ -67,6 +67,9 @@ import { byId, blocksShortcut, surfaceMessage } from "./dom";
 import { NO_FILM_CODE_MESSAGE, SHORTCUT_HELP_ROWS, copyCodeStatus, hasFilmCode, helpKeyAction, isDeleteSelectionKey, writeClipboardText } from "./shortcuts";
 import { adjacentBreakpoint, adjacentMarker, advancePlayhead, isRateToggleKey, markerJumpDirection, nextPreviewRate, nudgeMarkerTarget, nudgeMarkerTime, previewRateLabel, playheadForStart, stepDirection, stepPlayhead, timeMarkers } from "./playback";
 import { isDesktop } from "./tauri";
+import { mountUpdateCheck } from "./update-ui";
+import { ffmpegInstallCommand } from "./ffmpeg-hint";
+import { emptyRunUsage, formatRunUsage, formatSessionUsage, mergeRunUsage, type RunUsage } from "./usage";
 import { formatTime, parseTimeInput } from "./time";
 import type { Clip, HostToPreview, PreviewToHost, Project } from "./types";
 
@@ -215,6 +218,50 @@ let lastTick = 0;
 function setStatus(message: string, tone: "info" | "ok" | "error") {
   statusEl.textContent = surfaceMessage(message);
   statusEl.dataset.tone = tone;
+  syncFfmpegCopy(message);
+}
+
+// ---- 缺少 ffmpeg 时在状态栏旁给出「复制安装命令」 ----
+
+let ffmpegCopyButton: HTMLButtonElement | null = null;
+
+function syncFfmpegCopy(message: string) {
+  const command = ffmpegInstallCommand(message);
+  if (!command) {
+    ffmpegCopyButton?.remove();
+    ffmpegCopyButton = null;
+    return;
+  }
+  if (!ffmpegCopyButton) {
+    ffmpegCopyButton = document.createElement("button");
+    ffmpegCopyButton.type = "button";
+    ffmpegCopyButton.className = "btn btn-ghost btn-sm ffmpeg-copy";
+    statusEl.after(ffmpegCopyButton);
+  }
+  const button = ffmpegCopyButton;
+  button.textContent = "复制安装命令";
+  button.title = command;
+  button.onclick = async () => {
+    const ok = await writeClipboardText(command);
+    button.textContent = ok ? "已复制" : "复制失败";
+    window.setTimeout(() => {
+      if (ffmpegCopyButton === button) button.textContent = "复制安装命令";
+    }, 1600);
+  };
+}
+
+// ---- 消耗统计：本次生成的耗时 / 调用次数 / tokens，外加本次会话累计 ----
+
+const usageStatsEl = byId<HTMLSpanElement>("usage-stats");
+const sessionUsage = emptyRunUsage();
+let sessionRuns = 0;
+
+function reportUsage(usage: RunUsage) {
+  sessionRuns += 1;
+  mergeRunUsage(sessionUsage, usage);
+  usageStatsEl.textContent = formatRunUsage(usage);
+  usageStatsEl.title = formatSessionUsage(sessionUsage, sessionRuns);
+  usageStatsEl.hidden = false;
 }
 
 function paintApiState() {
@@ -1009,6 +1056,7 @@ filmRun = createFilmRun({
   focusClip,
   getReferences: (prompt) => fileMentions.referencesFor(prompt),
   getWorkspaceFiles: () => workspace.readableFiles(),
+  reportUsage,
   agentTools: {
     listWorkspaceFiles: () => listWorkspaceFilesRecursive(),
     readWorkspaceFile: (path) => readWorkspaceFileUnified(path),
@@ -1933,3 +1981,5 @@ jobClearSelect.addEventListener("click", () => {
   selectedJobs.clear();
   paintInspector();
 });
+
+mountUpdateCheck(setStatus);

@@ -4,6 +4,7 @@ import type { CueDraft, GenerateRequest, ProjectScene, SubtitleLine } from "./ty
 import { invokeCommand, isDesktop, readFailure } from "./tauri";
 import { runAgent, type AgentTools, type ProcessSink } from "./agent";
 import { loadReasoningEffort } from "./storage";
+import { addCall, emptyRunUsage, parseUsage, type RunUsage } from "./usage";
 import type { ChatMessage, TurnResult } from "./agent-protocol";
 
 export class ApiError extends Error {
@@ -64,6 +65,15 @@ export type FilmResult = {
   scenes?: ProjectScene[];
   subtitles?: SubtitleLine[];
 };
+
+// 最近一次 runFilmAgent 的消耗统计；失败或取消时也保留已发生的调用，供界面读取。
+let lastRunUsage: RunUsage | null = null;
+
+export function takeLastRunUsage(): RunUsage | null {
+  const usage = lastRunUsage;
+  lastRunUsage = null;
+  return usage;
+}
 
 function failureMessage(payload: unknown, fallback: string): ApiError {
   const failure = readFailure(payload);
@@ -421,6 +431,7 @@ function readTurn(payload: unknown): TurnResult {
     notes: Array.isArray(body.notes) ? body.notes.filter((note): note is string => typeof note === "string") : [],
     toolsDisabled: body.toolsDisabled === true,
     imagesDisabled: body.imagesDisabled === true,
+    ...(body.usage && typeof body.usage === "object" ? { usage: body.usage } : {}),
   };
 }
 
@@ -430,11 +441,28 @@ export async function runFilmAgent(
   sink: ProcessSink,
 ): Promise<FilmResult> {
   agentCancelled = false;
+  const startedAt = Date.now();
+  const usage = emptyRunUsage();
+  lastRunUsage = usage;
+  try {
+    return await runFilmAgentInner(input, tools, sink, usage);
+  } finally {
+    usage.elapsedMs = Date.now() - startedAt;
+  }
+}
+
+async function runFilmAgentInner(
+  input: GenerateRequest,
+  tools: AgentTools,
+  sink: ProcessSink,
+  usage: RunUsage,
+): Promise<FilmResult> {
   const opening = readOpening(await agentCall({ phase: "prepare", request: input }));
   const result = await runAgent(
     input,
     async (turn) => {
       const reply = readTurn(await agentCall({ phase: "turn", messages: turn.messages, tools: turn.tools, reasoningEffort: loadReasoningEffort() }));
+      addCall(usage, parseUsage(reply.usage));
       if (agentCancelled) throw new ApiError("已取消", "cancelled");
       return reply;
     },
