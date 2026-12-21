@@ -80,6 +80,7 @@ jobs:
       - name: Add Rust targets
         if: matrix.rust_targets != ''
         shell: bash
+        working-directory: src-tauri
         run: rustup target add ${{ matrix.rust_targets }}
 
       - name: Rust cache
