@@ -66,25 +66,54 @@ async function inlineImages(original: Element, clone: Element) {
   });
 }
 
-async function snapshot(shadow: ShadowRoot, scale = 1): Promise<string> {
-  const k = scale === 2 ? 2 : 1;
-  const outW = STAGE_WIDTH * k;
-  const outH = STAGE_HEIGHT * k;
-  const clone = document.createElement("div");
-  shadow.childNodes.forEach((node) => clone.append(node.cloneNode(true)));
-  await inlineImages(shadow as unknown as Element, clone);
+type RenderImageFormat = "png" | "jpeg";
+const xmlSerializer = new XMLSerializer();
+let reusableCanvas: HTMLCanvasElement | null = null;
+let reusableCtx: CanvasRenderingContext2D | null = null;
+
+function getRenderCanvas(outW: number, outH: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
+  if (!reusableCanvas) {
+    reusableCanvas = document.createElement("canvas");
+    reusableCtx = reusableCanvas.getContext("2d");
+  }
+  if (!reusableCtx) throw new Error("无法创建画布");
+  if (reusableCanvas.width !== outW || reusableCanvas.height !== outH) {
+    reusableCanvas.width = outW;
+    reusableCanvas.height = outH;
+  }
+  return { canvas: reusableCanvas, ctx: reusableCtx };
+}
+
+async function serializeShadowXhtml(shadow: ShadowRoot): Promise<string> {
   const parts: string[] = [];
-  clone.childNodes.forEach((node) => {
-    parts.push(node instanceof Element ? new XMLSerializer().serializeToString(node) : "");
-  });
-  const xhtml =
+  const hasExternalMedia = shadow.querySelector("img, canvas") !== null;
+  if (!hasExternalMedia) {
+    shadow.childNodes.forEach((node) => {
+      if (node instanceof Element) parts.push(xmlSerializer.serializeToString(node));
+    });
+  } else {
+    const clone = document.createElement("div");
+    shadow.childNodes.forEach((node) => clone.append(node.cloneNode(true)));
+    await inlineImages(shadow as unknown as Element, clone);
+    clone.childNodes.forEach((node) => {
+      if (node instanceof Element) parts.push(xmlSerializer.serializeToString(node));
+    });
+  }
+  return (
     '<div xmlns="http://www.w3.org/1999/xhtml" style="width:' +
     STAGE_WIDTH +
     "px;height:" +
     STAGE_HEIGHT +
     'px;background:#050505;position:relative;overflow:hidden">' +
     parts.join("") +
-    "</div>";
+    "</div>"
+  );
+}
+
+async function rasterizeXhtml(xhtml: string, scale: number, format: RenderImageFormat): Promise<string> {
+  const k = scale === 2 ? 2 : 1;
+  const outW = STAGE_WIDTH * k;
+  const outH = STAGE_HEIGHT * k;
   const svg =
     '<svg xmlns="http://www.w3.org/2000/svg" width="' +
     outW +
@@ -109,13 +138,16 @@ async function snapshot(shadow: ShadowRoot, scale = 1): Promise<string> {
   img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
   const timeout = new Promise<void>((_resolve, reject) => setTimeout(() => reject(new Error("截图超时")), 10_000));
   await Promise.race([loaded, timeout]);
-  const out = document.createElement("canvas");
-  out.width = outW;
-  out.height = outH;
-  const ctx = out.getContext("2d");
-  if (!ctx) throw new Error("无法创建画布");
+  const { canvas, ctx } = getRenderCanvas(outW, outH);
+  ctx.fillStyle = "#050505";
+  ctx.fillRect(0, 0, outW, outH);
   ctx.drawImage(img, 0, 0, outW, outH);
-  return out.toDataURL("image/png");
+  return format === "jpeg" ? canvas.toDataURL("image/jpeg", 0.95) : canvas.toDataURL("image/png");
+}
+
+async function snapshot(shadow: ShadowRoot, scale = 1): Promise<string> {
+  const xhtml = await serializeShadowXhtml(shadow);
+  return rasterizeXhtml(xhtml, scale, "png");
 }
 
 const SKIP_TAGS = new Set([
@@ -337,9 +369,11 @@ let chain: Promise<void> = Promise.resolve();
 let renderSession: {
   mounted: MountedStage;
   scale: number;
+  format: RenderImageFormat;
   subtitleOffsetMs: number;
   subtitles: SubtitleLine[];
   showSubtitles: boolean;
+  lastXhtml: string | null;
 } | null = null;
 
 window.addEventListener("message", (event: MessageEvent) => {
@@ -352,6 +386,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     timesMs?: unknown;
     timeMs?: unknown;
     scale?: unknown;
+    format?: unknown;
     subtitleOffsetMs?: unknown;
     subtitles?: unknown;
     showSubtitles?: unknown;
@@ -364,6 +399,7 @@ window.addEventListener("message", (event: MessageEvent) => {
 
   if (data.type === "render-open") {
     const scale = data.scale === 2 ? 2 : 1;
+    const format: RenderImageFormat = data.format === "jpeg" ? "jpeg" : "png";
     const subtitleOffsetMs = Number(data.subtitleOffsetMs) || 0;
     const subtitles = Array.isArray(data.subtitles) ? (data.subtitles as SubtitleLine[]) : [];
     const showSubtitles = data.showSubtitles !== false;
@@ -375,7 +411,7 @@ window.addEventListener("message", (event: MessageEvent) => {
           post({ type: "render-opened", id, ok: false, error: mounted.error });
           return;
         }
-        renderSession = { mounted, scale, subtitleOffsetMs, subtitles, showSubtitles };
+        renderSession = { mounted, scale, format, subtitleOffsetMs, subtitles, showSubtitles, lastXhtml: null };
         post({ type: "render-opened", id, ok: true });
       } catch (err) {
         post({ type: "render-opened", id, ok: false, error: err instanceof Error ? err.message : "渲染初始化失败" });
@@ -397,9 +433,14 @@ window.addEventListener("message", (event: MessageEvent) => {
           ? getActiveSubtitle(renderSession.subtitles, renderSession.subtitleOffsetMs + timeMs)?.text ?? null
           : null;
         renderSession.mounted.setSubtitle(subText);
-        void stage.offsetWidth;
-        const png = await snapshot(renderSession.mounted.shadow, renderSession.scale);
-        post({ type: "render-frame-ok", id, png });
+        const xhtml = await serializeShadowXhtml(renderSession.mounted.shadow);
+        if (renderSession.lastXhtml !== null && xhtml === renderSession.lastXhtml) {
+          post({ type: "render-frame-ok", id, repeat: true });
+          return;
+        }
+        const image = await rasterizeXhtml(xhtml, renderSession.scale, renderSession.format);
+        renderSession.lastXhtml = xhtml;
+        post({ type: "render-frame-ok", id, png: image });
       } catch (err) {
         post({ type: "render-frame-ok", id, error: err instanceof Error ? err.message : "逐帧渲染失败" });
       }

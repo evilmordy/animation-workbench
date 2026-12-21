@@ -1,4 +1,4 @@
-//! 桌面端 MP4 分段流式导出会话（image2pipe PNG → 分段 libx264 → ffmpeg concat 无损拼接）。
+//! 桌面端 MP4 并发分段流式导出会话（image2pipe JPEG/PNG + 静止帧复用 → 多段并行 libx264 veryfast → ffmpeg concat 无损拼接）。
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -61,8 +61,39 @@ const MAX_SEGMENT_FRAMES: u32 = 10_800; // 单段 6 分钟 @ 30fps
 const MAX_TOTAL_FRAMES: u32 = 108_000; // 总片 60 分钟 @ 30fps
 const MAX_SEGMENTS: usize = 120;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
-const MAX_BATCH: usize = 32;
+const MAX_BATCH: usize = 64;
 const MAX_SESSIONS: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameFormat {
+    Png,
+    Jpeg,
+}
+
+impl FrameFormat {
+    pub fn parse(raw: Option<&str>) -> Result<Self, CommandError> {
+        match raw {
+            None | Some("png") => Ok(Self::Png),
+            Some("jpeg") | Some("jpg") => Ok(Self::Jpeg),
+            Some(_) => Err(CommandError::new(
+                "不支持的帧图像格式（仅支持 png / jpeg）。",
+                "bad_request",
+            )),
+        }
+    }
+
+    fn vcodec(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "mjpeg",
+        }
+    }
+}
+
+enum FrameOp {
+    Image(Vec<u8>),
+    Repeat(u32),
+}
 
 struct ActiveEncoder {
     child: Child,
@@ -77,26 +108,35 @@ impl ActiveEncoder {
     }
 }
 
+struct SegmentState {
+    expected: u32,
+    written: u32,
+    path: PathBuf,
+    encoder: Option<ActiveEncoder>,
+    last_frame: Option<Vec<u8>>,
+    completed: bool,
+}
+
 struct Mp4Session {
     bin: String,
     fps: u32,
     width: u32,
     height: u32,
+    format: FrameFormat,
     temp_dir: PathBuf,
     out_path: PathBuf,
-    segment_frames: Vec<u32>,
-    segment_paths: Vec<PathBuf>,
-    seg_index: usize,
-    seg_written: u32,
-    encoder: Option<ActiveEncoder>,
+    segments: Vec<SegmentState>,
     total_frames: u32,
     written_frames: u32,
 }
 
 impl Mp4Session {
     fn abort(mut self) {
-        if let Some(enc) = self.encoder.take() {
-            enc.abort();
+        for seg in &mut self.segments {
+            if let Some(enc) = seg.encoder.take() {
+                enc.abort();
+            }
+            seg.last_frame = None;
         }
         let _ = std::fs::remove_dir_all(&self.temp_dir);
     }
@@ -117,10 +157,21 @@ impl Mp4Manager {
         height: u32,
         total_frames: u32,
         segment_frames: Option<Vec<u32>>,
+        format: FrameFormat,
     ) -> Result<String, CommandError> {
-        self.start_with_bin("ffmpeg", out_path, fps, width, height, total_frames, segment_frames)
+        self.start_with_bin(
+            "ffmpeg",
+            out_path,
+            fps,
+            width,
+            height,
+            total_frames,
+            segment_frames,
+            format,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_with_bin(
         &mut self,
         bin: &str,
@@ -130,6 +181,7 @@ impl Mp4Manager {
         height: u32,
         total_frames: u32,
         segment_frames: Option<Vec<u32>>,
+        format: FrameFormat,
     ) -> Result<String, CommandError> {
         if self.sessions.len() >= MAX_SESSIONS {
             return Err(CommandError::new(
@@ -138,7 +190,8 @@ impl Mp4Manager {
             ));
         }
         validate_params(fps, width, height, total_frames)?;
-        let segments = normalize_segments(total_frames, segment_frames)?;
+        let seg_counts = normalize_segments(total_frames, segment_frames)?;
+        check_ffmpeg_available(bin)?;
 
         self.next_id = self.next_id.wrapping_add(1);
         let id = format!("mp4-{}", self.next_id);
@@ -146,17 +199,18 @@ impl Mp4Manager {
         std::fs::create_dir_all(&temp_dir)
             .map_err(|err| CommandError::new(format!("无法创建临时目录：{err}"), "io_error"))?;
 
-        let segment_paths: Vec<PathBuf> = (0..segments.len())
-            .map(|i| temp_dir.join(format!("seg-{i:03}.mp4")))
+        let segments = seg_counts
+            .into_iter()
+            .enumerate()
+            .map(|(i, expected)| SegmentState {
+                expected,
+                written: 0,
+                path: temp_dir.join(format!("seg-{i:03}.mp4")),
+                encoder: None,
+                last_frame: None,
+                completed: false,
+            })
             .collect();
-
-        let encoder = match spawn_encoder(bin, &segment_paths[0], fps, width, height) {
-            Ok(enc) => enc,
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&temp_dir);
-                return Err(err);
-            }
-        };
 
         self.sessions.insert(
             id.clone(),
@@ -165,13 +219,10 @@ impl Mp4Manager {
                 fps,
                 width,
                 height,
+                format,
                 temp_dir,
                 out_path,
-                segment_frames: segments,
-                segment_paths,
-                seg_index: 0,
-                seg_written: 0,
-                encoder: Some(encoder),
+                segments,
                 total_frames,
                 written_frames: 0,
             },
@@ -179,93 +230,122 @@ impl Mp4Manager {
         Ok(id)
     }
 
-    pub fn append_frames(&mut self, id: &str, frames: &[String]) -> Result<u32, CommandError> {
+    pub fn append_frames(
+        &mut self,
+        id: &str,
+        segment_index: Option<usize>,
+        frames: &[String],
+    ) -> Result<u32, CommandError> {
         if frames.is_empty() || frames.len() > MAX_BATCH {
             return Err(CommandError::new("帧批次数量不对。", "bad_request"));
         }
+
+        let (format, seg_idx) = {
+            let session = self
+                .sessions
+                .get(id)
+                .ok_or_else(|| CommandError::new("导出会话不存在或已取消。", "not_found"))?;
+            let idx = match segment_index {
+                Some(i) => {
+                    if i >= session.segments.len() {
+                        return Err(CommandError::new("分段索引超出范围。", "bad_request"));
+                    }
+                    i
+                }
+                None => session
+                    .segments
+                    .iter()
+                    .position(|s| !s.completed)
+                    .ok_or_else(|| CommandError::new("写入帧数超出分段总数。", "bad_request"))?,
+            };
+            if session.segments[idx].completed {
+                return Err(CommandError::new("该分段已完成写入。", "bad_request"));
+            }
+            (session.format, idx)
+        };
+
+        let mut ops = Vec::with_capacity(frames.len());
+        let mut batch_count: u32 = 0;
+        for raw in frames {
+            let op = parse_frame_op(raw, format)?;
+            let n = match op {
+                FrameOp::Image(_) => 1,
+                FrameOp::Repeat(c) => c,
+            };
+            batch_count = batch_count
+                .checked_add(n)
+                .ok_or_else(|| CommandError::new("帧数溢出。", "bad_request"))?;
+            ops.push(op);
+        }
+
         {
             let session = self
                 .sessions
                 .get(id)
                 .ok_or_else(|| CommandError::new("导出会话不存在或已取消。", "not_found"))?;
-            let next_count = session
+            let seg = &session.segments[seg_idx];
+            if seg.written.checked_add(batch_count).unwrap_or(u32::MAX) > seg.expected {
+                return Err(CommandError::new("写入帧数超出当前分段帧数。", "bad_request"));
+            }
+            if session
                 .written_frames
-                .checked_add(frames.len() as u32)
-                .unwrap_or(u32::MAX);
-            if next_count > session.total_frames {
+                .checked_add(batch_count)
+                .unwrap_or(u32::MAX)
+                > session.total_frames
+            {
                 return Err(CommandError::new("写入帧数超出预设总帧数。", "bad_request"));
             }
         }
 
-        for raw in frames {
-            let png = decode_png_base64(raw)?;
-            let write_result = {
-                let session = self
-                    .sessions
-                    .get_mut(id)
-                    .ok_or_else(|| CommandError::new("导出会话不存在或已取消。", "not_found"))?;
-
-                if session.encoder.is_none() {
-                    if session.seg_index >= session.segment_paths.len() {
-                        return Err(CommandError::new("写入帧数超出分段总数。", "bad_request"));
-                    }
-                    let enc = spawn_encoder(
-                        &session.bin,
-                        &session.segment_paths[session.seg_index],
-                        session.fps,
-                        session.width,
-                        session.height,
-                    )?;
-                    session.encoder = Some(enc);
-                }
-
-                let res = match session.encoder.as_mut().and_then(|e| e.stdin.as_mut()) {
-                    Some(stdin) => stdin.write_all(&png),
-                    None => Err(std::io::Error::new(
-                        ErrorKind::BrokenPipe,
-                        "ffmpeg stdin closed",
-                    )),
-                };
-                if res.is_ok() {
-                    session.written_frames += 1;
-                    session.seg_written += 1;
-                }
-                res
-            };
-
-            if let Err(err) = write_result {
-                if let Some(dead) = self.sessions.remove(id) {
-                    dead.abort();
-                }
-                return Err(CommandError::new(
-                    format!("MP4 编码写入失败：{err}"),
-                    "ffmpeg_error",
-                ));
-            }
-
-            // 段满时关闭当前段 ffmpeg，及时落盘并释放内存
-            let seg_done = self
+        let write_result: Result<(), CommandError> = (|| {
+            let session = self
                 .sessions
-                .get(id)
-                .map(|s| s.seg_written >= s.segment_frames[s.seg_index])
-                .unwrap_or(false);
-            if seg_done {
-                let close_res = self
-                    .sessions
-                    .get_mut(id)
-                    .map(close_active_encoder)
-                    .unwrap_or(Ok(()));
-                if let Err(err) = close_res {
-                    if let Some(dead) = self.sessions.remove(id) {
-                        dead.abort();
+                .get_mut(id)
+                .ok_or_else(|| CommandError::new("导出会话不存在或已取消。", "not_found"))?;
+            let bin = session.bin.clone();
+            let fps = session.fps;
+            let width = session.width;
+            let height = session.height;
+            let format = session.format;
+            let seg = &mut session.segments[seg_idx];
+
+            if seg.encoder.is_none() {
+                seg.encoder = Some(spawn_encoder(&bin, &seg.path, fps, width, height, format)?);
+            }
+
+            for op in ops {
+                match op {
+                    FrameOp::Image(bytes) => {
+                        write_to_encoder(seg.encoder.as_mut(), &bytes)?;
+                        seg.last_frame = Some(bytes);
+                        seg.written += 1;
+                        session.written_frames += 1;
                     }
-                    return Err(err);
-                }
-                if let Some(session) = self.sessions.get_mut(id) {
-                    session.seg_index += 1;
-                    session.seg_written = 0;
+                    FrameOp::Repeat(count) => {
+                        let Some(prev) = seg.last_frame.as_deref() else {
+                            return Err(CommandError::new("分段首帧不能为重复帧。", "bad_request"));
+                        };
+                        for _ in 0..count {
+                            write_to_encoder(seg.encoder.as_mut(), prev)?;
+                        }
+                        seg.written += count;
+                        session.written_frames += count;
+                    }
                 }
             }
+
+            if seg.written >= seg.expected {
+                close_segment_encoder(seg)?;
+                seg.completed = true;
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            if let Some(dead) = self.sessions.remove(id) {
+                dead.abort();
+            }
+            return Err(err);
         }
 
         Ok(self.sessions.get(id).map(|s| s.written_frames).unwrap_or(0))
@@ -277,20 +357,33 @@ impl Mp4Manager {
             .remove(id)
             .ok_or_else(|| CommandError::new("导出会话不存在或已取消。", "not_found"))?;
 
-        if let Err(err) = close_active_encoder(&mut session) {
-            let _ = std::fs::remove_dir_all(&session.temp_dir);
-            return Err(err);
+        for seg in &mut session.segments {
+            if let Err(err) = close_segment_encoder(seg) {
+                session.abort();
+                return Err(err);
+            }
         }
 
-        let completed_count = session.seg_index.max(1).min(session.segment_paths.len());
-        let final_temp = if completed_count == 1 {
-            session.segment_paths[0].clone()
+        let completed_paths: Vec<PathBuf> = session
+            .segments
+            .iter()
+            .filter(|s| s.written > 0)
+            .map(|s| s.path.clone())
+            .collect();
+
+        if completed_paths.is_empty() {
+            let _ = std::fs::remove_dir_all(&session.temp_dir);
+            return Err(CommandError::new("没有可封装的视频帧。", "bad_request"));
+        }
+
+        let final_temp = if completed_paths.len() == 1 {
+            completed_paths[0].clone()
         } else {
             let merged = session.temp_dir.join("merged.mp4");
             if let Err(err) = concat_segments(
                 &session.bin,
                 &session.temp_dir,
-                &session.segment_paths[..completed_count],
+                &completed_paths,
                 &merged,
             ) {
                 let _ = std::fs::remove_dir_all(&session.temp_dir);
@@ -322,14 +415,43 @@ impl Mp4Manager {
     }
 }
 
+fn check_ffmpeg_available(bin: &str) -> Result<(), CommandError> {
+    ffmpeg_command(bin)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                CommandError::new(MISSING_FFMPEG_MESSAGE, "missing_ffmpeg")
+            } else {
+                CommandError::new(format!("无法启动 ffmpeg：{err}"), "ffmpeg_error")
+            }
+        })?;
+    Ok(())
+}
+
+fn write_to_encoder(encoder: Option<&mut ActiveEncoder>, bytes: &[u8]) -> Result<(), CommandError> {
+    let res = match encoder.and_then(|e| e.stdin.as_mut()) {
+        Some(stdin) => stdin.write_all(bytes),
+        None => Err(std::io::Error::new(
+            ErrorKind::BrokenPipe,
+            "ffmpeg stdin closed",
+        )),
+    };
+    res.map_err(|err| CommandError::new(format!("MP4 编码写入失败：{err}"), "ffmpeg_error"))
+}
+
 fn spawn_encoder(
     bin: &str,
     out_path: &Path,
     fps: u32,
     width: u32,
     height: u32,
+    format: FrameFormat,
 ) -> Result<ActiveEncoder, CommandError> {
-    let vf = format!("scale={width}:{height}:flags=lanczos,format=yuv420p");
+    let vf = format!("scale={width}:{height}:out_range=tv:flags=lanczos,format=yuv420p");
     let fps_str = fps.to_string();
     let mut child = ffmpeg_command(bin)
         .args([
@@ -340,7 +462,7 @@ fn spawn_encoder(
             "-f",
             "image2pipe",
             "-vcodec",
-            "png",
+            format.vcodec(),
             "-framerate",
             &fps_str,
             "-i",
@@ -356,7 +478,7 @@ fn spawn_encoder(
             "-pix_fmt",
             "yuv420p",
             "-preset",
-            "medium",
+            "veryfast",
             "-crf",
             "18",
             "-movflags",
@@ -378,8 +500,9 @@ fn spawn_encoder(
     Ok(ActiveEncoder { child, stdin })
 }
 
-fn close_active_encoder(session: &mut Mp4Session) -> Result<(), CommandError> {
-    let Some(mut enc) = session.encoder.take() else {
+fn close_segment_encoder(seg: &mut SegmentState) -> Result<(), CommandError> {
+    seg.last_frame = None;
+    let Some(mut enc) = seg.encoder.take() else {
         return Ok(());
     };
     enc.stdin.take();
@@ -533,14 +656,43 @@ pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, CommandError> {
     base64_decode(input).ok_or_else(|| CommandError::new("不是有效的 base64 数据。", "bad_request"))
 }
 
-fn decode_png_base64(raw: &str) -> Result<Vec<u8>, CommandError> {
+fn parse_frame_op(raw: &str, format: FrameFormat) -> Result<FrameOp, CommandError> {
+    if raw == "repeat" {
+        return Ok(FrameOp::Repeat(1));
+    }
+    if let Some(rest) = raw.strip_prefix("repeat:") {
+        let count: u32 = rest
+            .parse()
+            .map_err(|_| CommandError::new("重复帧数量格式不对。", "bad_request"))?;
+        if count == 0 || count > MAX_SEGMENT_FRAMES {
+            return Err(CommandError::new("重复帧数量超出允许范围。", "bad_request"));
+        }
+        return Ok(FrameOp::Repeat(count));
+    }
+    let bytes = decode_frame_base64(raw, format)?;
+    Ok(FrameOp::Image(bytes))
+}
+
+fn decode_frame_base64(raw: &str, format: FrameFormat) -> Result<Vec<u8>, CommandError> {
     let b64 = raw.split_once(',').map(|(_, rest)| rest).unwrap_or(raw);
     let bytes = decode_base64(b64)?;
-    if bytes.len() < 24 || bytes.len() > MAX_FRAME_BYTES {
-        return Err(CommandError::new("单帧 PNG 大小超出限制。", "bad_request"));
-    }
-    if bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4e || bytes[3] != 0x47 {
-        return Err(CommandError::new("帧数据不是有效的 PNG。", "bad_request"));
+    match format {
+        FrameFormat::Png => {
+            if bytes.len() < 24 || bytes.len() > MAX_FRAME_BYTES {
+                return Err(CommandError::new("单帧 PNG 大小超出限制。", "bad_request"));
+            }
+            if bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4e || bytes[3] != 0x47 {
+                return Err(CommandError::new("帧数据不是有效的 PNG。", "bad_request"));
+            }
+        }
+        FrameFormat::Jpeg => {
+            if bytes.len() < 16 || bytes.len() > MAX_FRAME_BYTES {
+                return Err(CommandError::new("单帧 JPEG 大小超出限制。", "bad_request"));
+            }
+            if bytes[0] != 0xff || bytes[1] != 0xd8 || bytes[2] != 0xff {
+                return Err(CommandError::new("帧数据不是有效的 JPEG。", "bad_request"));
+            }
+        }
     }
     Ok(bytes)
 }
@@ -610,20 +762,113 @@ mod tests {
                 1080,
                 30,
                 None,
+                FrameFormat::Jpeg,
             )
             .expect_err("should fail when binary is missing");
         assert_eq!(err, CommandError::new(MISSING_FFMPEG_MESSAGE, "missing_ffmpeg"));
     }
 
     #[test]
-    fn decode_png_base64_validates_magic_and_data_url() {
+    fn decode_frame_validates_png_jpeg_and_repeat_ops() {
         let mut fake_png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
         fake_png.extend_from_slice(&[0u8; 24]);
         let sample = "data:image/png;base64,iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-        let decoded = decode_png_base64(sample).expect("valid png header");
+        let decoded = decode_frame_base64(sample, FrameFormat::Png).expect("valid png header");
         assert_eq!(decoded, fake_png);
+        assert!(decode_frame_base64("data:image/png;base64,SGVsbG8gd29ybGQgMTIzNDU2Nzg5MDEyMzQ1Njc4OTA=", FrameFormat::Png).is_err());
 
-        let bad = decode_png_base64("data:image/png;base64,SGVsbG8gd29ybGQgMTIzNDU2Nzg5MDEyMzQ1Njc4OTA=");
-        assert!(bad.is_err());
+        // JPEG header 0xFF 0xD8 0xFF + 16 bytes
+        let jpeg_sample = "data:image/jpeg;base64,/9j/AAAAAAAAAAAAAAAAAAAAAA==";
+        let decoded_jpg = decode_frame_base64(jpeg_sample, FrameFormat::Jpeg).expect("valid jpeg header");
+        assert_eq!(&decoded_jpg[..3], &[0xff, 0xd8, 0xff]);
+        assert!(decode_frame_base64(sample, FrameFormat::Jpeg).is_err());
+
+        // Repeat tokens
+        assert!(matches!(parse_frame_op("repeat", FrameFormat::Jpeg), Ok(FrameOp::Repeat(1))));
+        assert!(matches!(parse_frame_op("repeat:12", FrameFormat::Jpeg), Ok(FrameOp::Repeat(12))));
+        assert!(parse_frame_op("repeat:0", FrameFormat::Jpeg).is_err());
+        assert!(parse_frame_op("repeat:abc", FrameFormat::Jpeg).is_err());
+    }
+
+    fn base64_encode(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+            let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        }
+        out
+    }
+
+    #[test]
+    fn parallel_out_of_order_segments_with_repeat_and_cancel() {
+        if check_ffmpeg_available("ffmpeg").is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("awb-mp4-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Generate a real 160x90 JPEG frame via ffmpeg
+        let jpg_path = dir.join("frame.jpg");
+        let status = ffmpeg_command("ffmpeg")
+            .args([
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=blue:s=160x90:d=0.04",
+                "-frames:v", "1",
+            ])
+            .arg(&jpg_path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let jpg_bytes = std::fs::read(&jpg_path).unwrap();
+        let data_url = format!("data:image/jpeg;base64,{}", base64_encode(&jpg_bytes));
+
+        let out_mp4 = dir.join("out.mp4");
+        let mut mgr = Mp4Manager::default();
+        let sid = mgr
+            .start(out_mp4.clone(), 30, 160, 90, 10, Some(vec![5, 5]), FrameFormat::Jpeg)
+            .unwrap();
+
+        // Repeat as first frame must fail on a separate session; test out-of-order segment 1 first!
+        let written = mgr
+            .append_frames(&sid, Some(1), &[data_url.clone(), "repeat:4".to_string()])
+            .unwrap();
+        assert_eq!(written, 5);
+
+        // Now write segment 0 with 1 frame + repeat:4
+        let written2 = mgr
+            .append_frames(&sid, Some(0), &[data_url.clone(), "repeat:4".to_string()])
+            .unwrap();
+        assert_eq!(written2, 10);
+
+        let saved = mgr.finish(&sid).unwrap();
+        assert_eq!(PathBuf::from(&saved), out_mp4);
+        assert!(std::fs::metadata(&out_mp4).unwrap().len() > 500);
+
+        // Also verify cancel cleans up temp dir
+        let out_cancel = dir.join("cancel.mp4");
+        let sid2 = mgr
+            .start(out_cancel.clone(), 30, 160, 90, 6, Some(vec![3, 3]), FrameFormat::Jpeg)
+            .unwrap();
+        let temp_dir = mgr.sessions.get(&sid2).unwrap().temp_dir.clone();
+        mgr.append_frames(&sid2, Some(0), &[data_url.clone()]).unwrap();
+        mgr.cancel(&sid2);
+        assert!(!temp_dir.exists());
+
+        // Repeat as first frame is rejected and cleans up session
+        let sid3 = mgr
+            .start(out_cancel, 30, 160, 90, 4, Some(vec![4]), FrameFormat::Jpeg)
+            .unwrap();
+        assert!(mgr.append_frames(&sid3, Some(0), &["repeat".to_string()]).is_err());
+        assert!(!mgr.sessions.contains_key(&sid3));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

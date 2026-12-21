@@ -1069,7 +1069,9 @@ pub async fn export_mp4_start(
     height: u32,
     total_frames: u32,
     segment_frames: Option<Vec<u32>>,
+    format: Option<String>,
 ) -> Result<Option<Mp4SessionStart>, CommandError> {
+    let parsed_format = crate::mp4::FrameFormat::parse(format.as_deref())?;
     let out_path = if let Some(dir) = lock(&session.workspace_dir).clone() {
         dir.join(EXPORT_MP4_FILE)
     } else {
@@ -1078,7 +1080,15 @@ pub async fn export_mp4_start(
         };
         file_path(file, "无法导出 MP4")?
     };
-    let id = lock(&session.mp4).start(out_path, fps, width, height, total_frames, segment_frames)?;
+    let id = lock(&session.mp4).start(
+        out_path,
+        fps,
+        width,
+        height,
+        total_frames,
+        segment_frames,
+        parsed_format,
+    )?;
     Ok(Some(Mp4SessionStart { session_id: id }))
 }
 
@@ -1086,9 +1096,10 @@ pub async fn export_mp4_start(
 pub async fn export_mp4_frames(
     session: tauri::State<'_, Session>,
     session_id: String,
+    segment_index: Option<usize>,
     frames: Vec<String>,
 ) -> Result<u32, CommandError> {
-    lock(&session.mp4).append_frames(&session_id, &frames)
+    lock(&session.mp4).append_frames(&session_id, segment_index, &frames)
 }
 
 #[tauri::command]

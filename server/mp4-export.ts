@@ -1,4 +1,4 @@
-// 浏览器开发/预览模式下的 MP4 分段流式导出（image2pipe PNG → 分段 libx264 → ffmpeg concat 无损拼接）。
+// 浏览器开发/预览模式下的 MP4 并发分段流式导出（image2pipe JPEG/PNG + 静止帧复用 → 多段并行 libx264 veryfast → ffmpeg concat 无损拼接）。
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,13 +14,25 @@ export const MAX_SEGMENT_FRAMES = 10_800; // 单段上限：6 分钟 @ 30fps
 export const MAX_TOTAL_FRAMES = 108_000; // 总片上限：60 分钟 @ 30fps（支持 10–40 分钟长片分段拼接）
 const MAX_SEGMENTS = 120;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+const MAX_BATCH = 64;
 const MAX_SESSIONS = 2;
 const SESSION_IDLE_MS = 10 * 60_000;
+
+type FrameFormat = "png" | "jpeg";
 
 type ActiveEncoder = {
   proc: ChildProcessWithoutNullStreams;
   stderr: string[];
   exited: Promise<{ code: number | null; signal: NodeJS.Signals | null; spawnErr?: NodeJS.ErrnoException }>;
+};
+
+type SegmentState = {
+  expected: number;
+  written: number;
+  path: string;
+  encoder: ActiveEncoder | null;
+  lastFrame: Buffer | null;
+  completed: boolean;
 };
 
 type Mp4Session = {
@@ -30,32 +42,37 @@ type Mp4Session = {
   fps: number;
   width: number;
   height: number;
-  segmentFrames: number[];
-  segmentPaths: string[];
-  segIndex: number;
-  segWritten: number;
-  encoder: ActiveEncoder | null;
+  format: FrameFormat;
+  segments: SegmentState[];
   totalFrames: number;
   writtenFrames: number;
   lastTouch: number;
   closed: boolean;
 };
 
+type FrameOp = { kind: "image"; buf: Buffer } | { kind: "repeat"; count: number };
+
 const sessions = new Map<string, Mp4Session>();
+
+function abortEncoder(enc: ActiveEncoder | null) {
+  if (!enc) return;
+  try {
+    enc.proc.stdin.destroy();
+    enc.proc.kill("SIGKILL");
+  } catch {
+    // ignore
+  }
+}
 
 function cleanup(session: Mp4Session, kill = false) {
   if (session.closed) return;
   session.closed = true;
   sessions.delete(session.id);
-  if (kill && session.encoder) {
-    try {
-      session.encoder.proc.stdin.destroy();
-      session.encoder.proc.kill("SIGKILL");
-    } catch {
-      // ignore
-    }
+  for (const seg of session.segments) {
+    if (kill) abortEncoder(seg.encoder);
+    seg.encoder = null;
+    seg.lastFrame = null;
   }
-  session.encoder = null;
   try {
     rmSync(session.dir, { recursive: true, force: true });
   } catch {
@@ -76,6 +93,12 @@ function readInt(value: unknown, min: number, max: number, label: string): numbe
     throw new AppError(`${label} 参数超出允许范围（${min}–${max}）`, 400, "bad_request");
   }
   return n;
+}
+
+function parseFormat(raw: unknown): FrameFormat {
+  if (raw === undefined || raw === null || raw === "png") return "png";
+  if (raw === "jpeg" || raw === "jpg") return "jpeg";
+  throw new AppError("不支持的帧图像格式（仅支持 png / jpeg）。", 400, "bad_request");
 }
 
 export function normalizeSegmentFrames(totalFrames: number, rawSegments: unknown): number[] {
@@ -101,12 +124,26 @@ export function normalizeSegmentFrames(totalFrames: number, rawSegments: unknown
   return segments;
 }
 
+async function checkFfmpegAvailable(): Promise<void> {
+  const proc = spawn("ffmpeg", ["-version"], { stdio: ["ignore", "ignore", "ignore"] });
+  const err = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
+    proc.once("error", (e: NodeJS.ErrnoException) => resolve(e));
+    proc.once("close", () => resolve(null));
+  });
+  if (err) {
+    if (err.code === "ENOENT") throw new AppError(MISSING_FFMPEG_MESSAGE, 503, "missing_ffmpeg");
+    throw new AppError(`无法启动 ffmpeg：${err.message}`, 500, "ffmpeg_error");
+  }
+}
+
 async function spawnSegmentEncoder(
   outPath: string,
   fps: number,
   width: number,
   height: number,
+  format: FrameFormat,
 ): Promise<ActiveEncoder> {
+  const vcodec = format === "jpeg" ? "mjpeg" : "png";
   const args = [
     "-y",
     "-hide_banner",
@@ -115,13 +152,13 @@ async function spawnSegmentEncoder(
     "-f",
     "image2pipe",
     "-vcodec",
-    "png",
+    vcodec,
     "-framerate",
     String(fps),
     "-i",
     "pipe:0",
     "-vf",
-    `scale=${width}:${height}:flags=lanczos,format=yuv420p`,
+    `scale=${width}:${height}:out_range=tv:flags=lanczos,format=yuv420p`,
     "-r",
     String(fps),
     "-video_track_timescale",
@@ -131,7 +168,7 @@ async function spawnSegmentEncoder(
     "-pix_fmt",
     "yuv420p",
     "-preset",
-    "medium",
+    "veryfast",
     "-crf",
     "18",
     "-movflags",
@@ -178,10 +215,11 @@ async function spawnSegmentEncoder(
   return { proc, stderr, exited };
 }
 
-async function closeActiveEncoder(session: Mp4Session): Promise<void> {
-  const enc = session.encoder;
+async function closeSegmentEncoder(seg: SegmentState): Promise<void> {
+  const enc = seg.encoder;
   if (!enc) return;
-  session.encoder = null;
+  seg.encoder = null;
+  seg.lastFrame = null;
   enc.proc.stdin.end();
   const exit = await enc.exited;
   if (exit.code !== 0) {
@@ -250,23 +288,21 @@ export async function startMp4Session(body: Record<string, unknown>): Promise<{ 
   if (width % 2 !== 0 || height % 2 !== 0) {
     throw new AppError("视频宽高必须为偶数。", 400, "bad_request");
   }
+  const format = parseFormat(body.format);
   const segmentFrames = normalizeSegmentFrames(totalFrames, body.segmentFrames);
+
+  await checkFfmpegAvailable();
 
   const dir = mkdtempSync(path.join(tmpdir(), "awb-mp4-"));
   const outPath = path.join(dir, "animation.mp4");
-  const segmentPaths = segmentFrames.map((_, idx) => path.join(dir, `seg-${String(idx).padStart(3, "0")}.mp4`));
-
-  let encoder: ActiveEncoder;
-  try {
-    encoder = await spawnSegmentEncoder(segmentPaths[0], fps, width, height);
-  } catch (err) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
-    throw err;
-  }
+  const segments: SegmentState[] = segmentFrames.map((expected, idx) => ({
+    expected,
+    written: 0,
+    path: path.join(dir, `seg-${String(idx).padStart(3, "0")}.mp4`),
+    encoder: null,
+    lastFrame: null,
+    completed: false,
+  }));
 
   const id = randomUUID();
   sessions.set(id, {
@@ -276,11 +312,8 @@ export async function startMp4Session(body: Record<string, unknown>): Promise<{ 
     fps,
     width,
     height,
-    segmentFrames,
-    segmentPaths,
-    segIndex: 0,
-    segWritten: 0,
-    encoder,
+    format,
+    segments,
     totalFrames,
     writtenFrames: 0,
     lastTouch: Date.now(),
@@ -289,18 +322,35 @@ export async function startMp4Session(body: Record<string, unknown>): Promise<{ 
   return { sessionId: id };
 }
 
-function decodePngBase64(raw: unknown): Buffer {
+function parseFrameOp(raw: unknown, format: FrameFormat): FrameOp {
   if (typeof raw !== "string" || !raw) throw new AppError("帧数据格式不对。", 400, "bad_request");
+  if (raw === "repeat") return { kind: "repeat", count: 1 };
+  if (raw.startsWith("repeat:")) {
+    const n = Number(raw.slice(7));
+    if (!Number.isInteger(n) || n < 1 || n > MAX_SEGMENT_FRAMES) {
+      throw new AppError("重复帧数量超出允许范围。", 400, "bad_request");
+    }
+    return { kind: "repeat", count: n };
+  }
   const comma = raw.indexOf(",");
   const b64 = comma >= 0 ? raw.slice(comma + 1) : raw;
   const buf = Buffer.from(b64, "base64");
+  if (format === "jpeg") {
+    if (buf.length < 16 || buf.length > MAX_FRAME_BYTES) {
+      throw new AppError("单帧 JPEG 大小超出限制。", 400, "bad_request");
+    }
+    if (buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
+      throw new AppError("帧数据不是有效的 JPEG。", 400, "bad_request");
+    }
+    return { kind: "image", buf };
+  }
   if (buf.length < 24 || buf.length > MAX_FRAME_BYTES) {
     throw new AppError("单帧 PNG 大小超出限制。", 400, "bad_request");
   }
   if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) {
     throw new AppError("帧数据不是有效的 PNG。", 400, "bad_request");
   }
-  return buf;
+  return { kind: "image", buf };
 }
 
 async function writeChunk(encoder: ActiveEncoder, buf: Buffer): Promise<void> {
@@ -334,37 +384,55 @@ export async function appendMp4Frames(body: Record<string, unknown>): Promise<{ 
   const session = sessions.get(id);
   if (!session || session.closed) throw new AppError("导出会话不存在或已取消。", 404, "not_found");
   const frames = body.frames;
-  if (!Array.isArray(frames) || frames.length === 0 || frames.length > 32) {
+  if (!Array.isArray(frames) || frames.length === 0 || frames.length > MAX_BATCH) {
     throw new AppError("帧批次数量不对。", 400, "bad_request");
   }
-  if (session.writtenFrames + frames.length > session.totalFrames) {
+
+  let segIdx: number;
+  if (body.segmentIndex !== undefined && body.segmentIndex !== null) {
+    segIdx = readInt(body.segmentIndex, 0, session.segments.length - 1, "segmentIndex");
+  } else {
+    segIdx = session.segments.findIndex((s) => !s.completed);
+    if (segIdx < 0) throw new AppError("写入帧数超出分段总数。", 400, "bad_request");
+  }
+  const seg = session.segments[segIdx]!;
+  if (seg.completed) throw new AppError("该分段已完成写入。", 400, "bad_request");
+
+  const ops = frames.map((item) => parseFrameOp(item, session.format));
+  const batchCount = ops.reduce((sum, op) => sum + (op.kind === "repeat" ? op.count : 1), 0);
+  if (seg.written + batchCount > seg.expected) {
+    throw new AppError("写入帧数超出当前分段帧数。", 400, "bad_request");
+  }
+  if (session.writtenFrames + batchCount > session.totalFrames) {
     throw new AppError("写入帧数超出预设总帧数。", 400, "bad_request");
   }
+
   session.lastTouch = Date.now();
   try {
-    for (const item of frames) {
-      if (!session.encoder) {
-        if (session.segIndex >= session.segmentFrames.length) {
-          throw new AppError("写入帧数超出分段总数。", 400, "bad_request");
+    if (!seg.encoder) {
+      seg.encoder = await spawnSegmentEncoder(seg.path, session.fps, session.width, session.height, session.format);
+    }
+    for (const op of ops) {
+      if (op.kind === "image") {
+        await writeChunk(seg.encoder, op.buf);
+        seg.lastFrame = op.buf;
+        seg.written += 1;
+        session.writtenFrames += 1;
+      } else {
+        if (!seg.lastFrame) throw new AppError("分段首帧不能为重复帧。", 400, "bad_request");
+        for (let i = 0; i < op.count; i += 1) {
+          await writeChunk(seg.encoder, seg.lastFrame);
         }
-        session.encoder = await spawnSegmentEncoder(
-          session.segmentPaths[session.segIndex],
-          session.fps,
-          session.width,
-          session.height,
-        );
-      }
-      await writeChunk(session.encoder, decodePngBase64(item));
-      session.writtenFrames += 1;
-      session.segWritten += 1;
-      if (session.segWritten >= session.segmentFrames[session.segIndex]) {
-        await closeActiveEncoder(session);
-        session.segIndex += 1;
-        session.segWritten = 0;
+        seg.written += op.count;
+        session.writtenFrames += op.count;
       }
     }
+    if (seg.written >= seg.expected) {
+      await closeSegmentEncoder(seg);
+      seg.completed = true;
+    }
   } catch (error) {
-    const detail = session.encoder?.stderr.join("").trim() ?? "";
+    const detail = seg.encoder?.stderr.join("").trim() ?? "";
     cleanup(session, true);
     if (error instanceof AppError) throw error;
     throw new AppError(detail ? `MP4 编码失败：${detail}` : "MP4 编码写入失败。", 500, "ffmpeg_error");
@@ -378,10 +446,13 @@ export async function finishMp4Session(body: Record<string, unknown>): Promise<B
   if (!session || session.closed) throw new AppError("导出会话不存在或已取消。", 404, "not_found");
   session.lastTouch = Date.now();
   try {
-    await closeActiveEncoder(session);
-    const completedSegments = session.segmentPaths.slice(0, Math.max(1, session.segIndex));
+    await Promise.all(session.segments.map((seg) => closeSegmentEncoder(seg)));
+    const completedSegments = session.segments.filter((seg) => seg.written > 0).map((seg) => seg.path);
+    if (completedSegments.length === 0) {
+      throw new AppError("没有可封装的视频帧。", 400, "bad_request");
+    }
     if (completedSegments.length === 1) {
-      return readFileSync(completedSegments[0]);
+      return readFileSync(completedSegments[0]!);
     }
     await concatSegments(session.dir, completedSegments, session.outPath);
     return readFileSync(session.outPath);
