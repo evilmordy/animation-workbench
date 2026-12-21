@@ -76,6 +76,12 @@ jobs:
         with:
           targets: ${{ matrix.rust_targets }}
 
+      # rust-toolchain.toml pins the toolchain, so add targets to that toolchain explicitly
+      - name: Add Rust targets
+        if: matrix.rust_targets != ''
+        shell: bash
+        run: rustup target add ${{ matrix.rust_targets }}
+
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
@@ -100,7 +106,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-assets
-          find src-tauri/target -path '*/release/bundle/*' -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.msi' -o -name '*.exe' -o -name '*.dmg' \) -exec cp -v {} release-assets/ \;
+          find src-tauri/target -path '*/release/bundle/*' -type f -name 'Htmlcise_*' \( -name '*.deb' -o -name '*.AppImage' -o -name '*.msi' -o -name '*.exe' -o -name '*.dmg' \) -exec cp -v {} release-assets/ \;
           ls -la release-assets
           test -n "$(ls -A release-assets)"
 
