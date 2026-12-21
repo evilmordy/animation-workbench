@@ -1059,13 +1059,13 @@ assert(exported.includes("root.textContent"), "export code");
 
 
 {
-  // 页面标题：有工作区名时「{name} · 动画工作台」，否则「动画工作台」。
-  assert(APP_TITLE === "动画工作台", "app title base");
-  assert(documentTitleFor("demo") === "demo · 动画工作台", "title with workspace name");
-  assert(documentTitleFor(null) === "动画工作台", "title without workspace (null)");
-  assert(documentTitleFor(undefined) === "动画工作台", "title without workspace (undefined)");
-  assert(documentTitleFor("") === "动画工作台", "title with empty name");
-  assert(documentTitleFor("   ") === "动画工作台", "title with blank name");
+  // 页面标题：有工作区名时「{name} · Htmlcise」，否则「Htmlcise」。
+  assert(APP_TITLE === "Htmlcise", "app title base");
+  assert(documentTitleFor("demo") === "demo · Htmlcise", "title with workspace name");
+  assert(documentTitleFor(null) === "Htmlcise", "title without workspace (null)");
+  assert(documentTitleFor(undefined) === "Htmlcise", "title without workspace (undefined)");
+  assert(documentTitleFor("") === "Htmlcise", "title with empty name");
+  assert(documentTitleFor("   ") === "Htmlcise", "title with blank name");
 }
 
 {

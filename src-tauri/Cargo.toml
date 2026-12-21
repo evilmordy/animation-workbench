@@ -1,7 +1,7 @@
 [package]
 name = "animation-workbench"
 version = "1.0.0"
-description = "动画工作台"
+description = "Htmlcise"
 authors = ["animation-workbench"]
 edition = "2021"
 rust-version = "1.94"

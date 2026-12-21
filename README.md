@@ -1,6 +1,6 @@
-# 动画工作台
+# Htmlcise
 
-知识向 HTML 动画工作台：用 AI 生成基于 [anime.js](https://animejs.com/) 4 的教学动画，支持单文件短片和多幕长片（最长 60 分钟），带独立字幕时间表，可导出 MP4、离线 `film.html` 和 `.srt` 字幕。动画库**禁止 GSAP**。代理约束见根目录 [`AGENTS.md`](./AGENTS.md)。
+知识向 HTML 动画工作台（仓库 `animation-workbench`）：用 AI 生成基于 [anime.js](https://animejs.com/) 4 的教学动画，支持单文件短片和多幕长片（最长 60 分钟），带独立字幕时间表，可导出 MP4、离线 `film.html` 和 `.srt` 字幕。动画库**禁止 GSAP**。代理约束见根目录 [`AGENTS.md`](./AGENTS.md)。
 
 当前版本 `1.0.0`。
 

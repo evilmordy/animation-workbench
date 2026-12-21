@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "animation-workbench",
+  "productName": "Htmlcise",
   "version": "1.0.0",
   "identifier": "local.animation.workbench",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "动画工作台",
+        "title": "Htmlcise",
         "width": 1280,
         "height": 800,
         "minWidth": 960,

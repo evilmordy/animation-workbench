@@ -6,9 +6,9 @@ import {
   type WorkspaceReadableItem,
 } from "./storage";
 
-export const APP_TITLE = "动画工作台";
+export const APP_TITLE = "Htmlcise";
 
-/** 标签页 / 窗口标题：有工作区名时「{name} · 动画工作台」，否则「动画工作台」。 */
+/** 标签页 / 窗口标题：有工作区名时「{name} · Htmlcise」，否则「Htmlcise」。 */
 export function documentTitleFor(workspaceName: string | null | undefined): string {
   const name = workspaceName?.trim() ?? "";
   return name ? `${name} · ${APP_TITLE}` : APP_TITLE;
