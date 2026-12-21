@@ -42,7 +42,6 @@
     "allow-read-skill",
     "allow-save-skill",
     "allow-delete-skill",
-    "allow-skills-dir",
-    "allow-parse-reference-file"
+    "allow-skills-dir"
   ]
 }

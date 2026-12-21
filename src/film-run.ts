@@ -47,7 +47,7 @@ export type FilmRunHost = {
   stopPendingWatch: () => void;
   selectBreakpoint: (id: string) => void;
   focusClip: (id: string, timeMs: number | null) => void;
-  getReferences: () => ReferenceAttachment[];
+  getReferences: (prompt: string) => Promise<ReferenceAttachment[]>;
   getWorkspaceFiles?: () => string[];
   agentTools: AgentTools;
 };
@@ -149,6 +149,11 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     return false;
   }
 
+  async function referencesOf(prompt: string): Promise<{ references?: ReferenceAttachment[] }> {
+    const references = await host.getReferences(prompt);
+    return references.length > 0 ? { references } : {};
+  }
+
   async function runPointJob(id: string): Promise<string> {
     const project = host.getProject();
     const current = project.breakpoints.find((item) => item.id === id);
@@ -162,7 +167,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       code: project.code,
       cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
       skills: project.skills,
-      ...(host.getReferences().length > 0 ? { references: host.getReferences() } : {}),
+      ...(await referencesOf(current.prompt.trim())),
       ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
     }, host.agentTools, processSink());
     applyFilmResult(result.code, result.cues);
@@ -183,7 +188,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       code: project.code,
       cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
       skills: project.skills,
-      ...(host.getReferences().length > 0 ? { references: host.getReferences() } : {}),
+      ...(await referencesOf(current.prompt.trim())),
       ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
     }, host.agentTools, processSink());
     applyFilmResult(result.code, result.cues);
@@ -216,7 +221,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
         durationMs: project.durationMs,
         ...(project.durationAuto ? { durationAuto: true as const } : {}),
         skills: project.skills,
-        ...(host.getReferences().length > 0 ? { references: host.getReferences() } : {}),
+        ...(await referencesOf(project.prompt.trim())),
       ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
       }, host.agentTools, processSink());
       if (!host.runState.isCurrent(token)) return;

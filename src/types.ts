@@ -46,17 +46,6 @@ export type ReferenceAttachment = {
   imageUrl?: string;
 };
 
-export type ReferenceFile = {
-  id: string;
-  name: string;
-  kind: ReferenceFileKind;
-  sizeBytes: number;
-  text?: string;
-  imageUrl?: string;
-  summary?: string;
-  error?: string;
-};
-
 export type Project = {
   version: 2;
   durationMs: number;

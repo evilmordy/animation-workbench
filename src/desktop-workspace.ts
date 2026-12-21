@@ -33,11 +33,12 @@ export type DesktopWorkspace = {
 
 export type DesktopWorkspaceHost = {
   desktop: boolean;
-  activePromptField: () => HTMLTextAreaElement;
   onOpenRecent: (path: string) => void;
   onStatus: (message: string, tone: "info" | "ok" | "error") => void;
   /** 复用顶栏「打开工作区」流程（桌面端切换 / 打开文件夹）。 */
   onOpenWorkspace: () => void;
+  /** 点击侧栏文件时引用为 @重要文件。 */
+  onPickFile: (path: string) => void;
 };
 
 const SIDEBAR_OPEN_KEY = "awb.workspaceSidebarOpen";
@@ -101,18 +102,6 @@ export function mountDesktopWorkspace(host: DesktopWorkspaceHost): DesktopWorksp
     host.onStatus(message, tone || "info");
   }
 
-  function insertWorkspacePathIntoPrompt(relativePath: string) {
-    const field = host.activePromptField();
-    const start = field.selectionStart ?? field.value.length;
-    const end = field.selectionEnd ?? start;
-    field.value = `${field.value.slice(0, start)}${relativePath}${field.value.slice(end)}`;
-    const caret = start + relativePath.length;
-    field.focus();
-    field.setSelectionRange(caret, caret);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-    host.onStatus(`已引用工作区文件：${relativePath}`, "ok");
-  }
-
   function paintChip() {
     document.title = documentTitleFor(workspaceName);
     workspaceChip.hidden = !workspaceName;
@@ -155,7 +144,7 @@ export function mountDesktopWorkspace(host: DesktopWorkspaceHost): DesktopWorksp
     row.setAttribute("role", "treeitem");
     row.style.paddingLeft = `${8 + depth * 14}px`;
     const sizeStr = formatByteSize(file.sizeBytes);
-    row.title = `${file.path}${sizeStr ? `（${sizeStr}）` : ""} · Agent 可直接读取，点击插入路径到 Prompt`;
+    row.title = `${file.path}${sizeStr ? `（${sizeStr}）` : ""} · Agent 可直接读取，点击以 @ 引用为重要文件`;
 
     const badge = document.createElement("span");
     badge.className = "ws-file-badge";
@@ -167,7 +156,7 @@ export function mountDesktopWorkspace(host: DesktopWorkspaceHost): DesktopWorksp
     size.className = "ws-file-size";
     size.textContent = sizeStr;
     row.append(badge, label, size);
-    row.addEventListener("click", () => insertWorkspacePathIntoPrompt(file.path));
+    row.addEventListener("click", () => host.onPickFile(file.path));
     return row;
   }
 

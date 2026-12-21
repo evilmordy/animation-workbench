@@ -1480,15 +1480,6 @@ pub fn import_workspace_bytes(
     })
 }
 
-#[tauri::command]
-pub fn parse_reference_file(
-    name: String,
-    data_base64: String,
-) -> Result<crate::reference_files::ParsedReferenceFile, CommandError> {
-    let bytes = crate::mp4::decode_base64(&data_base64)?;
-    crate::reference_files::parse_reference_file_bytes(&name, &bytes)
-}
-
 #[cfg(test)]
 mod workspace_agent_tests {
     use super::*;

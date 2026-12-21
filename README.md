@@ -46,7 +46,7 @@
 - **多模型接入**：任意 OpenAI 兼容接口。出厂预设 DeepSeek、OpenAI、OpenRouter、硅基流动，也可添加自定义厂商；API Key 存在系统钥匙串。**首次启动不预设激活的模型**，顶栏显示「未配置模型」，需在「模型与厂商」里选好厂商、填 Key 和模型。`Ctrl/Cmd+K` 打开模型快切面板。
 - **思考强度**：顶栏「思考: 高」可选 关闭 / 低 / 中 / 高 / 最高 五档（`reasoning_effort`：`off` / `low` / `medium` / `high` / `max`，默认「高」），`Ctrl/Cmd+Shift+T` 循环切换，选择会记住。DeepSeek 主机额外带 `thinking` 开关；其它服务商只带 `reasoning_effort`，被拒绝时自动去掉重试。正式生成不传 `max_tokens`。
 - **Agent 工具闭环**：`plan_storyboard`（分镜计划）、`set_script_plan`（多幕讲稿与字幕时间表）、`run_draft`（隔离试跑草稿，不覆盖当前成片）、`inspect_layout`（布局检查）、`capture_frames`（截帧目视检查）、`commit_draft`（把通过校验的草稿定稿），另有 `get_preview_errors`、Skill 读取和 `list_workspace_files` / `read_workspace_file` 读取工作区文件。
-- **参考文件**：生成时可附带图片、PDF、Word（`.docx`）、TXT / MD / CSV / JSON 作为参考（单个 ≤15MB），也可拖拽到右侧面板。
+- **@ 重要文件**：在 Prompt 里输入 `@` 或点「@ 重要文件」，从工作区文件中挑选并标记为 `@路径`；Agent 会优先读取这些文件，@ 的图片会直接随附给模型。
 - **Skills**：风格由 `skills/<slug>/SKILL.md` 提供，在独立的 Skill 管理窗口勾选、新建、导入。
 
 ### 工作区

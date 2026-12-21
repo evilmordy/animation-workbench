@@ -59,7 +59,6 @@ pub fn run() {
             commands::save_skill,
             commands::delete_skill,
             commands::skills_dir,
-            commands::parse_reference_file,
         ])
         .run(tauri::generate_context!())
         .expect("animation-workbench failed to start");
@@ -95,7 +94,6 @@ mod tests {
         assert!(names.contains(&"allow-save-skill"));
         assert!(names.contains(&"allow-delete-skill"));
         assert!(names.contains(&"allow-skills-dir"));
-        assert!(names.contains(&"allow-parse-reference-file"));
         assert!(names.contains(&"allow-workspace-info"));
         assert!(names.contains(&"allow-restore-last-workspace"));
         assert!(names.contains(&"allow-list-recent-workspaces"));

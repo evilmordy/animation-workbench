@@ -6,7 +6,6 @@ import { ProviderError } from "../src/providers";
 import { activeGate } from "../src/providers";
 import { completeTurn, generateFilm, parseGenerateRequest, parseTurnRequest, repoSkillsDir } from "./deepseek";
 import { openingChatMessages } from "../src/harness";
-import { parseReferenceFileBuffer } from "./reference-files";
 import { WorkspaceSession } from "./workspace";
 import {
   defaultUserSkillsDir,
@@ -143,7 +142,6 @@ export async function handleApi(
   if (
     path !== "/api/status" &&
     path !== "/api/generate" &&
-    path !== "/api/parse-file" &&
     !isSkillRoute &&
     !PROVIDER_PATHS.has(path) &&
     !MP4_PATHS.has(path) &&
@@ -295,26 +293,6 @@ export async function handleApi(
 
   if (req.method !== "POST") {
     sendJson(res, 405, { message: "请求方法不对。", error: "method" });
-    return true;
-  }
-
-  if (path === "/api/parse-file") {
-    const parsed = await readJson(req, res, 24_000_000);
-    if (parsed === undefined) return true;
-    const body = asRecord(parsed);
-    const name = textField(body, "name").trim();
-    const dataBase64 = textField(body, "dataBase64").trim();
-    if (!name || !dataBase64) {
-      sendJson(res, 400, { message: "缺少文件名或文件内容。", error: "bad_request" });
-      return true;
-    }
-    try {
-      const bytes = Buffer.from(dataBase64, "base64");
-      const result = await parseReferenceFileBuffer(name, bytes);
-      sendJson(res, 200, { ok: true, ...result });
-    } catch (error) {
-      sendFailure(res, error, store);
-    }
     return true;
   }
 
