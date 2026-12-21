@@ -804,16 +804,19 @@ mod tests {
         let outside = parent.join("outside");
         fs::create_dir_all(&root).expect("root");
         write_skill(&outside, "hidden", "SECRET_OUTSIDE_BODY");
-        std::os::unix::fs::symlink(outside.join("hidden"), root.join("hidden")).expect("dir symlink");
-        let dir_error = load_skill_texts(&root, None, &["hidden".to_string()]).expect_err("dir");
-        assert!(dir_error.contains("拒绝路径穿越"), "{dir_error}");
-        assert!(!dir_error.contains("SECRET_OUTSIDE_BODY"));
-        fs::create_dir_all(root.join("alias")).expect("alias");
-        std::os::unix::fs::symlink(outside.join("hidden").join("SKILL.md"), root.join("alias").join("SKILL.md"))
-            .expect("file symlink");
-        let file_error = load_skill_texts(&root, None, &["alias".to_string()]).expect_err("file");
-        assert!(file_error.contains("拒绝路径穿越"), "{file_error}");
-        assert!(!file_error.contains("SECRET_OUTSIDE_BODY"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("hidden"), root.join("hidden")).expect("dir symlink");
+            let dir_error = load_skill_texts(&root, None, &["hidden".to_string()]).expect_err("dir");
+            assert!(dir_error.contains("拒绝路径穿越"), "{dir_error}");
+            assert!(!dir_error.contains("SECRET_OUTSIDE_BODY"));
+            fs::create_dir_all(root.join("alias")).expect("alias");
+            std::os::unix::fs::symlink(outside.join("hidden").join("SKILL.md"), root.join("alias").join("SKILL.md"))
+                .expect("file symlink");
+            let file_error = load_skill_texts(&root, None, &["alias".to_string()]).expect_err("file");
+            assert!(file_error.contains("拒绝路径穿越"), "{file_error}");
+            assert!(!file_error.contains("SECRET_OUTSIDE_BODY"));
+        }
         let traversal = load_skill_texts(&root, None, &["../hidden".to_string()]).expect_err("traversal");
         assert_eq!(traversal, SKILL_NAME_INVALID);
         assert!(!traversal.contains("SECRET_OUTSIDE_BODY"));

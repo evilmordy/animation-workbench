@@ -1,14 +1,58 @@
 //! 桌面端 MP4 分段流式导出会话（image2pipe PNG → 分段 libx264 → ffmpeg concat 无损拼接）。
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 
 use crate::error::CommandError;
 
+#[cfg(windows)]
 pub const MISSING_FFMPEG_MESSAGE: &str =
-    "未找到 ffmpeg，请先安装后重试（Ubuntu: sudo apt install ffmpeg）";
+    "未找到 ffmpeg，请先安装后重试（Windows: winget install Gyan.FFmpeg）";
+#[cfg(target_os = "macos")]
+pub const MISSING_FFMPEG_MESSAGE: &str =
+    "未找到 ffmpeg，请先安装后重试（macOS: brew install ffmpeg）";
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const MISSING_FFMPEG_MESSAGE: &str =
+    "未找到 ffmpeg，请先安装后重试（Linux: sudo apt install ffmpeg）";
+
+/// 构造 ffmpeg 子进程：解析可执行文件，并在 Windows 上隐藏控制台窗口。
+fn ffmpeg_command(bin: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(resolve_ffmpeg_program(bin));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// macOS 从 Finder 启动时 PATH 不含 Homebrew 等目录，默认 `ffmpeg` 找不到时回退探测常见安装位置。
+fn resolve_ffmpeg_program(bin: &str) -> OsString {
+    #[cfg(target_os = "macos")]
+    if bin == "ffmpeg" && !in_path("ffmpeg") {
+        for candidate in [
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/opt/local/bin/ffmpeg",
+        ] {
+            if Path::new(candidate).is_file() {
+                return OsString::from(candidate);
+            }
+        }
+    }
+    OsString::from(bin)
+}
+
+#[cfg(target_os = "macos")]
+fn in_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+}
 
 const MAX_FPS: u32 = 60;
 const MAX_WIDTH: u32 = 1920;
@@ -287,7 +331,7 @@ fn spawn_encoder(
 ) -> Result<ActiveEncoder, CommandError> {
     let vf = format!("scale={width}:{height}:flags=lanczos,format=yuv420p");
     let fps_str = fps.to_string();
-    let mut child = Command::new(bin)
+    let mut child = ffmpeg_command(bin)
         .args([
             "-y",
             "-hide_banner",
@@ -376,7 +420,7 @@ fn concat_segments(
     std::fs::write(&list_path, lines)
         .map_err(|err| CommandError::new(format!("写入拼接清单失败：{err}"), "io_error"))?;
 
-    let output = Command::new(bin)
+    let output = ffmpeg_command(bin)
         .args([
             "-y",
             "-hide_banner",

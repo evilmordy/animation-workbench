@@ -1,7 +1,7 @@
 {
   "name": "animation-workbench",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "predev": "node scripts/check-no-gsap.mjs",
@@ -12,7 +12,8 @@
     "check": "node scripts/check-no-gsap.mjs --self-test && node scripts/run-ts.mjs scripts/self-check.ts && node scripts/run-ts.mjs scripts/harness-check.ts && node scripts/run-ts.mjs scripts/provider-check.ts && tsc --noEmit",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build --bundles deb"
+    "tauri:build": "tauri build",
+    "tauri:build:deb": "tauri build --bundles deb"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

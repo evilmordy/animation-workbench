@@ -2,7 +2,7 @@
 
 知识向 HTML 动画工作台：用 AI 生成基于 [anime.js](https://animejs.com/) 4 的教学动画，支持单文件短片和多幕长片（最长 60 分钟），带独立字幕时间表，可导出 MP4、离线 `film.html` 和 `.srt` 字幕。动画库**禁止 GSAP**。代理约束见根目录 [`AGENTS.md`](./AGENTS.md)。
 
-当前版本 `0.1.0`。
+当前版本 `1.0.0`。
 
 ## 功能
 
@@ -32,7 +32,7 @@
 | 导出 HTML | `film.html` | 单文件离线播放器，内嵌 anime.js、全部分幕代码和字幕时间表，双击即可带字幕播放，控制条有「字幕」开关。 |
 | 导出 SRT | `subtitles.srt` | 标准外挂字幕，方便上传平台挂 CC 字幕或进剪辑软件对轴。有字幕时才显示该按钮。 |
 
-导出 MP4 需要本机安装 `ffmpeg` 并能在 `PATH` 中找到；缺失时会提示「未找到 ffmpeg，请先安装后重试」。
+导出 MP4 需要本机安装 `ffmpeg` 并能在 `PATH` 中找到（macOS 从 Finder 启动时还会查找 `/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin`）；缺失时会提示「未找到 ffmpeg，请先安装后重试」并给出当前系统的安装命令。
 
 ### 左侧栏（`Ctrl/Cmd+B`）
 
@@ -72,7 +72,8 @@ pnpm check        # 禁 GSAP、自检、harness/provider 检查、tsc
 ```bash
 sudo apt install libwebkit2gtk-4.1-dev build-essential file libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf ffmpeg
 pnpm tauri:dev
-pnpm tauri:build              # 只打 Linux .deb
+pnpm tauri:build              # Linux 打 .deb/.rpm/.AppImage；Windows 打 .msi/.exe；macOS 打 .app/.dmg
+pnpm tauri:build:deb          # 只打 Linux .deb
 cd src-tauri && cargo test --lib
 ```
 
@@ -119,7 +120,7 @@ src-tauri/      Tauri 2 桌面端（Rust）：命令、钥匙串、工作区、�
 
 ## 已知限制
 
-- 桌面端目前只配置了 Linux `.deb` 打包。
+- 安装包未做代码签名：macOS 首次打开需右键选择「打开」，Windows 可能出现 SmartScreen 提示。
 - 导出 MP4 依赖本机 `ffmpeg`，不随软件打包。
 - 导出 MP4 在单个页面里串行逐帧渲染，长片耗时较长（实测约 1.7 帧/秒，10 分钟片约需 3 小时）。
 - 无密钥时不能向模型生成新代码，但可以播放、编辑和导出已有成片。
