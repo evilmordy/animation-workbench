@@ -35,6 +35,7 @@ pub fn run() {
             commands::delete_tts_provider,
             commands::clear_tts_key,
             commands::test_tts_provider,
+            commands::synthesize_tts,
             commands::generate,
             commands::cancel_generate,
             commands::load_autosave,
@@ -112,6 +113,7 @@ mod tests {
         assert!(names.contains(&"allow-export-mp4-frames"));
         assert!(names.contains(&"allow-export-mp4-finish"));
         assert!(names.contains(&"allow-export-mp4-cancel"));
+        assert!(names.contains(&"allow-synthesize-tts"));
         assert!(names.contains(&"allow-read-workspace-file"));
         assert!(names.contains(&"allow-list-workspace-files"));
         assert!(names.contains(&"allow-open-workspace-file"));

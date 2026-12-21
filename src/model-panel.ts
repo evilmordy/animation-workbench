@@ -77,7 +77,7 @@ export type ModelState = {
 
 export type ModelPanel = {
   refresh: () => Promise<void>;
-  open: () => void;
+  open: (initialTab?: "llm" | "tts") => void;
   close: () => void;
   toggle: () => void;
   apply: (next: ProviderList, focusId?: string) => void;
@@ -714,8 +714,9 @@ export function mountModelPanel(
     }
   }
 
-  function open() {
+  function open(initialTab?: "llm" | "tts") {
     options?.onOpen?.();
+    if (initialTab === "llm" || initialTab === "tts") tab = initialTab;
     setNote(noteEl, "", "");
     setNote(ttsNoteEl, "", "");
     llmMode = "edit";

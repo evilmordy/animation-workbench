@@ -117,6 +117,7 @@ const PROVIDER_PATHS = new Set([
   "/api/tts/delete",
   "/api/tts/clear-key",
   "/api/tts/test",
+  "/api/tts/synthesize",
 ]);
 
 const MP4_PATHS = new Set([
@@ -197,7 +198,10 @@ export async function handleApi(
       sendJson(res, 405, { message: "请求方法不对。", error: "method" });
       return true;
     }
-    const limit = path === "/api/export/mp4/frames" ? 48 * 1024 * 1024 : 65_536;
+    const limit =
+      path === "/api/export/mp4/frames" || path === "/api/export/mp4/finish"
+        ? 48 * 1024 * 1024
+        : 65_536;
     const raw = await readJson(req, res, limit);
     if (raw === undefined) return true;
     const body = asRecord(raw);
@@ -412,6 +416,15 @@ export async function handleApi(
         sendJson(res, 200, store.deleteTts(textField(body, "id")));
       } else if (path === "/api/tts/clear-key") {
         sendJson(res, 200, store.clearTtsKey(textField(body, "id")));
+      } else if (path === "/api/tts/synthesize") {
+        sendJson(
+          res,
+          200,
+          await store.synthesizeTts({
+            text: textField(body, "text"),
+            providerId: textField(body, "providerId"),
+          }),
+        );
       } else {
         sendJson(res, 200, await store.testTts({
           id: textField(body, "id"),

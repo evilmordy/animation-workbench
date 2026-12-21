@@ -39,6 +39,12 @@ import {
 import { createCodeHistory, createSaveState, shouldWarnBeforeLeave, type CodeSnapshot } from "./editor-state";
 import { buildFilmHtml } from "./export";
 import { exportProjectMp4 } from "./mp4-export";
+import type { TtsProviderInfo } from "./api";
+import {
+  synthesizeProjectNarration,
+  toExportAudioClips,
+  TtsAudioPlayer,
+} from "./tts-narration";
 import {
   clearDesktopProject,
   clearStoredProject,
@@ -152,6 +158,8 @@ const cancelExportButton = byId<HTMLButtonElement>("cancel-export");
 const exportButton = byId<HTMLButtonElement>("export-film");
 const exportSrtButton = byId<HTMLButtonElement>("export-srt");
 const subtitleToggleButton = byId<HTMLButtonElement>("subtitle-toggle");
+const ttsSynthButton = byId<HTMLButtonElement>("tts-synth");
+const ttsMuteButton = byId<HTMLButtonElement>("tts-mute");
 const sceneIndicator = byId<HTMLSpanElement>("scene-indicator");
 const sidebarTabFiles = byId<HTMLButtonElement>("sidebar-tab-files");
 const sidebarTabChapters = byId<HTMLButtonElement>("sidebar-tab-chapters");
@@ -179,6 +187,10 @@ let playheadMs = 0;
 let playing = false;
 /** 只作用于工作台预览播放；导出的 film.html 不跟随。 */
 let previewRate = 1;
+const ttsPlayer = new TtsAudioPlayer();
+let activeTts: TtsProviderInfo | null = null;
+let ttsAbort: AbortController | null = null;
+let ttsBusy = false;
 let looping = false;
 let clearing = false;
 const selectedJobs = new Set<string>();
@@ -299,7 +311,19 @@ const modelPanel = mountModelPanel(
     paintApiState();
   },
   {
-    onCatalog: (next) => modelPicker.setCatalog(next),
+    onCatalog: (next) => {
+      modelPicker.setCatalog(next);
+      activeTts = next.ttsProviders.find((item) => item.id === next.activeTtsId) ?? null;
+      if (!activeTts) {
+        if (ttsAbort) {
+          ttsAbort.abort();
+          ttsAbort = null;
+          ttsBusy = false;
+        }
+        ttsPlayer.clear();
+      }
+      paintTtsControls();
+    },
     onOpen: () => modelPicker.close(),
     onChipClick: () => {
       if (modelPicker.isOpen()) {
@@ -396,6 +420,12 @@ function adoptProject(next: Project) {
   playheadMs = 0;
   playing = false;
   invalidateRequests();
+  if (ttsAbort) {
+    ttsAbort.abort();
+    ttsAbort = null;
+    ttsBusy = false;
+  }
+  ttsPlayer.clear();
   selectedJobs.clear();
   codeHistory.clear();
   saveState.reset();
@@ -487,6 +517,84 @@ function syncPlayhead() {
     if (active) sceneIndicator.textContent = `第 ${active.index + 1}/${project.scenes!.length} 幕 · ${active.scene.title}`;
   }
   sendTime();
+  ttsPlayer.sync(playheadMs, playing);
+}
+
+function paintTtsControls() {
+  const subs = (project.subtitles ?? []).filter((line) => line.text.trim().length > 0);
+  const hasSubs = subs.length > 0;
+  const hasAudio = ttsPlayer.hasClips();
+  ttsSynthButton.hidden = !hasSubs;
+  ttsSynthButton.disabled = ttsBusy;
+  ttsSynthButton.classList.toggle("is-busy", ttsBusy);
+  ttsSynthButton.classList.toggle("is-ready", !ttsBusy && hasAudio);
+  if (!ttsBusy) {
+    ttsSynthButton.textContent = hasAudio ? "重新配音" : "配音";
+  }
+  ttsSynthButton.title = activeTts
+    ? `使用当前 TTS（${activeTts.name}）为旁白配音并对齐时间轴`
+    : "尚未启用 TTS，点击前往模型管理配置";
+
+  ttsMuteButton.hidden = !hasAudio;
+  const muted = ttsPlayer.isMuted();
+  ttsMuteButton.setAttribute("aria-pressed", muted ? "true" : "false");
+  ttsMuteButton.textContent = muted ? "已静音" : "声音";
+  ttsMuteButton.title = muted ? "取消静音，播放预览配音" : "静音预览配音";
+}
+
+async function runTtsNarration(options: { auto?: boolean } = {}) {
+  const subs = (project.subtitles ?? []).filter((line) => line.text.trim().length > 0);
+  if (subs.length === 0) {
+    if (!options.auto) setStatus("当前没有可配音的字幕或旁白", "error");
+    return;
+  }
+  const provider = activeTts;
+  if (!provider) {
+    if (!options.auto) {
+      setStatus("请先在模型管理中启用一个 TTS 配置", "info");
+      modelPanel.open("tts");
+    }
+    return;
+  }
+  if (ttsAbort) ttsAbort.abort();
+  const controller = new AbortController();
+  ttsAbort = controller;
+  ttsBusy = true;
+  ttsSynthButton.textContent = `配音 0/${subs.length}…`;
+  paintTtsControls();
+  setStatus(`正在配音 0/${subs.length}（${provider.name}）…`, "info");
+
+  try {
+    const res = await synthesizeProjectNarration(project, provider, {
+      signal: controller.signal,
+      onProgress: (done, total) => {
+        if (ttsAbort !== controller) return;
+        ttsSynthButton.textContent = `配音 ${done}/${total}…`;
+        setStatus(`正在配音 ${done}/${total}（${provider.name}）…`, "info");
+      },
+    });
+    if (ttsAbort !== controller || controller.signal.aborted) return;
+    project = res.project;
+    ttsPlayer.setClips(res.clips);
+    ttsPlayer.setRate(previewRate);
+    persist();
+    syncProject();
+    const totalSec = (project.durationMs / 1000).toFixed(1);
+    const cacheNote = res.cachedCount > 0 ? `（命中缓存 ${res.cachedCount} 句）` : "";
+    setStatus(`配音完成（${res.clips.length} 句 · 已对齐时间轴 ${totalSec}s）${cacheNote}`, "ok");
+  } catch (error) {
+    if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
+      return;
+    }
+    const msg = error instanceof Error ? error.message : "语音合成失败";
+    setStatus(options.auto ? `配音失败（已保留无声动画）：${msg}` : `配音失败：${msg}`, "error");
+  } finally {
+    if (ttsAbort === controller) {
+      ttsAbort = null;
+      ttsBusy = false;
+      paintTtsControls();
+    }
+  }
 }
 
 function paintLongFilmControls() {
@@ -497,6 +605,7 @@ function paintLongFilmControls() {
   exportSrtButton.hidden = subs.length === 0;
   subtitleToggleButton.hidden = subs.length === 0;
   subtitleToggleButton.setAttribute("aria-pressed", showSubs ? "true" : "false");
+  paintTtsControls();
 
   if (scenes.length > 0) {
     const active = resolveSceneAt(scenes, playheadMs);
@@ -1057,6 +1166,11 @@ filmRun = createFilmRun({
   getReferences: (prompt) => fileMentions.referencesFor(prompt),
   getWorkspaceFiles: () => workspace.readableFiles(),
   reportUsage,
+  onFilmApplied: () => {
+    if (activeTts && (project.subtitles ?? []).some((line) => line.text.trim().length > 0)) {
+      void runTtsNarration({ auto: true });
+    }
+  },
   agentTools: {
     listWorkspaceFiles: () => listWorkspaceFilesRecursive(),
     readWorkspaceFile: (path) => readWorkspaceFileUnified(path),
@@ -1154,6 +1268,7 @@ function paintPreviewRate() {
 /** 切换倍速不打断播放：下一帧按新速率推进，lastTick 不重置。 */
 function cyclePreviewRate() {
   previewRate = nextPreviewRate(previewRate);
+  ttsPlayer.setRate(previewRate);
   paintPreviewRate();
 }
 
@@ -1450,7 +1565,9 @@ async function onExportMp4() {
   setStatus("正在逐帧渲染并编码 MP4（1920×1080 · 30fps）…", "info");
   try {
     if (desktop) await flushDesktopSave();
+    const audioClips = activeTts && ttsPlayer.hasClips() ? toExportAudioClips(ttsPlayer.getClips()) : undefined;
     const res = await exportProjectMp4(project, {
+      ...(audioClips ? { audioClips } : {}),
       signal: controller.signal,
       onProgress: (pct, frame, total, detail) => {
         exportMp4Button.textContent = `导出 MP4 ${pct}%`;
@@ -1518,6 +1635,16 @@ subtitleToggleButton.addEventListener("click", () => {
   syncProject();
 });
 
+ttsSynthButton.addEventListener("click", () => {
+  void runTtsNarration({ auto: false });
+});
+
+ttsMuteButton.addEventListener("click", () => {
+  ttsPlayer.setMuted(!ttsPlayer.isMuted());
+  paintTtsControls();
+  ttsPlayer.sync(playheadMs, playing);
+});
+
 exportSrtButton.addEventListener("click", onExportSrt);
 
 lfAddSceneButton.addEventListener("click", () => {
@@ -1552,6 +1679,7 @@ lfImportApply.addEventListener("click", () => {
       persist();
       syncProject();
       setStatus(`已导入 ${subs.length} 句 SRT 字幕`, "ok");
+      if (activeTts) void runTtsNarration({ auto: true });
       return;
     }
     const parsedScenes = parseMarkedScript(raw);
@@ -1569,6 +1697,7 @@ lfImportApply.addEventListener("click", () => {
     persist();
     syncProject();
     setStatus(`已生成时间真值表（${nextScenes.length} 幕 · ${timetable.subtitles.length} 句字幕）`, "ok");
+    if (activeTts) void runTtsNarration({ auto: true });
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "导入失败", "error");
   }

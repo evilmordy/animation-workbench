@@ -15,6 +15,7 @@ fn main() {
             "delete_tts_provider",
             "clear_tts_key",
             "test_tts_provider",
+            "synthesize_tts",
             "generate",
             "cancel_generate",
             "load_autosave",

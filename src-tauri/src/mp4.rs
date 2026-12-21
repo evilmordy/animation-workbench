@@ -63,6 +63,17 @@ const MAX_SEGMENTS: usize = 120;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BATCH: usize = 64;
 const MAX_SESSIONS: usize = 2;
+const MAX_AUDIO_CLIPS: usize = 240;
+const MAX_AUDIO_CLIP_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioClipInput {
+    pub start_ms: u64,
+    #[serde(default)]
+    pub format: String,
+    pub audio_base64: String,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameFormat {
@@ -351,7 +362,11 @@ impl Mp4Manager {
         Ok(self.sessions.get(id).map(|s| s.written_frames).unwrap_or(0))
     }
 
-    pub fn finish(&mut self, id: &str) -> Result<String, CommandError> {
+    pub fn finish(
+        &mut self,
+        id: &str,
+        audio_clips: Option<Vec<AudioClipInput>>,
+    ) -> Result<String, CommandError> {
         let mut session = self
             .sessions
             .remove(id)
@@ -376,7 +391,7 @@ impl Mp4Manager {
             return Err(CommandError::new("没有可封装的视频帧。", "bad_request"));
         }
 
-        let final_temp = if completed_paths.len() == 1 {
+        let video_temp = if completed_paths.len() == 1 {
             completed_paths[0].clone()
         } else {
             let merged = session.temp_dir.join("merged.mp4");
@@ -390,6 +405,24 @@ impl Mp4Manager {
                 return Err(err);
             }
             merged
+        };
+
+        let clips = audio_clips.unwrap_or_default();
+        let final_temp = if clips.is_empty() {
+            video_temp
+        } else {
+            let muxed = session.temp_dir.join("muxed.mp4");
+            if let Err(err) = mux_audio_into_mp4(
+                &session.bin,
+                &session.temp_dir,
+                &video_temp,
+                &clips,
+                &muxed,
+            ) {
+                let _ = std::fs::remove_dir_all(&session.temp_dir);
+                return Err(err);
+            }
+            muxed
         };
 
         if let Some(parent) = session.out_path.parent() {
@@ -576,6 +609,129 @@ fn concat_segments(
                 format!("ffmpeg 拼接退出异常（{}）", output.status)
             } else {
                 format!("MP4 拼接失败：{stderr}")
+            },
+            "ffmpeg_error",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn build_audio_filter_script(start_ms_list: &[u64]) -> String {
+    let mut lines = Vec::with_capacity(start_ms_list.len() + 1);
+    for (idx, start_ms) in start_ms_list.iter().enumerate() {
+        let input_idx = idx + 1;
+        if *start_ms > 0 {
+            lines.push(format!(
+                "[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,adelay={start_ms}|{start_ms}[a{idx}]"
+            ));
+        } else {
+            lines.push(format!(
+                "[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a{idx}]"
+            ));
+        }
+    }
+    if start_ms_list.len() == 1 {
+        lines.push("[a0]apad[aout]".to_string());
+    } else {
+        let inputs: String = (0..start_ms_list.len()).map(|i| format!("[a{i}]")).collect();
+        lines.push(format!(
+            "{inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,apad[aout]",
+            start_ms_list.len()
+        ));
+    }
+    lines.join(";\n")
+}
+
+fn mux_audio_into_mp4(
+    bin: &str,
+    temp_dir: &Path,
+    video_path: &Path,
+    clips: &[AudioClipInput],
+    out_path: &Path,
+) -> Result<(), CommandError> {
+    if clips.len() > MAX_AUDIO_CLIPS {
+        return Err(CommandError::new(
+            format!("配音片段数量超过上限（{MAX_AUDIO_CLIPS}）。"),
+            "bad_request",
+        ));
+    }
+    let mut sorted: Vec<&AudioClipInput> = clips.iter().collect();
+    sorted.sort_by_key(|c| c.start_ms);
+
+    let mut clip_paths = Vec::with_capacity(sorted.len());
+    let mut start_ms_list = Vec::with_capacity(sorted.len());
+    for (idx, clip) in sorted.iter().enumerate() {
+        let b64 = match clip.audio_base64.find(',') {
+            Some(pos) => &clip.audio_base64[pos + 1..],
+            None => clip.audio_base64.as_str(),
+        };
+        let bytes = decode_base64(b64)?;
+        if bytes.is_empty() || bytes.len() > MAX_AUDIO_CLIP_BYTES {
+            return Err(CommandError::new("配音音频片段大小异常。", "bad_request"));
+        }
+        let ext = if clip.format.eq_ignore_ascii_case("wav") || bytes.starts_with(b"RIFF") {
+            "wav"
+        } else {
+            "mp3"
+        };
+        let clip_path = temp_dir.join(format!("tts-{idx:04}.{ext}"));
+        std::fs::write(&clip_path, &bytes)
+            .map_err(|err| CommandError::new(format!("写入临时配音失败：{err}"), "io_error"))?;
+        clip_paths.push(clip_path);
+        start_ms_list.push(clip.start_ms);
+    }
+
+    let filter_script = build_audio_filter_script(&start_ms_list);
+    let filter_path = temp_dir.join("audio-filter.txt");
+    std::fs::write(&filter_path, filter_script)
+        .map_err(|err| CommandError::new(format!("写入混音脚本失败：{err}"), "io_error"))?;
+
+    let mut cmd = ffmpeg_command(bin);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(video_path);
+    for clip_path in &clip_paths {
+        cmd.arg("-i").arg(clip_path);
+    }
+    cmd.arg("-filter_complex_script")
+        .arg(&filter_path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-shortest",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(out_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let output = cmd.output().map_err(|err| {
+        if err.kind() == ErrorKind::NotFound {
+            CommandError::new(MISSING_FFMPEG_MESSAGE, "missing_ffmpeg")
+        } else {
+            CommandError::new(format!("无法启动 ffmpeg 混音：{err}"), "ffmpeg_error")
+        }
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(CommandError::new(
+            if stderr.is_empty() {
+                format!("ffmpeg 混音退出异常（{}）", output.status)
+            } else {
+                format!("MP4 音频封装失败：{stderr}")
             },
             "ffmpeg_error",
         ));
@@ -848,7 +1004,7 @@ mod tests {
             .unwrap();
         assert_eq!(written2, 10);
 
-        let saved = mgr.finish(&sid).unwrap();
+        let saved = mgr.finish(&sid, None).unwrap();
         assert_eq!(PathBuf::from(&saved), out_mp4);
         assert!(std::fs::metadata(&out_mp4).unwrap().len() > 500);
 
@@ -870,5 +1026,19 @@ mod tests {
         assert!(!mgr.sessions.contains_key(&sid3));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builds_audio_filter_script_for_single_and_multi_clips() {
+        let single = build_audio_filter_script(&[0]);
+        assert!(single.contains("[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a0]"));
+        assert!(single.contains("[a0]apad[aout]"));
+        assert!(!single.contains("amix"));
+
+        let multi = build_audio_filter_script(&[250, 2400, 5100]);
+        assert!(multi.contains("adelay=250|250[a0]"));
+        assert!(multi.contains("adelay=2400|2400[a1]"));
+        assert!(multi.contains("adelay=5100|5100[a2]"));
+        assert!(multi.contains("[a0][a1][a2]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,apad[aout]"));
     }
 }

@@ -84,6 +84,25 @@ pub struct TtsTestInput {
     pub api_key: String,
 }
 
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsSynthesizeInput {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub provider_id: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsSynthesizeResult {
+    pub audio_base64: String,
+    pub mime_type: String,
+    pub format: String,
+    pub byte_length: usize,
+    pub elapsed_ms: u64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TtsTestResult {
@@ -445,6 +464,76 @@ pub fn prepare_test(catalog: &Catalog, store: &dyn SecretStore, input: &TtsTestI
     Ok(PreparedTts { url, key, body, format })
 }
 
+const MAX_SYNTH_TEXT_CHARS: usize = 2000;
+
+pub fn prepare_synthesize(
+    catalog: &Catalog,
+    store: &dyn SecretStore,
+    input: &TtsSynthesizeInput,
+) -> Result<PreparedTts, CommandError> {
+    let cleaned_text: String = input
+        .text
+        .replace(['\r', '\n', '\t'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned_text.is_empty() {
+        return Err(CommandError::new("配音文本不能为空", "bad_request"));
+    }
+    if char_len(&cleaned_text) > MAX_SYNTH_TEXT_CHARS {
+        return Err(CommandError::new("单句配音文本过长", "bad_request"));
+    }
+    let target_id = if input.provider_id.trim().is_empty() {
+        catalog.active_tts_id.trim()
+    } else {
+        input.provider_id.trim()
+    };
+    if target_id.is_empty() {
+        return Err(CommandError::new("尚未启用 TTS 配置", "bad_request"));
+    }
+    let saved = catalog
+        .tts_providers
+        .iter()
+        .find(|item| item.id == target_id)
+        .ok_or_else(|| CommandError::new("没有这个 TTS 配置", "not_found"))?;
+    let url = speech_url(&saved.base_url)?;
+    if saved.model.trim().is_empty() {
+        return Err(CommandError::new("TTS 配置缺少模型名", "bad_request"));
+    }
+    let speed = clean_speed(Some(saved.speed))?;
+    let format = clean_format(&saved.response_format)?;
+    let key = read_key(store, &saved.id)?;
+    if key.is_empty() && !is_local_base(&saved.base_url) {
+        return Err(CommandError::new("TTS 尚未配置 API Key", "missing_api_key"));
+    }
+    let mut body = serde_json::json!({
+        "model": saved.model,
+        "input": cleaned_text,
+        "response_format": format,
+        "speed": speed,
+    });
+    if !saved.voice.trim().is_empty() {
+        body["voice"] = serde_json::Value::String(saved.voice.trim().to_string());
+    }
+    Ok(PreparedTts { url, key, body, format })
+}
+
+pub fn into_synthesize_result(res: TtsTestResult, format: &str) -> Result<TtsSynthesizeResult, CommandError> {
+    if !res.ok || res.audio_base64.is_empty() {
+        return Err(CommandError::new(
+            if res.message.is_empty() { "语音合成失败".to_string() } else { res.message },
+            "tts_error",
+        ));
+    }
+    Ok(TtsSynthesizeResult {
+        audio_base64: res.audio_base64,
+        mime_type: res.mime_type,
+        format: format.to_string(),
+        byte_length: res.bytes,
+        elapsed_ms: res.elapsed_ms,
+    })
+}
+
 fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -742,5 +831,61 @@ mod tests {
         assert!(!denied.message.contains("sk-tts-secret"));
         let json_ok = interpret_response(200, "application/json", br#"{"error":"nope"}"#, "mp3", "", 3);
         assert!(!json_ok.ok);
+    }
+
+    #[test]
+    fn prepare_synthesize_uses_active_provider_and_validates_text() {
+        struct MemStore(std::collections::HashMap<String, String>);
+        impl SecretStore for MemStore {
+            fn get(&self, account: &str) -> Result<Option<String>, ()> {
+                Ok(self.0.get(account).cloned())
+            }
+            fn put(&self, _account: &str, _secret: &str) -> Result<(), ()> {
+                Ok(())
+            }
+            fn remove(&self, _account: &str) -> Result<(), ()> {
+                Ok(())
+            }
+        }
+        let catalog = default_catalog();
+        let store = MemStore(std::collections::HashMap::new());
+        // No active TTS yet
+        assert!(prepare_synthesize(&catalog, &store, &TtsSynthesizeInput {
+            text: "你好".into(),
+            provider_id: String::new(),
+        }).is_err());
+
+        // Add local TTS provider (no key required)
+        let saved = prepare_save(
+            &catalog,
+            &TtsSaveInput {
+                name: "本地语音".into(),
+                base_url: "http://127.0.0.1:8880/v1".into(),
+                model: "kokoro".into(),
+                voice: "zf_xiaobei".into(),
+                speed: Some(1.1),
+                response_format: "wav".into(),
+                ..Default::default()
+            },
+            "tlocal1",
+        )
+        .unwrap()
+        .catalog;
+        let prep = prepare_synthesize(&saved, &store, &TtsSynthesizeInput {
+            text: "第一句\n第二句".into(),
+            provider_id: String::new(),
+        })
+        .expect("prepare local synth");
+        assert_eq!(prep.url, "http://127.0.0.1:8880/v1/audio/speech");
+        assert_eq!(prep.format, "wav");
+        assert_eq!(prep.body["input"], "第一句 第二句");
+        assert_eq!(prep.body["voice"], "zf_xiaobei");
+        assert_eq!(prep.body["speed"], 1.1);
+
+        // Blank text rejected
+        assert!(prepare_synthesize(&saved, &store, &TtsSynthesizeInput {
+            text: "   \n\t ".into(),
+            provider_id: String::new(),
+        }).is_err());
     }
 }

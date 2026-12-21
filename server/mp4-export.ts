@@ -16,6 +16,14 @@ const MAX_SEGMENTS = 120;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const MAX_BATCH = 64;
 const MAX_SESSIONS = 2;
+const MAX_AUDIO_CLIPS = 240;
+const MAX_AUDIO_CLIP_BYTES = 16 * 1024 * 1024;
+
+type AudioClipInput = {
+  startMs: number;
+  format: string;
+  audioBase64: string;
+};
 const SESSION_IDLE_MS = 10 * 60_000;
 
 type FrameFormat = "png" | "jpeg";
@@ -440,22 +448,160 @@ export async function appendMp4Frames(body: Record<string, unknown>): Promise<{ 
   return { ok: true, written: session.writtenFrames };
 }
 
+function parseAudioClips(raw: unknown): AudioClipInput[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new AppError("audioClips 参数格式不对。", 400, "bad_request");
+  if (raw.length > MAX_AUDIO_CLIPS) {
+    throw new AppError(`配音片段数量超过上限（${MAX_AUDIO_CLIPS}）。`, 400, "bad_request");
+  }
+  const out: AudioClipInput[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") throw new AppError("配音片段格式不对。", 400, "bad_request");
+    const rec = item as Record<string, unknown>;
+    const startMs = typeof rec.startMs === "number" && Number.isFinite(rec.startMs) && rec.startMs >= 0
+      ? Math.round(rec.startMs)
+      : -1;
+    if (startMs < 0) throw new AppError("配音片段起始时间无效。", 400, "bad_request");
+    const audioBase64 = typeof rec.audioBase64 === "string" ? rec.audioBase64 : "";
+    if (!audioBase64) throw new AppError("配音音频数据为空。", 400, "bad_request");
+    const format = typeof rec.format === "string" ? rec.format : "";
+    out.push({ startMs, format, audioBase64 });
+  }
+  return out;
+}
+
+export function buildAudioFilterScript(startMsList: number[]): string {
+  const lines: string[] = [];
+  for (let i = 0; i < startMsList.length; i += 1) {
+    const startMs = Math.max(0, Math.round(startMsList[i]!));
+    const inputIdx = i + 1;
+    if (startMs > 0) {
+      lines.push(
+        `[${inputIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,adelay=${startMs}|${startMs}[a${i}]`,
+      );
+    } else {
+      lines.push(
+        `[${inputIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a${i}]`,
+      );
+    }
+  }
+  if (startMsList.length === 1) {
+    lines.push("[a0]apad[aout]");
+  } else {
+    const inputs = startMsList.map((_, i) => `[a${i}]`).join("");
+    lines.push(
+      `${inputs}amix=inputs=${startMsList.length}:duration=longest:dropout_transition=0:normalize=0,apad[aout]`,
+    );
+  }
+  return lines.join(";\n");
+}
+
+async function muxAudioIntoMp4(
+  dir: string,
+  videoPath: string,
+  clips: AudioClipInput[],
+  outPath: string,
+): Promise<void> {
+  const sorted = [...clips].sort((a, b) => a.startMs - b.startMs);
+  const clipPaths: string[] = [];
+  const startMsList: number[] = [];
+
+  for (let i = 0; i < sorted.length; i += 1) {
+    const clip = sorted[i]!;
+    const comma = clip.audioBase64.indexOf(",");
+    const b64 = comma >= 0 ? clip.audioBase64.slice(comma + 1) : clip.audioBase64;
+    const buf = Buffer.from(b64, "base64");
+    if (buf.length === 0 || buf.length > MAX_AUDIO_CLIP_BYTES) {
+      throw new AppError("配音音频片段大小异常。", 400, "bad_request");
+    }
+    const isWav =
+      clip.format.toLowerCase() === "wav" ||
+      (buf.length >= 4 && buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46);
+    const ext = isWav ? "wav" : "mp3";
+    const clipPath = path.join(dir, `tts-${String(i).padStart(4, "0")}.${ext}`);
+    writeFileSync(clipPath, buf);
+    clipPaths.push(clipPath);
+    startMsList.push(clip.startMs);
+  }
+
+  const filterPath = path.join(dir, "audio-filter.txt");
+  writeFileSync(filterPath, buildAudioFilterScript(startMsList), "utf8");
+
+  const args: string[] = ["-y", "-hide_banner", "-loglevel", "error", "-i", videoPath];
+  for (const clipPath of clipPaths) {
+    args.push("-i", clipPath);
+  }
+  args.push(
+    "-filter_complex_script",
+    filterPath,
+    "-map",
+    "0:v:0",
+    "-map",
+    "[aout]",
+    "-c:v",
+    "copy",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "192k",
+    "-ar",
+    "44100",
+    "-ac",
+    "2",
+    "-shortest",
+    "-movflags",
+    "+faststart",
+    outPath,
+  );
+
+  const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
+  const stderr: string[] = [];
+  proc.stderr.on("data", (chunk: Buffer) => {
+    if (stderr.length < 20) stderr.push(chunk.toString("utf8").slice(0, 400));
+  });
+  const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; err?: NodeJS.ErrnoException }>((resolve) => {
+    proc.once("error", (err: NodeJS.ErrnoException) => resolve({ code: null, signal: null, err }));
+    proc.once("close", (code, signal) => resolve({ code, signal }));
+  });
+  if (exit.err) {
+    if (exit.err.code === "ENOENT") throw new AppError(MISSING_FFMPEG_MESSAGE, 503, "missing_ffmpeg");
+    throw new AppError(`无法启动 ffmpeg 混音：${exit.err.message}`, 500, "ffmpeg_error");
+  }
+  if (exit.code !== 0) {
+    const detail = stderr.join("").trim();
+    throw new AppError(
+      detail ? `MP4 音频封装失败：${detail}` : `ffmpeg 混音退出异常（${exit.code ?? exit.signal ?? "unknown"}）`,
+      500,
+      "ffmpeg_error",
+    );
+  }
+}
+
 export async function finishMp4Session(body: Record<string, unknown>): Promise<Buffer> {
   const id = typeof body.sessionId === "string" ? body.sessionId : "";
   const session = sessions.get(id);
   if (!session || session.closed) throw new AppError("导出会话不存在或已取消。", 404, "not_found");
   session.lastTouch = Date.now();
   try {
+    const audioClips = parseAudioClips(body.audioClips);
     await Promise.all(session.segments.map((seg) => closeSegmentEncoder(seg)));
     const completedSegments = session.segments.filter((seg) => seg.written > 0).map((seg) => seg.path);
     if (completedSegments.length === 0) {
       throw new AppError("没有可封装的视频帧。", 400, "bad_request");
     }
+    let videoPath: string;
     if (completedSegments.length === 1) {
-      return readFileSync(completedSegments[0]!);
+      videoPath = completedSegments[0]!;
+    } else {
+      await concatSegments(session.dir, completedSegments, session.outPath);
+      videoPath = session.outPath;
     }
-    await concatSegments(session.dir, completedSegments, session.outPath);
-    return readFileSync(session.outPath);
+    if (audioClips.length === 0) {
+      return readFileSync(videoPath);
+    }
+    const muxedPath = path.join(session.dir, "muxed.mp4");
+    await muxAudioIntoMp4(session.dir, videoPath, audioClips, muxedPath);
+    return readFileSync(muxedPath);
   } finally {
     cleanup(session, false);
   }

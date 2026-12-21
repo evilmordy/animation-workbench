@@ -333,8 +333,35 @@ export function clearTtsKey(id: string): Promise<ProviderList> {
   return providerCommand("clear_tts_key", "/api/tts/clear-key", { id }, readProviderList, "钥匙串不可用", { id });
 }
 
+export type TtsSynthesizeResult = {
+  audioBase64: string;
+  mimeType: string;
+  format: "mp3" | "wav";
+  byteLength: number;
+  elapsedMs: number;
+};
+
+function readTtsSynthesize(payload: unknown): TtsSynthesizeResult {
+  if (!payload || typeof payload !== "object") throw new ApiError("无法合成语音", "tts_error");
+  const body = payload as Record<string, unknown>;
+  if (typeof body.audioBase64 !== "string" || !body.audioBase64) {
+    throw new ApiError(typeof body.message === "string" && body.message ? body.message : "语音合成返回为空", "tts_error");
+  }
+  return {
+    audioBase64: body.audioBase64,
+    mimeType: typeof body.mimeType === "string" && body.mimeType ? body.mimeType : "audio/mpeg",
+    format: body.format === "wav" ? "wav" : "mp3",
+    byteLength: typeof body.byteLength === "number" ? body.byteLength : 0,
+    elapsedMs: typeof body.elapsedMs === "number" ? body.elapsedMs : 0,
+  };
+}
+
 export function testTtsProvider(input: TtsTestInput): Promise<TtsTestResult> {
   return providerCommand("test_tts_provider", "/api/tts/test", input, readTtsTest, "无法合成");
+}
+
+export function synthesizeTts(input: { text: string; providerId?: string }): Promise<TtsSynthesizeResult> {
+  return providerCommand("synthesize_tts", "/api/tts/synthesize", input, readTtsSynthesize, "语音合成失败");
 }
 
 export function fetchModels(input: ProbeInput): Promise<ModelsResult> {

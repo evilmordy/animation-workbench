@@ -3197,10 +3197,24 @@ textarea:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.subtitle-toggle[aria-pressed="true"] {
+.subtitle-toggle[aria-pressed="true"],
+.tts-btn.is-ready,
+.tts-mute[aria-pressed="false"] {
   color: var(--ink);
   border-color: var(--line-strong);
   background: rgba(255, 255, 255, 0.08);
+}
+.tts-btn.is-ready {
+  border-color: rgba(88, 209, 150, 0.45);
+}
+.tts-btn.is-busy {
+  color: var(--accent-ink, #9ec5ff);
+  border-color: rgba(110, 168, 254, 0.45);
+}
+.tts-mute[aria-pressed="true"] {
+  color: var(--ink-3);
+  border-color: var(--line);
+  background: transparent;
 }
 
 /* 顶栏版本号与新版本提醒 */

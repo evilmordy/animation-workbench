@@ -362,6 +362,21 @@ pub async fn test_tts_provider(
 }
 
 #[tauri::command]
+pub async fn synthesize_tts(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: crate::tts::TtsSynthesizeInput,
+) -> Result<crate::tts::TtsSynthesizeResult, CommandError> {
+    let prepared = {
+        let _guard = lock(&session.providers);
+        let (_path, catalog) = load_providers(&app)?;
+        crate::tts::prepare_synthesize(&catalog, &KeyringStore, &input)?
+    };
+    let result = crate::tts::synthesize(&prepared).await;
+    crate::tts::into_synthesize_result(result, &prepared.format)
+}
+
+#[tauri::command]
 pub async fn generate(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
@@ -1189,8 +1204,9 @@ pub async fn export_mp4_frames(
 pub async fn export_mp4_finish(
     session: tauri::State<'_, Session>,
     session_id: String,
+    audio_clips: Option<Vec<crate::mp4::AudioClipInput>>,
 ) -> Result<String, CommandError> {
-    lock(&session.mp4).finish(&session_id)
+    lock(&session.mp4).finish(&session_id, audio_clips)
 }
 
 #[tauri::command]

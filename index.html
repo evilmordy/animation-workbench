@@ -111,6 +111,8 @@
             <span>预览</span>
             <span id="scene-indicator" class="scene-indicator" hidden></span>
             <span class="spacer"></span>
+            <button id="tts-synth" type="button" class="btn btn-ghost btn-sm tts-btn" hidden title="使用当前 TTS 为旁白配音并对齐时间轴">配音</button>
+            <button id="tts-mute" type="button" class="btn btn-ghost btn-sm tts-mute" hidden aria-pressed="false" title="切换预览配音静音">声音</button>
             <button id="subtitle-toggle" type="button" class="btn btn-ghost btn-sm subtitle-toggle" hidden aria-pressed="true" title="切换底部字幕显示">字幕</button>
             <span class="time-jump"><span id="monitor-time" class="mono time-jump-label" title="点击输入精确位置" aria-label="当前时间，点击输入精确位置">0:00.0</span><input class="time-jump-input mono" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="跳转到时间（秒或 分:秒）" hidden /></span>
           </div>

@@ -53,6 +53,8 @@ export type FilmRunHost = {
   agentTools: AgentTools;
   /** 一次生成 / 修改 / 队列结束后回报本次消耗统计（失败或取消时也回报已发生的部分）。 */
   reportUsage?: (usage: RunUsage) => void;
+  /** 新生成/修改成片应用后通知宿主（用于自动触发 TTS 配音等后续流水线）。 */
+  onFilmApplied?: () => void;
 };
 
 export type FilmRun = {
@@ -115,6 +117,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       if (cueId && !host.getProject().cues.some((cue) => cue.id === cueId)) host.setCueId(null);
       host.persist();
       host.syncProject();
+      host.onFilmApplied?.();
       return;
     }
     const prepared = finalizeModelCode(code);
@@ -132,6 +135,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     if (cueId && !host.getProject().cues.some((cue) => cue.id === cueId)) host.setCueId(null);
     host.persist();
     host.syncProject();
+    host.onFilmApplied?.();
   }
 
   function flushSelectedPrompts() {

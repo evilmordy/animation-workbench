@@ -3,6 +3,7 @@ import { createRenderWorker, type RenderWorker } from "./capture-host";
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./shared";
 import { isMultiScene, sceneTimeOffsets } from "./subtitles";
 import { invokeCommand, isDesktop, readFailure } from "./tauri";
+import type { TtsExportClip } from "./tts-narration";
 import type { Project } from "./types";
 
 export const MP4_FPS = 30;
@@ -134,6 +135,7 @@ export async function exportProjectMp4(
   options: {
     fps?: number;
     scale?: 1 | 2;
+    audioClips?: TtsExportClip[];
     signal?: AbortSignal;
     onProgress?: (percent: number, frame: number, total: number, detail?: Mp4ExportProgress) => void;
   } = {},
@@ -303,13 +305,17 @@ export async function exportProjectMp4(
       return { kind: "cancelled" };
     }
 
-    // 3. 通知后端封装并无损 concat 拼接
+    // 3. 通知后端封装并无损 concat 拼接（如有配音片段则同步封装 AAC 音轨）
     const activeId = sessionId;
     sessionId = "";
+    const finishAudio = options.audioClips && options.audioClips.length > 0 ? options.audioClips : undefined;
     if (desktop) {
       let savedPath: string;
       try {
-        savedPath = await invokeCommand<string>("export_mp4_finish", { sessionId: activeId });
+        savedPath = await invokeCommand<string>("export_mp4_finish", {
+          sessionId: activeId,
+          ...(finishAudio ? { audioClips: finishAudio } : {}),
+        });
       } catch (error) {
         throw new Error(errMsg(error, "完成 MP4 封装失败"));
       }
@@ -320,7 +326,10 @@ export async function exportProjectMp4(
     const res = await fetch("/api/export/mp4/finish", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sessionId: activeId }),
+      body: JSON.stringify({
+        sessionId: activeId,
+        ...(finishAudio ? { audioClips: finishAudio } : {}),
+      }),
     });
     if (!res.ok) {
       const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;

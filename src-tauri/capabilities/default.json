@@ -18,6 +18,7 @@
     "allow-delete-tts-provider",
     "allow-clear-tts-key",
     "allow-test-tts-provider",
+    "allow-synthesize-tts",
     "allow-generate",
     "allow-cancel-generate",
     "allow-load-autosave",

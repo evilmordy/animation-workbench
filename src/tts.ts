@@ -47,6 +47,19 @@ export type TtsTestInput = {
   apiKey?: string;
 };
 
+export type TtsSynthesizeInput = {
+  text: string;
+  providerId?: string;
+};
+
+export type TtsSynthesizeResult = {
+  audioBase64: string;
+  mimeType: string;
+  format: TtsFormat;
+  byteLength: number;
+  elapsedMs: number;
+};
+
 export type TtsTestResult = {
   ok: boolean;
   message: string;
@@ -374,4 +387,38 @@ export function interpretTtsResponse(
     bytes: body.length,
     elapsedMs,
   };
+}
+
+const MAX_SYNTH_TEXT_CHARS = 2000;
+
+export function prepareTtsSynthesize(
+  catalog: TtsCatalog,
+  secrets: SecretMap,
+  input: TtsSynthesizeInput,
+): { url: string; key: string; body: Record<string, unknown>; format: TtsFormat } {
+  const text = (input.text ?? "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!text) throw new ProviderError("配音文本不能为空", "bad_request");
+  if (charCount(text) > MAX_SYNTH_TEXT_CHARS) throw new ProviderError("单句配音文本过长", "bad_request");
+
+  const targetId = (input.providerId ?? "").trim() || catalog.activeTtsId.trim();
+  if (!targetId) throw new ProviderError("尚未启用 TTS 配置", "bad_request");
+  const saved = catalog.ttsProviders.find((item) => item.id === targetId);
+  if (!saved) throw new ProviderError("没有这个 TTS 配置", "not_found");
+
+  const url = speechUrl(saved.baseUrl);
+  if (!saved.model.trim()) throw new ProviderError("TTS 配置缺少模型名", "bad_request");
+  const speed = cleanSpeed(saved.speed);
+  const format = cleanFormat(saved.responseFormat);
+  const key = (secrets[ttsAccount(saved.id)] ?? "").trim();
+  if (!key && !isLocal(saved.baseUrl)) {
+    throw new ProviderError("TTS 尚未配置 API Key", "missing_api_key");
+  }
+  const body: Record<string, unknown> = {
+    model: saved.model,
+    input: text,
+    response_format: format,
+    speed,
+  };
+  if (saved.voice.trim()) body.voice = saved.voice.trim();
+  return { url, key, body, format };
 }

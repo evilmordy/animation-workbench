@@ -37,10 +37,13 @@ import {
   failTts,
   interpretTtsResponse,
   parseTts,
+  prepareTtsSynthesize,
   prepareTtsTest,
   saveTts,
   type TtsSaveInput,
   type TtsTestInput,
+  type TtsSynthesizeInput,
+  type TtsSynthesizeResult,
   type TtsTestResult,
 } from "../src/tts";
 
@@ -314,13 +317,12 @@ export class ProviderStore {
     return this.view();
   }
 
-  async testTts(input: TtsTestInput): Promise<TtsTestResult> {
-    let prepared;
-    try {
-      prepared = prepareTtsTest(this.engine.catalog, this.engine.secrets, input);
-    } catch (error) {
-      return failTts(error instanceof ProviderError ? error.message : "无法合成", 0);
-    }
+  private async runTtsRequest(prepared: {
+    url: string;
+    key: string;
+    body: Record<string, unknown>;
+    format: "mp3" | "wav";
+  }): Promise<TtsTestResult> {
     const started = Date.now();
     try {
       const headers: Record<string, string> = { "content-type": "application/json" };
@@ -345,6 +347,31 @@ export class ProviderStore {
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
       return failTts(timedOut ? "请求超时" : "无法连接", Date.now() - started);
     }
+  }
+
+  async testTts(input: TtsTestInput): Promise<TtsTestResult> {
+    let prepared;
+    try {
+      prepared = prepareTtsTest(this.engine.catalog, this.engine.secrets, input);
+    } catch (error) {
+      return failTts(error instanceof ProviderError ? error.message : "无法合成", 0);
+    }
+    return this.runTtsRequest(prepared);
+  }
+
+  async synthesizeTts(input: TtsSynthesizeInput): Promise<TtsSynthesizeResult> {
+    const prepared = prepareTtsSynthesize(this.engine.catalog, this.engine.secrets, input);
+    const result = await this.runTtsRequest(prepared);
+    if (!result.ok || !result.audioBase64) {
+      throw new ProviderError(result.message || "语音合成失败", "tts_error");
+    }
+    return {
+      audioBase64: result.audioBase64,
+      mimeType: result.mimeType,
+      format: prepared.format,
+      byteLength: result.bytes,
+      elapsedMs: result.elapsedMs,
+    };
   }
 
   async listModels(input: ProbeInput): Promise<ModelsResult> {
