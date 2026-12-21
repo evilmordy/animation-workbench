@@ -167,169 +167,6 @@ button { cursor: pointer; }
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
 }
 
-.settings-head {
-  flex: 0 0 36px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 10px 0 14px;
-  border-bottom: 1px solid var(--line);
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 650;
-}
-
-.settings-body {
-  min-height: 0;
-  overflow: auto;
-  padding: 12px;
-}
-
-.settings-section-title {
-  margin: 0 0 8px;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.provider-hint {
-  margin: 0 0 8px;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.provider-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 160px;
-  margin-bottom: 8px;
-  overflow: auto;
-}
-
-.provider-list:empty { display: none; }
-
-.provider-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-
-.provider-pick {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 26px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  text-align: left;
-}
-
-.provider-pick.is-active { box-shadow: inset 2px 0 0 var(--ok); }
-
-.provider-pick.is-editing,
-.provider-pick:hover { background: rgba(255, 255, 255, 0.04); }
-
-.provider-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.provider-model {
-  margin-left: auto;
-  max-width: 148px;
-  overflow: hidden;
-  color: var(--faint);
-  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", "Source Code Pro", monospace;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.provider-delete {
-  flex: 0 0 auto;
-  height: 26px;
-  padding: 0 6px;
-}
-
-.provider-form {
-  display: grid;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-}
-
-.provider-list:empty + .provider-form {
-  padding-top: 0;
-  border-top: 0;
-}
-
-.provider-field {
-  display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.provider-inline {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.provider-field input {
-  width: 100%;
-  min-width: 0;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
-  background: var(--field);
-  color: var(--ink);
-  font-size: 12px;
-}
-
-.provider-field input:focus {
-  outline: none;
-  border-color: #6e8298;
-}
-
-.provider-inline .btn,
-.provider-actions .btn {
-  flex: 0 0 auto;
-  padding: 0 8px;
-  white-space: nowrap;
-}
-
-.provider-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.provider-note {
-  min-height: 16px;
-  margin: 0;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.provider-note[data-tone="ok"] { color: var(--ok); }
-.provider-note[data-tone="error"] { color: var(--err); }
 
 .job-panel {
   flex: 0 1 auto;
@@ -1326,119 +1163,6 @@ textarea:focus-visible {
 }
 
 
-.workspace-settings {
-  margin-bottom: 14px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--line);
-}
-
-.recent-workspaces {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin: 0 0 8px;
-}
-
-.recent-workspace {
-  max-width: 100%;
-  padding: 2px 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.recent-workspace:hover {
-  color: var(--ink);
-  border-color: var(--muted);
-}
-
-.workspace-path-line {
-  margin: 0 0 8px;
-  color: var(--muted);
-  font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", "Source Code Pro", monospace;
-  font-size: 11px;
-  word-break: break-all;
-}
-
-.workspace-file-toolbar {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 6px;
-}
-
-.workspace-files {
-  max-height: 160px;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.workspace-files[data-drop="1"] {
-  outline: 1px dashed var(--muted);
-  outline-offset: 2px;
-}
-
-.workspace-files:empty::before {
-  content: "没有可见文件";
-  display: block;
-  padding: 6px 2px;
-  color: var(--faint);
-  font-size: 11px;
-}
-
-.workspace-file {
-  display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) auto;
-  gap: 6px;
-  align-items: center;
-  width: 100%;
-  padding: 4px 6px;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.workspace-file:hover {
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.workspace-file.is-film {
-  background: rgba(120, 170, 255, 0.08);
-}
-
-.workspace-file-kind {
-  color: var(--faint);
-  font-size: 10px;
-  text-transform: uppercase;
-}
-
-.workspace-file-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-}
-
-.workspace-file-meta {
-  color: var(--faint);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-#workspace-note {
-  white-space: pre-wrap;
-  max-height: 12em;
-  overflow: auto;
-}
 
 
 /* 快捷键帮助浮层：沿用设置层的深色样式，面板更窄、靠右下。 */
@@ -2352,16 +2076,6 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 
-.ref-file-meta {
-  color: var(--muted);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.ref-file-chip.is-error .ref-file-meta {
-  color: #fca5a5;
-}
-
 .ref-file-remove {
   border: 0;
   background: transparent;
@@ -2471,10 +2185,6 @@ textarea:focus-visible {
   font-weight: 600;
   color: #f1f5f9;
 }
-.mm-head-sub {
-  font-size: 12px;
-  color: #8892a6;
-}
 .mm-close {
   width: 28px;
   height: 28px;
@@ -2569,14 +2279,6 @@ textarea:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.mm-provider-count {
-  font-size: 11px;
-  color: #8892a6;
-  background: rgba(255, 255, 255, 0.06);
-  padding: 1px 6px;
-  border-radius: 999px;
-  flex-shrink: 0;
 }
 .mm-sidebar-foot {
   padding: 10px;
@@ -2955,12 +2657,6 @@ textarea:focus-visible {
   padding: 0 6px 0 12px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
-}
-.ws-sidebar-title {
-  color: var(--muted);
-  font-size: 11px;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
 }
 .ws-count {
   display: inline-flex;
@@ -3470,7 +3166,6 @@ textarea:focus-visible {
     border-bottom: 1px solid #222836;
   }
   .mm-field-row { grid-template-columns: 1fr; }
-  .mm-head-sub { display: none; }
 }
 
 .mm-mode-tag[hidden] { display: none; }

@@ -252,14 +252,16 @@ export function totalScenesDurationMs(scenes: readonly ProjectScene[]): number {
 /** 将总时间轴位置 t 路由到对应幕及幕内相对时间 localMs。 */
 export function resolveSceneAt(scenes: readonly ProjectScene[], timeMs: number): ResolvedScene | null {
   if (!scenes.length) return null;
-  const offsets = sceneTimeOffsets(scenes);
   const clamped = Math.max(0, Number.isFinite(timeMs) ? timeMs : 0);
-  for (let i = 0; i < offsets.length; i += 1) {
-    const entry = offsets[i];
-    if (clamped < entry.endMs || i === offsets.length - 1) {
-      const localMs = Math.max(0, Math.min(entry.scene.durationMs, clamped - entry.startMs));
-      return { ...entry, localMs };
+  let startMs = 0;
+  for (let i = 0; i < scenes.length; i += 1) {
+    const scene = scenes[i]!;
+    const endMs = startMs + Math.max(0, Math.round(scene.durationMs));
+    if (clamped < endMs || i === scenes.length - 1) {
+      const localMs = Math.max(0, Math.min(scene.durationMs, clamped - startMs));
+      return { index: i, scene, startMs, endMs, localMs };
     }
+    startMs = endMs;
   }
   return null;
 }

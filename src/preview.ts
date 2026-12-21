@@ -49,14 +49,14 @@ function seekGlobal(timeMs: number) {
   if (currentScenes.length > 0) {
     const resolved = resolveSceneAt(currentScenes, safeTime);
     if (!resolved) return;
-    const key = `scene:${resolved.scene.id}:${resolved.scene.durationMs}:${resolved.scene.code}`;
+    const key = `scene:${currentRevision}:${resolved.index}`;
     const slot = ensureMounted(key, resolved.scene.code, resolved.scene.durationMs, currentRevision);
     slot.seek(resolved.localMs);
     const sub = currentShowSubtitles ? getActiveSubtitle(currentSubtitles, safeTime)?.text ?? null : null;
     slot.setSubtitle(sub);
     return;
   }
-  const key = `single:${currentDurationMs}:${currentCode}`;
+  const key = `single:${currentRevision}`;
   const slot = ensureMounted(key, currentCode, currentDurationMs, currentRevision);
   slot.seek(safeTime);
   const sub = currentShowSubtitles ? getActiveSubtitle(currentSubtitles, safeTime)?.text ?? null : null;

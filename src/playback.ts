@@ -103,13 +103,24 @@ export function adjacentBreakpoint(
   playheadMs: number,
   direction: -1 | 1,
 ): { id: string; timeMs: number } | null {
-  const sorted = breakpoints.filter((point) => Number.isFinite(point.timeMs)).sort((left, right) => left.timeMs - right.timeMs);
   const at = Number.isFinite(playheadMs) ? playheadMs : 0;
-  if (direction === 1) return sorted.find((point) => point.timeMs > at + 0.5) ?? null;
-  for (let i = sorted.length - 1; i >= 0; i -= 1) {
-    if (sorted[i].timeMs < at - 0.5) return sorted[i];
+  let best: { id: string; timeMs: number } | null = null;
+  if (direction === 1) {
+    const limit = at + 0.5;
+    for (const point of breakpoints) {
+      if (Number.isFinite(point.timeMs) && point.timeMs > limit && (!best || point.timeMs < best.timeMs)) {
+        best = point;
+      }
+    }
+    return best;
   }
-  return null;
+  const limit = at - 0.5;
+  for (const point of breakpoints) {
+    if (Number.isFinite(point.timeMs) && point.timeMs < limit && (!best || point.timeMs > best.timeMs)) {
+      best = point;
+    }
+  }
+  return best;
 }
 
 /** [ 上一个标记，] 下一个标记。按打出的字符判断，德式等布局上同一物理键是 ü / + 时不抢。 */

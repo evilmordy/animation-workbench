@@ -318,10 +318,19 @@ impl Mp4Manager {
             let width = session.width;
             let height = session.height;
             let format = session.format;
+            let segment_count = session.segments.len();
             let seg = &mut session.segments[seg_idx];
 
             if seg.encoder.is_none() {
-                seg.encoder = Some(spawn_encoder(&bin, &seg.path, fps, width, height, format)?);
+                seg.encoder = Some(spawn_encoder(
+                    &bin,
+                    &seg.path,
+                    fps,
+                    width,
+                    height,
+                    format,
+                    segment_count,
+                )?);
             }
 
             for op in ops {
@@ -391,34 +400,48 @@ impl Mp4Manager {
             return Err(CommandError::new("没有可封装的视频帧。", "bad_request"));
         }
 
-        let video_temp = if completed_paths.len() == 1 {
-            completed_paths[0].clone()
-        } else {
-            let merged = session.temp_dir.join("merged.mp4");
-            if let Err(err) = concat_segments(
-                &session.bin,
-                &session.temp_dir,
-                &completed_paths,
-                &merged,
-            ) {
-                let _ = std::fs::remove_dir_all(&session.temp_dir);
-                return Err(err);
-            }
-            merged
-        };
-
         let clips = audio_clips.unwrap_or_default();
         let final_temp = if clips.is_empty() {
-            video_temp
+            if completed_paths.len() == 1 {
+                completed_paths[0].clone()
+            } else {
+                let merged = session.temp_dir.join("merged.mp4");
+                if let Err(err) = concat_segments(
+                    &session.bin,
+                    &session.temp_dir,
+                    &completed_paths,
+                    &merged,
+                ) {
+                    let _ = std::fs::remove_dir_all(&session.temp_dir);
+                    return Err(err);
+                }
+                merged
+            }
         } else {
             let muxed = session.temp_dir.join("muxed.mp4");
-            if let Err(err) = mux_audio_into_mp4(
-                &session.bin,
-                &session.temp_dir,
-                &video_temp,
-                &clips,
-                &muxed,
-            ) {
+            let res = if completed_paths.len() == 1 {
+                mux_audio_into_mp4(
+                    &session.bin,
+                    &session.temp_dir,
+                    &completed_paths[0],
+                    false,
+                    &clips,
+                    &muxed,
+                )
+            } else {
+                match write_concat_list(&session.temp_dir, &completed_paths) {
+                    Ok(list_path) => mux_audio_into_mp4(
+                        &session.bin,
+                        &session.temp_dir,
+                        &list_path,
+                        true,
+                        &clips,
+                        &muxed,
+                    ),
+                    Err(err) => Err(err),
+                }
+            };
+            if let Err(err) = res {
                 let _ = std::fs::remove_dir_all(&session.temp_dir);
                 return Err(err);
             }
@@ -483,40 +506,52 @@ fn spawn_encoder(
     width: u32,
     height: u32,
     format: FrameFormat,
+    segment_count: usize,
 ) -> Result<ActiveEncoder, CommandError> {
-    let vf = format!("scale={width}:{height}:out_range=tv:flags=lanczos,format=yuv420p");
+    let vf = format!("scale={width}:{height}:out_range=tv:flags=fast_bilinear,format=yuv420p");
     let fps_str = fps.to_string();
-    let mut child = ffmpeg_command(bin)
-        .args([
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            format.vcodec(),
-            "-framerate",
-            &fps_str,
-            "-i",
-            "pipe:0",
-            "-vf",
-            &vf,
-            "-r",
-            &fps_str,
-            "-video_track_timescale",
-            "90000",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "18",
-            "-movflags",
-            "+faststart",
-        ])
+    let threads = if segment_count > 1 {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        Some((cores / segment_count.min(4)).max(2).to_string())
+    } else {
+        None
+    };
+    let mut cmd = ffmpeg_command(bin);
+    cmd.args([
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        format.vcodec(),
+        "-framerate",
+        &fps_str,
+        "-i",
+        "pipe:0",
+        "-vf",
+        &vf,
+        "-r",
+        &fps_str,
+        "-video_track_timescale",
+        "90000",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+    ]);
+    if let Some(t) = threads.as_deref() {
+        cmd.args(["-threads", t]);
+    }
+    if segment_count <= 1 {
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    let mut child = cmd
         .arg(out_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -557,12 +592,7 @@ fn close_segment_encoder(seg: &mut SegmentState) -> Result<(), CommandError> {
     Ok(())
 }
 
-fn concat_segments(
-    bin: &str,
-    temp_dir: &Path,
-    segment_paths: &[PathBuf],
-    out_path: &Path,
-) -> Result<(), CommandError> {
+fn write_concat_list(temp_dir: &Path, segment_paths: &[PathBuf]) -> Result<PathBuf, CommandError> {
     let list_path = temp_dir.join("concat.txt");
     let mut lines = String::new();
     for seg in segment_paths {
@@ -575,6 +605,16 @@ fn concat_segments(
     }
     std::fs::write(&list_path, lines)
         .map_err(|err| CommandError::new(format!("写入拼接清单失败：{err}"), "io_error"))?;
+    Ok(list_path)
+}
+
+fn concat_segments(
+    bin: &str,
+    temp_dir: &Path,
+    segment_paths: &[PathBuf],
+    out_path: &Path,
+) -> Result<(), CommandError> {
+    let list_path = write_concat_list(temp_dir, segment_paths)?;
 
     let output = ffmpeg_command(bin)
         .args([
@@ -645,7 +685,8 @@ pub(crate) fn build_audio_filter_script(start_ms_list: &[u64]) -> String {
 fn mux_audio_into_mp4(
     bin: &str,
     temp_dir: &Path,
-    video_path: &Path,
+    video_input: &Path,
+    is_concat_list: bool,
     clips: &[AudioClipInput],
     out_path: &Path,
 ) -> Result<(), CommandError> {
@@ -687,8 +728,12 @@ fn mux_audio_into_mp4(
         .map_err(|err| CommandError::new(format!("写入混音脚本失败：{err}"), "io_error"))?;
 
     let mut cmd = ffmpeg_command(bin);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(video_path);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    if is_concat_list {
+        cmd.args(["-f", "concat", "-safe", "0", "-i"]).arg(video_input);
+    } else {
+        cmd.arg("-i").arg(video_input);
+    }
     for clip_path in &clip_paths {
         cmd.arg("-i").arg(clip_path);
     }

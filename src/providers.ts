@@ -6,7 +6,7 @@ export const PRESET_BASE_INPUT = "https://api.deepseek.com";
 export const LEGACY_ACCOUNT = "deepseek-api-key";
 export const MAX_PROVIDERS = 16;
 
-const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+export const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 export class ProviderError extends Error {
   readonly errorCode: string;
@@ -108,11 +108,11 @@ export function accountsFor(id: string): string[] {
   return accounts;
 }
 
-function charCount(value: string): number {
+export function charCount(value: string): number {
   return [...value].length;
 }
 
-function hasControl(value: string): boolean {
+export function hasControl(value: string): boolean {
   return [...value].some((char) => {
     const code = char.charCodeAt(0);
     return code < 32 || code === 127;
@@ -278,7 +278,7 @@ function hostLabel(baseUrl: string): string {
   }
 }
 
-function containsSecret(value: string, secret: string): boolean {
+export function containsSecret(value: string, secret: string): boolean {
   return secret.length >= 8 && value.includes(secret);
 }
 

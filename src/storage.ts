@@ -39,27 +39,13 @@ export type WorkspaceEntry = {
   sizeBytes?: number | null;
 };
 
-export function parentWorkspaceDir(dir: string): string {
-  const parts = dir.split("/").filter(Boolean);
-  parts.pop();
-  return parts.join("/");
-}
-
-export function workspaceKindLabel(entry: WorkspaceEntry): string {
-  if (entry.kind === "dir") return "目录";
-  const kind = entry.fileKind || "文件";
-  if (entry.name === "film.html") return "成片";
-  if (entry.name === "project.json") return "项目";
-  if (kind === "image") return "图片";
-  if (kind === "json") return "JSON";
-  if (kind === "text") return "文本";
-  return kind;
-}
+let lastSavedProjectJson = "";
 
 export function loadProject(): Project {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createDefaultProject();
+    lastSavedProjectJson = raw;
     return parseProject(JSON.parse(raw)) ?? createDefaultProject();
   } catch {
     return createDefaultProject();
@@ -67,10 +53,14 @@ export function loadProject(): Project {
 }
 
 export function saveProject(project: Project): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(project));
+  const json = JSON.stringify(project);
+  if (json === lastSavedProjectJson) return;
+  localStorage.setItem(STORAGE_KEY, json);
+  lastSavedProjectJson = json;
 }
 
 export function clearStoredProject(): void {
+  lastSavedProjectJson = "";
   localStorage.removeItem(STORAGE_KEY);
 }
 
@@ -156,27 +146,6 @@ export async function restoreLastWorkspace(): Promise<RestoredWorkspace | null> 
   const name = typeof payload.name === "string" && payload.name.trim() ? payload.name : "工作区";
   if (!path) throw new Error("上次工作区路径无效");
   return { project, path, name };
-}
-
-export type RecentWorkspace = {
-  path: string;
-  name: string;
-};
-
-export async function listRecentWorkspaces(): Promise<RecentWorkspace[]> {
-  try {
-    const rows = await invokeCommand<RecentWorkspace[]>("list_recent_workspaces");
-    if (!Array.isArray(rows)) return [];
-    return rows
-      .filter((row) => row && typeof row.path === "string" && row.path.trim())
-      .slice(0, 5)
-      .map((row) => ({
-        path: row.path,
-        name: typeof row.name === "string" && row.name.trim() ? row.name : "工作区",
-      }));
-  } catch (error) {
-    throw commandError(error, "无法读取最近工作区");
-  }
 }
 
 export async function openRecentWorkspace(path: string): Promise<RestoredWorkspace> {
@@ -347,37 +316,6 @@ export function formatByteSize(bytes: number | null | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 
-export async function openWorkspaceFile(relativePath: string): Promise<string> {
-  try {
-    return await invokeCommand<string>("open_workspace_file", { relativePath });
-  } catch (error) {
-    throw commandError(error, "无法打开");
-  }
-}
-
-export async function openWorkspaceRoot(): Promise<string> {
-  try {
-    return await invokeCommand<string>("open_workspace_root");
-  } catch (error) {
-    throw commandError(error, "无法打开工作区");
-  }
-}
-
-export async function importWorkspaceFile(): Promise<WorkspaceEntry | null> {
-  try {
-    return await invokeCommand<WorkspaceEntry | null>("import_workspace_file");
-  } catch (error) {
-    throw commandError(error, "无法导入");
-  }
-}
-
-export async function importWorkspaceBytes(name: string, base64: string): Promise<WorkspaceEntry> {
-  try {
-    return await invokeCommand<WorkspaceEntry>("import_workspace_bytes", { name, base64 });
-  } catch (error) {
-    throw commandError(error, "无法导入");
-  }
-}
 
 
 const REASONING_EFFORT_KEY = "awb.reasoningEffort";

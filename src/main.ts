@@ -494,27 +494,45 @@ function paintInspector() {
   paintUndoButton();
 }
 
+let lastDurationMs = -1;
+let lastTimeLabel = "";
+let lastPlaying: boolean | null = null;
+let lastSceneLabel = "";
+
 function syncPlayhead() {
   playheadMs = Math.min(Math.max(0, playheadMs), project.durationMs);
-  seekInput.max = String(project.durationMs);
+  if (lastDurationMs !== project.durationMs) {
+    lastDurationMs = project.durationMs;
+    seekInput.max = String(project.durationMs);
+    totalEl.textContent = formatTime(project.durationMs);
+  }
   seekInput.value = String(Math.round(playheadMs));
   const label = formatTime(playheadMs);
-  nowEl.textContent = label;
-  monitorTime.textContent = label;
-  totalEl.textContent = formatTime(project.durationMs);
-  playhead.style.left = `${(playheadMs / project.durationMs) * 100}%`;
-  playIcon?.toggleAttribute("hidden", playing);
-  pauseIcon?.toggleAttribute("hidden", !playing);
-  const playTip = playing ? "暂停（空格）" : "播放（空格）";
-  playButton.setAttribute("aria-label", playing ? "暂停" : "播放");
-  playButton.setAttribute("aria-pressed", playing ? "true" : "false");
-  playButton.title = playTip;
-  playButton.dataset.tip = playTip;
+  if (label !== lastTimeLabel) {
+    lastTimeLabel = label;
+    nowEl.textContent = label;
+    monitorTime.textContent = label;
+  }
+  playhead.style.left = `${project.durationMs > 0 ? (playheadMs / project.durationMs) * 100 : 0}%`;
+  if (lastPlaying !== playing) {
+    lastPlaying = playing;
+    playIcon?.toggleAttribute("hidden", playing);
+    pauseIcon?.toggleAttribute("hidden", !playing);
+    const playTip = playing ? "暂停（空格）" : "播放（空格）";
+    playButton.setAttribute("aria-label", playing ? "暂停" : "播放");
+    playButton.setAttribute("aria-pressed", playing ? "true" : "false");
+    playButton.title = playTip;
+    playButton.dataset.tip = playTip;
+  }
   paintJumpButtons();
   if (isMultiScene(project)) {
     const active = resolveSceneAt(project.scenes!, playheadMs);
-    sceneIndicator.hidden = !active;
-    if (active) sceneIndicator.textContent = `第 ${active.index + 1}/${project.scenes!.length} 幕 · ${active.scene.title}`;
+    const nextScene = active ? `第 ${active.index + 1}/${project.scenes!.length} 幕 · ${active.scene.title}` : "";
+    if (nextScene !== lastSceneLabel) {
+      lastSceneLabel = nextScene;
+      sceneIndicator.hidden = !nextScene;
+      if (nextScene) sceneIndicator.textContent = nextScene;
+    }
   }
   sendTime();
   ttsPlayer.sync(playheadMs, playing);
@@ -1287,32 +1305,30 @@ function jumpBreakpoint(direction: -1 | 1) {
   if (target) jumpTo(target.timeMs);
 }
 
+let lastJumpKey = "";
+function setTip(el: HTMLButtonElement, tip: string) {
+  el.title = tip;
+  el.dataset.tip = tip;
+  el.setAttribute("aria-label", tip);
+}
+
 function paintJumpButtons() {
   const hasPoints = project.breakpoints.length > 0;
-  const prev = adjacentBreakpoint(project.breakpoints, playheadMs, -1);
-  const next = adjacentBreakpoint(project.breakpoints, playheadMs, 1);
+  const hasPrev = adjacentBreakpoint(project.breakpoints, playheadMs, -1) !== null;
+  const hasNext = adjacentBreakpoint(project.breakpoints, playheadMs, 1) !== null;
   const atStart = playheadMs <= 0;
   const atEnd = playheadMs >= project.durationMs;
+  const key = `${atStart ? 1 : 0}${atEnd ? 1 : 0}${hasPrev ? 1 : 0}${hasNext ? 1 : 0}${hasPoints ? 1 : 0}`;
+  if (key === lastJumpKey) return;
+  lastJumpKey = key;
   jumpStartButton.disabled = atStart;
   jumpEndButton.disabled = atEnd;
-  prevBreakpointButton.disabled = prev === null;
-  nextBreakpointButton.disabled = next === null;
-  const startTip = atStart ? "已在片头" : "跳到片头（Home）";
-  const endTip = atEnd ? "已在片尾" : "跳到片尾（End）";
-  const prevTip = prev ? "跳到上一个断点" : hasPoints ? "前面没有断点" : "还没有断点";
-  const nextTip = next ? "跳到下一个断点" : hasPoints ? "后面没有断点" : "还没有断点";
-  jumpStartButton.title = startTip;
-  jumpStartButton.dataset.tip = startTip;
-  jumpStartButton.setAttribute("aria-label", startTip);
-  jumpEndButton.title = endTip;
-  jumpEndButton.dataset.tip = endTip;
-  jumpEndButton.setAttribute("aria-label", endTip);
-  prevBreakpointButton.title = prevTip;
-  prevBreakpointButton.dataset.tip = prevTip;
-  prevBreakpointButton.setAttribute("aria-label", prevTip);
-  nextBreakpointButton.title = nextTip;
-  nextBreakpointButton.dataset.tip = nextTip;
-  nextBreakpointButton.setAttribute("aria-label", nextTip);
+  prevBreakpointButton.disabled = !hasPrev;
+  nextBreakpointButton.disabled = !hasNext;
+  setTip(jumpStartButton, atStart ? "已在片头" : "跳到片头（Home）");
+  setTip(jumpEndButton, atEnd ? "已在片尾" : "跳到片尾（End）");
+  setTip(prevBreakpointButton, hasPrev ? "跳到上一个断点" : hasPoints ? "前面没有断点" : "还没有断点");
+  setTip(nextBreakpointButton, hasNext ? "跳到下一个断点" : hasPoints ? "后面没有断点" : "还没有断点");
 }
 
 jumpStartButton.addEventListener("click", () => jumpTo(0));

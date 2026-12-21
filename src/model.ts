@@ -467,29 +467,6 @@ export function setScenes(project: Project, scenes: readonly ProjectScene[], syn
   };
 }
 
-export function updateScene(
-  project: Project,
-  sceneId: string,
-  patch: Partial<Pick<ProjectScene, "title" | "durationMs" | "code">>,
-): Project {
-  const current = project.scenes;
-  if (!current || current.length === 0) return project;
-  const nextScenes = current.map((scene) => {
-    if (scene.id !== sceneId) return scene;
-    return {
-      ...scene,
-      ...(patch.title !== undefined
-        ? { title: codePointSlice(patch.title.trim() || scene.title, MAX_SCENE_TITLE) }
-        : {}),
-      ...(patch.durationMs !== undefined
-        ? { durationMs: clamp(Math.round(patch.durationMs), MIN_DURATION_MS, MAX_SCENE_DURATION_MS) }
-        : {}),
-      ...(patch.code !== undefined ? { code: patch.code } : {}),
-    };
-  });
-  return setScenes(project, nextScenes, patch.durationMs !== undefined || patch.title !== undefined);
-}
-
 export function addScene(project: Project, title?: string, durationMs = DEFAULT_DURATION_MS, code = ""): Project {
   const baseScenes: ProjectScene[] =
     project.scenes && project.scenes.length > 0

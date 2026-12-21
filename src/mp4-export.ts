@@ -8,12 +8,10 @@ import type { Project } from "./types";
 
 export const MP4_FPS = 30;
 export const MP4_SCALE = 2 as const;
-export const MP4_WIDTH = STAGE_WIDTH * MP4_SCALE;
-export const MP4_HEIGHT = STAGE_HEIGHT * MP4_SCALE;
-const BATCH_SIZE = 12;
+const BATCH_SIZE = 16;
 const MAX_CHUNK_FRAMES = 3_600; // 单块最多 2 分钟 @ 30fps，避免长片单会话内存膨胀
 const MIN_PARALLEL_CHUNK_FRAMES = 60; // 切分并发块时每块至少 2 秒 @ 30fps
-const MAX_WORKERS = 4;
+const MAX_WORKERS = 6;
 
 export type Mp4ExportSegment = {
   index: number;
@@ -80,7 +78,7 @@ function chooseWorkerCount(segmentCount: number): number {
     typeof navigator !== "undefined" && Number.isFinite(navigator.hardwareConcurrency)
       ? navigator.hardwareConcurrency
       : 4;
-  const cap = Math.max(2, Math.min(MAX_WORKERS, Math.floor(hw / 2) || 2));
+  const cap = Math.max(2, Math.min(MAX_WORKERS, Math.floor(hw * 0.75) || 2));
   return Math.max(1, Math.min(segmentCount, cap));
 }
 
@@ -244,35 +242,21 @@ export async function exportProjectMp4(
           throw new Error(`第 ${s + 1} 段（${seg.title}）渲染初始化失败：${opened.error}`);
         }
 
-        const batch: string[] = [];
-        let pendingRepeats = 0;
-        const flushRepeats = () => {
-          if (pendingRepeats <= 0) return;
-          batch.push(pendingRepeats === 1 ? "repeat" : `repeat:${pendingRepeats}`);
-          pendingRepeats = 0;
-        };
-        const flushBatch = async () => {
-          flushRepeats();
-          if (batch.length === 0) return;
-          const payload = batch.splice(0, batch.length);
-          await sendBatch(seg.index, payload);
-        };
-
+        // 1-in-flight 上传流水线：渲染下一批帧的同时异步发送上一批到后端编码
+        let pendingUpload: Promise<void> | null = null;
         try {
-          for (let f = 0; f < seg.frameCount; f += 1) {
+          for (let f = 0; f < seg.frameCount; f += BATCH_SIZE) {
             if (failedError || options.signal?.aborted) return;
-            const localTimeMs = Math.min(seg.durationMs, ((seg.localOffsetFrames + f) / fps) * 1000);
-            const rendered = await worker.renderFrame(localTimeMs);
-            if (rendered.repeat) {
-              pendingRepeats += 1;
-            } else {
-              flushRepeats();
-              batch.push(rendered.data);
+            const end = Math.min(seg.frameCount, f + BATCH_SIZE);
+            const timesMs: number[] = [];
+            for (let k = f; k < end; k += 1) {
+              timesMs.push(Math.min(seg.durationMs, ((seg.localOffsetFrames + k) / fps) * 1000));
             }
-            if (batch.length >= BATCH_SIZE || f === seg.frameCount - 1) {
-              await flushBatch();
-            }
-            globalDone += 1;
+            const frames = await worker.renderFrames(timesMs);
+            if (pendingUpload) await pendingUpload;
+            if (failedError || options.signal?.aborted) return;
+            pendingUpload = frames.length > 0 ? sendBatch(seg.index, frames) : null;
+            globalDone += end - f;
             const pct = Math.min(99, Math.floor((globalDone / totalFrames) * 100));
             options.onProgress?.(pct, globalDone, totalFrames, {
               segmentIndex: s + 1,
@@ -280,7 +264,9 @@ export async function exportProjectMp4(
               segmentTitle: seg.title,
             });
           }
+          if (pendingUpload) await pendingUpload;
         } finally {
+          await pendingUpload?.catch(() => undefined);
           await worker.close().catch(() => undefined);
         }
       }

@@ -33,6 +33,7 @@ function isMentionStart(text: string, at: number): boolean {
 
 /** 找出文本里指向工作区文件的 @ 提及（按出现顺序，含重复）。 */
 export function findMentions(text: string, paths: readonly string[]): MentionSpan[] {
+  if (!paths.length || !text.includes("@")) return [];
   const byLength = [...paths].sort((a, b) => b.length - a.length);
   const spans: MentionSpan[] = [];
   for (let i = 0; i < text.length; i += 1) {

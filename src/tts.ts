@@ -1,9 +1,8 @@
 // TTS 配置：OpenAI 兼容 POST {base}/audio/speech。开发服务器用；与 src-tauri/src/tts.rs 行为对齐。
-import { normalizeBaseUrl, ProviderError, type SecretMap } from "./providers";
+import { ID_PATTERN, charCount, hasControl, containsSecret, normalizeBaseUrl, ProviderError, type SecretMap } from "./providers";
 
 export const MAX_TTS = 16;
 export const TEST_PHRASE = "你好，这是 Htmlcise 的语音合成测试。";
-const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 export type TtsFormat = "mp3" | "wav";
 
@@ -79,17 +78,6 @@ export function createTtsId(): string {
   return "t" + [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function charCount(value: string): number {
-  return [...value].length;
-}
-
-function hasControl(value: string): boolean {
-  return [...value].some((char) => {
-    const code = char.charCodeAt(0);
-    return code < 32 || code === 127;
-  });
-}
-
 function isLocal(baseUrl: string): boolean {
   try {
     return normalizeBaseUrl(baseUrl).local;
@@ -130,10 +118,6 @@ function cleanText(value: unknown, max: number, tooLong: string): string {
   if (charCount(clean) > max) throw new ProviderError(tooLong, "bad_request");
   if (hasControl(clean)) throw new ProviderError("格式不对", "bad_request");
   return clean;
-}
-
-function containsSecret(value: string, secret: string): boolean {
-  return charCount(secret) >= 8 && value.includes(secret);
 }
 
 function hostLabel(baseUrl: string): string {

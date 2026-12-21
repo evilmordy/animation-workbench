@@ -75,10 +75,6 @@ function putCache(key: string, entry: CacheEntry) {
   }
 }
 
-export function clearTtsCache() {
-  clipCache.clear();
-}
-
 export function base64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
   const comma = base64.indexOf(",");
   const raw = comma >= 0 ? base64.slice(comma + 1) : base64;

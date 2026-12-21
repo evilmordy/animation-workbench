@@ -6,7 +6,7 @@ use serde::Serialize;
 use url::Url;
 
 use crate::error::CommandError;
-use crate::providers::{normalize_base_url, Catalog, SecretStore};
+use crate::providers::{char_len, contains_secret, has_control, normalize_base_url, valid_id, Catalog, SecretStore};
 
 const MAX_TTS: usize = 16;
 pub const TEST_PHRASE: &str = "你好，这是 Htmlcise 的语音合成测试。";
@@ -135,22 +135,6 @@ pub fn new_tts_id() -> String {
     format!("t{}", &crate::providers::new_id()[1..])
 }
 
-fn char_len(value: &str) -> usize {
-    value.chars().count()
-}
-
-fn has_control(value: &str) -> bool {
-    value.chars().any(char::is_control)
-}
-
-fn valid_id(id: &str) -> bool {
-    let mut chars = id.chars();
-    matches!(chars.next(), Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit())
-        && char_len(id) <= 40
-        && id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-}
 
 /// 接受 x/v1、x/v1/ 和 x/v1/audio/speech，统一成以 /v1 结尾的 Base URL。
 pub fn normalize_tts_base_url(input: &str) -> Result<String, CommandError> {
@@ -204,9 +188,6 @@ fn clean_text(value: &str, max: usize, too_long: &str) -> Result<String, Command
     Ok(clean.to_string())
 }
 
-fn contains_secret(value: &str, secret: &str) -> bool {
-    secret.chars().count() >= 8 && value.contains(secret)
-}
 
 fn host_label(base_url: &str) -> String {
     Url::parse(base_url)

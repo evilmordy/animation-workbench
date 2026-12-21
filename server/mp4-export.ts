@@ -2,7 +2,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpus, tmpdir } from "node:os";
 import path from "node:path";
 import { AppError } from "../src/shared";
 
@@ -132,7 +132,9 @@ export function normalizeSegmentFrames(totalFrames: number, rawSegments: unknown
   return segments;
 }
 
+let ffmpegChecked = false;
 async function checkFfmpegAvailable(): Promise<void> {
+  if (ffmpegChecked) return;
   const proc = spawn("ffmpeg", ["-version"], { stdio: ["ignore", "ignore", "ignore"] });
   const err = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
     proc.once("error", (e: NodeJS.ErrnoException) => resolve(e));
@@ -142,6 +144,31 @@ async function checkFfmpegAvailable(): Promise<void> {
     if (err.code === "ENOENT") throw new AppError(MISSING_FFMPEG_MESSAGE, 503, "missing_ffmpeg");
     throw new AppError(`无法启动 ffmpeg：${err.message}`, 500, "ffmpeg_error");
   }
+  ffmpegChecked = true;
+}
+
+async function runFfmpeg(args: string[], action: string): Promise<void> {
+  const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
+  const stderr: string[] = [];
+  proc.stderr.on("data", (chunk: Buffer) => {
+    if (stderr.length < 20) stderr.push(chunk.toString("utf8").slice(0, 400));
+  });
+  const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; err?: NodeJS.ErrnoException }>((resolve) => {
+    proc.once("error", (err: NodeJS.ErrnoException) => resolve({ code: null, signal: null, err }));
+    proc.once("close", (code, signal) => resolve({ code, signal }));
+  });
+  if (exit.err) {
+    if (exit.err.code === "ENOENT") throw new AppError(MISSING_FFMPEG_MESSAGE, 503, "missing_ffmpeg");
+    throw new AppError(`无法启动 ffmpeg ${action}：${exit.err.message}`, 500, "ffmpeg_error");
+  }
+  if (exit.code !== 0) {
+    const detail = stderr.join("").trim();
+    throw new AppError(
+      detail ? `MP4 ${action}失败：${detail}` : `ffmpeg ${action}退出异常（${exit.code ?? exit.signal ?? "unknown"}）`,
+      500,
+      "ffmpeg_error",
+    );
+  }
 }
 
 async function spawnSegmentEncoder(
@@ -150,8 +177,10 @@ async function spawnSegmentEncoder(
   width: number,
   height: number,
   format: FrameFormat,
+  segmentCount: number,
 ): Promise<ActiveEncoder> {
   const vcodec = format === "jpeg" ? "mjpeg" : "png";
+  const threads = segmentCount > 1 ? Math.max(2, Math.floor(cpus().length / Math.min(segmentCount, 4))) : 0;
   const args = [
     "-y",
     "-hide_banner",
@@ -166,7 +195,7 @@ async function spawnSegmentEncoder(
     "-i",
     "pipe:0",
     "-vf",
-    `scale=${width}:${height}:out_range=tv:flags=lanczos,format=yuv420p`,
+    `scale=${width}:${height}:out_range=tv:flags=fast_bilinear,format=yuv420p`,
     "-r",
     String(fps),
     "-video_track_timescale",
@@ -179,8 +208,8 @@ async function spawnSegmentEncoder(
     "veryfast",
     "-crf",
     "18",
-    "-movflags",
-    "+faststart",
+    ...(threads > 0 ? ["-threads", String(threads)] : []),
+    ...(segmentCount === 1 ? ["-movflags", "+faststart"] : []),
     outPath,
   ];
   const proc = spawn("ffmpeg", args, { stdio: ["pipe", "pipe", "pipe"] });
@@ -240,48 +269,19 @@ async function closeSegmentEncoder(seg: SegmentState): Promise<void> {
   }
 }
 
-async function concatSegments(dir: string, segmentPaths: string[], outPath: string): Promise<void> {
+function writeConcatList(dir: string, segmentPaths: string[]): string {
   const listPath = path.join(dir, "concat.txt");
-  const lines = segmentPaths.map((segPath) => {
-    const rel = path.basename(segPath).replace(/'/g, "'\\''");
-    return `file '${rel}'`;
-  });
+  const lines = segmentPaths.map((segPath) => `file '${path.basename(segPath).replace(/'/g, "'\\''")}'`);
   writeFileSync(listPath, lines.join("\n") + "\n", "utf8");
+  return listPath;
+}
 
-  const args = [
-    "-y",
-    "-hide_banner",
-    "-loglevel",
-    "error",
-    "-f",
-    "concat",
-    "-safe",
-    "0",
-    "-i",
-    listPath,
-    "-c",
-    "copy",
-    "-movflags",
-    "+faststart",
-    outPath,
-  ];
-  const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
-  const stderr: string[] = [];
-  proc.stderr.on("data", (chunk: Buffer) => {
-    if (stderr.length < 20) stderr.push(chunk.toString("utf8").slice(0, 400));
-  });
-  const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; err?: NodeJS.ErrnoException }>((resolve) => {
-    proc.once("error", (err: NodeJS.ErrnoException) => resolve({ code: null, signal: null, err }));
-    proc.once("close", (code, signal) => resolve({ code, signal }));
-  });
-  if (exit.err) {
-    if (exit.err.code === "ENOENT") throw new AppError(MISSING_FFMPEG_MESSAGE, 503, "missing_ffmpeg");
-    throw new AppError(`无法启动 ffmpeg 拼接：${exit.err.message}`, 500, "ffmpeg_error");
-  }
-  if (exit.code !== 0) {
-    const detail = stderr.join("").trim();
-    throw new AppError(detail ? `MP4 拼接失败：${detail}` : `ffmpeg 拼接退出异常（${exit.code ?? exit.signal ?? "unknown"}）`, 500, "ffmpeg_error");
-  }
+async function concatSegments(dir: string, segmentPaths: string[], outPath: string): Promise<void> {
+  const listPath = writeConcatList(dir, segmentPaths);
+  await runFfmpeg(
+    ["-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-movflags", "+faststart", outPath],
+    "拼接",
+  );
 }
 
 export async function startMp4Session(body: Record<string, unknown>): Promise<{ sessionId: string }> {
@@ -418,7 +418,14 @@ export async function appendMp4Frames(body: Record<string, unknown>): Promise<{ 
   session.lastTouch = Date.now();
   try {
     if (!seg.encoder) {
-      seg.encoder = await spawnSegmentEncoder(seg.path, session.fps, session.width, session.height, session.format);
+      seg.encoder = await spawnSegmentEncoder(
+        seg.path,
+        session.fps,
+        session.width,
+        session.height,
+        session.format,
+        session.segments.length,
+      );
     }
     for (const op of ops) {
       if (op.kind === "image") {
@@ -498,7 +505,7 @@ export function buildAudioFilterScript(startMsList: number[]): string {
 
 async function muxAudioIntoMp4(
   dir: string,
-  videoPath: string,
+  videoInputArgs: string[],
   clips: AudioClipInput[],
   outPath: string,
 ): Promise<void> {
@@ -527,54 +534,22 @@ async function muxAudioIntoMp4(
   const filterPath = path.join(dir, "audio-filter.txt");
   writeFileSync(filterPath, buildAudioFilterScript(startMsList), "utf8");
 
-  const args: string[] = ["-y", "-hide_banner", "-loglevel", "error", "-i", videoPath];
-  for (const clipPath of clipPaths) {
-    args.push("-i", clipPath);
-  }
+  const args: string[] = ["-y", "-hide_banner", "-loglevel", "error", ...videoInputArgs];
+  for (const clipPath of clipPaths) args.push("-i", clipPath);
   args.push(
-    "-filter_complex_script",
-    filterPath,
-    "-map",
-    "0:v:0",
-    "-map",
-    "[aout]",
-    "-c:v",
-    "copy",
-    "-c:a",
-    "aac",
-    "-b:a",
-    "192k",
-    "-ar",
-    "44100",
-    "-ac",
-    "2",
+    "-filter_complex_script", filterPath,
+    "-map", "0:v:0",
+    "-map", "[aout]",
+    "-c:v", "copy",
+    "-c:a", "aac",
+    "-b:a", "192k",
+    "-ar", "44100",
+    "-ac", "2",
     "-shortest",
-    "-movflags",
-    "+faststart",
+    "-movflags", "+faststart",
     outPath,
   );
-
-  const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
-  const stderr: string[] = [];
-  proc.stderr.on("data", (chunk: Buffer) => {
-    if (stderr.length < 20) stderr.push(chunk.toString("utf8").slice(0, 400));
-  });
-  const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; err?: NodeJS.ErrnoException }>((resolve) => {
-    proc.once("error", (err: NodeJS.ErrnoException) => resolve({ code: null, signal: null, err }));
-    proc.once("close", (code, signal) => resolve({ code, signal }));
-  });
-  if (exit.err) {
-    if (exit.err.code === "ENOENT") throw new AppError(MISSING_FFMPEG_MESSAGE, 503, "missing_ffmpeg");
-    throw new AppError(`无法启动 ffmpeg 混音：${exit.err.message}`, 500, "ffmpeg_error");
-  }
-  if (exit.code !== 0) {
-    const detail = stderr.join("").trim();
-    throw new AppError(
-      detail ? `MP4 音频封装失败：${detail}` : `ffmpeg 混音退出异常（${exit.code ?? exit.signal ?? "unknown"}）`,
-      500,
-      "ffmpeg_error",
-    );
-  }
+  await runFfmpeg(args, "音频封装");
 }
 
 export async function finishMp4Session(body: Record<string, unknown>): Promise<Buffer> {
@@ -589,18 +564,18 @@ export async function finishMp4Session(body: Record<string, unknown>): Promise<B
     if (completedSegments.length === 0) {
       throw new AppError("没有可封装的视频帧。", 400, "bad_request");
     }
-    let videoPath: string;
-    if (completedSegments.length === 1) {
-      videoPath = completedSegments[0]!;
-    } else {
-      await concatSegments(session.dir, completedSegments, session.outPath);
-      videoPath = session.outPath;
-    }
     if (audioClips.length === 0) {
-      return readFileSync(videoPath);
+      if (completedSegments.length === 1) return readFileSync(completedSegments[0]!);
+      await concatSegments(session.dir, completedSegments, session.outPath);
+      return readFileSync(session.outPath);
     }
+    // 有音轨时直接把 concat 清单作为输入 0 与音轨单次封装，省去中间视频拼接落盘
+    const videoInputArgs =
+      completedSegments.length === 1
+        ? ["-i", completedSegments[0]!]
+        : ["-f", "concat", "-safe", "0", "-i", writeConcatList(session.dir, completedSegments)];
     const muxedPath = path.join(session.dir, "muxed.mp4");
-    await muxAudioIntoMp4(session.dir, videoPath, audioClips, muxedPath);
+    await muxAudioIntoMp4(session.dir, videoInputArgs, audioClips, muxedPath);
     return readFileSync(muxedPath);
   } finally {
     cleanup(session, false);

@@ -175,15 +175,15 @@ pub fn new_id() -> String {
     format!("p{nanos:x}{n:x}")
 }
 
-fn char_len(value: &str) -> usize {
+pub(crate) fn char_len(value: &str) -> usize {
     value.chars().count()
 }
 
-fn has_control(value: &str) -> bool {
+pub(crate) fn has_control(value: &str) -> bool {
     value.chars().any(|char| char.is_control())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     match chars.next() {
         Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit() => {}
@@ -446,7 +446,7 @@ fn host_label(base_url: &str) -> String {
         .unwrap_or_else(|| "模型".to_string())
 }
 
-fn contains_secret(value: &str, secret: &str) -> bool {
+pub(crate) fn contains_secret(value: &str, secret: &str) -> bool {
     !secret.is_empty() && secret.chars().count() >= 8 && value.contains(secret)
 }
 

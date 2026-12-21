@@ -10,8 +10,6 @@ export type RenderSessionOptions = {
   subtitles?: SubtitleLine[];
   showSubtitles?: boolean;
 };
-export type RenderedFrameResult = { repeat: true } | { repeat: false; data: string };
-
 export interface RenderWorker {
   open(
     code: string,
@@ -19,7 +17,7 @@ export interface RenderWorker {
     scale: 1 | 2,
     options?: RenderSessionOptions,
   ): Promise<{ ok: true } | { ok: false; error: string }>;
-  renderFrame(timeMs: number): Promise<RenderedFrameResult>;
+  renderFrames(timesMs: number[]): Promise<string[]>;
   close(): Promise<void>;
   dispose(): void;
 }
@@ -172,12 +170,12 @@ function wrapRenderWorker(client: SandboxFrameClient, disposable: boolean): Rend
       if (data.ok === true) return { ok: true };
       return { ok: false, error: typeof data.error === "string" ? data.error : "渲染初始化失败" };
     },
-    async renderFrame(timeMs) {
-      const data = await client.send({ type: "render-frame", timeMs }, 15_000);
-      if (!data) throw new Error("单帧渲染超时");
-      if (data.repeat === true) return { repeat: true };
-      if (typeof data.png === "string" && data.png) return { repeat: false, data: data.png };
-      throw new Error(typeof data.error === "string" ? data.error : "单帧渲染失败");
+    async renderFrames(timesMs) {
+      const timeout = Math.max(15_000, timesMs.length * 2_500);
+      const data = await client.send({ type: "render-frames", timesMs }, timeout);
+      if (!data) throw new Error("批量帧渲染超时");
+      if (Array.isArray(data.frames)) return data.frames as string[];
+      throw new Error(typeof data.error === "string" ? data.error : "批量帧渲染失败");
     },
     async close() {
       await client.send({ type: "render-close" }, 5_000);
@@ -190,25 +188,4 @@ function wrapRenderWorker(client: SandboxFrameClient, disposable: boolean): Rend
 
 export function createRenderWorker(): RenderWorker {
   return wrapRenderWorker(new SandboxFrameClient(), true);
-}
-
-const defaultRenderWorker = wrapRenderWorker(defaultClient, false);
-
-export async function openRenderSession(
-  code: string,
-  durationMs: number,
-  scale: 1 | 2,
-  options?: RenderSessionOptions,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  return defaultRenderWorker.open(code, durationMs, scale, options);
-}
-
-export async function renderSessionFrame(timeMs: number): Promise<string> {
-  const res = await defaultRenderWorker.renderFrame(timeMs);
-  if (res.repeat) return "repeat";
-  return res.data;
-}
-
-export async function closeRenderSession(): Promise<void> {
-  await defaultRenderWorker.close();
 }
