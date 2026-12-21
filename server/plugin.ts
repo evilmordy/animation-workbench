@@ -112,6 +112,11 @@ const PROVIDER_PATHS = new Set([
   "/api/providers/clear-key",
   "/api/models",
   "/api/providers/test",
+  "/api/tts",
+  "/api/tts/activate",
+  "/api/tts/delete",
+  "/api/tts/clear-key",
+  "/api/tts/test",
 ]);
 
 const MP4_PATHS = new Set([
@@ -361,6 +366,8 @@ export async function handleApi(
         baseUrl: textField(body, "baseUrl"),
         model: textField(body, "model"),
         apiKey: textField(body, "apiKey"),
+        copyKeyFrom: textField(body, "copyKeyFrom"),
+        activate: typeof body.activate === "boolean" ? body.activate : undefined,
       }));
       return true;
     }
@@ -382,6 +389,40 @@ export async function handleApi(
     }
     if (path === "/api/providers/clear-key") {
       sendJson(res, 200, store.clearKey(textField(body, "id")));
+      return true;
+    }
+    if (path.startsWith("/api/tts")) {
+      if (path === "/api/tts") {
+        const speed = typeof body.speed === "number" ? body.speed : undefined;
+        sendJson(res, 200, store.saveTts({
+          id: textField(body, "id"),
+          name: textField(body, "name"),
+          baseUrl: textField(body, "baseUrl"),
+          model: textField(body, "model"),
+          voice: textField(body, "voice"),
+          speed,
+          responseFormat: textField(body, "responseFormat"),
+          apiKey: textField(body, "apiKey"),
+          copyKeyFrom: textField(body, "copyKeyFrom"),
+          activate: typeof body.activate === "boolean" ? body.activate : undefined,
+        }));
+      } else if (path === "/api/tts/activate") {
+        sendJson(res, 200, store.activateTts(textField(body, "id")));
+      } else if (path === "/api/tts/delete") {
+        sendJson(res, 200, store.deleteTts(textField(body, "id")));
+      } else if (path === "/api/tts/clear-key") {
+        sendJson(res, 200, store.clearTtsKey(textField(body, "id")));
+      } else {
+        sendJson(res, 200, await store.testTts({
+          id: textField(body, "id"),
+          baseUrl: textField(body, "baseUrl"),
+          model: textField(body, "model"),
+          voice: textField(body, "voice"),
+          speed: typeof body.speed === "number" ? body.speed : undefined,
+          responseFormat: textField(body, "responseFormat"),
+          apiKey: textField(body, "apiKey"),
+        }));
+      }
       return true;
     }
     const probe = {
@@ -414,7 +455,7 @@ function createMiddleware(store: ProviderStore, skillsDir: string, workspace: Wo
 }
 
 export function deepseekPlugin(fileEnv: Record<string, string>, skillsDir = repoSkillsDir()): Plugin {
-  const store = createProviderStore(fileEnv, undefined, { dataDir: defaultConfigDir() });
+  const store = createProviderStore(fileEnv, undefined, { dataDir: fileEnv.AWB_CONFIG_DIR?.trim() || defaultConfigDir() });
   const workspace = new WorkspaceSession(fileEnv.AWB_WORKSPACE_DIR);
   return {
     name: "awb-deepseek",

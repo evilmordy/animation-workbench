@@ -13,6 +13,7 @@ mod providers;
 mod reference_files;
 mod skills;
 mod timeline;
+mod tts;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -29,6 +30,11 @@ pub fn run() {
             commands::clear_provider_key,
             commands::list_models,
             commands::test_provider,
+            commands::save_tts_provider,
+            commands::activate_tts_provider,
+            commands::delete_tts_provider,
+            commands::clear_tts_key,
+            commands::test_tts_provider,
             commands::generate,
             commands::cancel_generate,
             commands::load_autosave,

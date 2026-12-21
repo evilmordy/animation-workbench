@@ -38,7 +38,7 @@ export function createModelPicker(options: ModelPickerOptions): ModelPicker {
   const manageBtn = byId<HTMLButtonElement>("model-picker-manage");
   const noteEl = byId<HTMLSpanElement>("model-picker-note");
 
-  let catalog: ProviderList = { activeId: "", providers: [], favorites: [], recentModels: [] };
+  let catalog: ProviderList = { activeId: "", providers: [], favorites: [], recentModels: [], ttsProviders: [], activeTtsId: "" };
   let query = "";
   let cursor = 0;
   let flatItems: FlatItem[] = [];

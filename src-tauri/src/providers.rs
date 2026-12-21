@@ -51,15 +51,18 @@ pub struct Provider {
     pub models: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Catalog {
     pub active_id: String,
     pub providers: Vec<Provider>,
     pub favorites: Vec<ModelRef>,
     pub recent_models: Vec<ModelRef>,
+    /// TTS 配置与 providers 存在同一个 providers.json 里。
+    pub tts_providers: Vec<crate::tts::TtsProvider>,
+    pub active_tts_id: String,
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveInput {
     #[serde(default)]
@@ -72,9 +75,15 @@ pub struct SaveInput {
     pub model: String,
     #[serde(default)]
     pub api_key: String,
+    /// 新建时复制另一条配置的密钥（用于「复制」）。
+    #[serde(default)]
+    pub copy_key_from: String,
+    /// 保存后是否设为当前；缺省保持旧行为（保存即切换）。
+    #[serde(default)]
+    pub activate: Option<bool>,
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeInput {
     #[serde(default)]
@@ -119,6 +128,8 @@ pub struct PublicCatalog {
     pub providers: Vec<PublicProvider>,
     pub favorites: Vec<ModelRef>,
     pub recent_models: Vec<ModelRef>,
+    pub tts_providers: Vec<crate::tts::PublicTtsProvider>,
+    pub active_tts_id: String,
 }
 
 #[derive(Clone, Debug)]
@@ -374,6 +385,8 @@ pub fn default_catalog() -> Catalog {
             .collect(),
         favorites: Vec::new(),
         recent_models: Vec::new(),
+        tts_providers: Vec::new(),
+        active_tts_id: String::new(),
     }
 }
 
@@ -421,6 +434,8 @@ pub fn to_public(catalog: &Catalog, store: &dyn SecretStore, env_key: &str) -> R
         providers,
         favorites: clean_refs(&catalog.favorites, &catalog.providers, 50),
         recent_models: clean_refs(&catalog.recent_models, &catalog.providers, 12),
+        tts_providers: crate::tts::to_public(catalog, store)?,
+        active_tts_id: catalog.active_tts_id.clone(),
     })
 }
 
@@ -503,16 +518,32 @@ pub fn prepare_save(catalog: &Catalog, input: &SaveInput, new_id: &str) -> Resul
         Some((account_for(&id), api_key.to_string()))
     };
     let recent_models = push_recent(&catalog.recent_models, &id, model);
+    // 管理面板保存修改时传 activate=false，只改这一条，不切换当前使用。
+    let active_id = if input.activate.unwrap_or(true) {
+        id.clone()
+    } else {
+        catalog.active_id.clone()
+    };
     Ok(PlannedSave {
         catalog: Catalog {
-            active_id: id,
+            active_id,
             providers,
             favorites: catalog.favorites.clone(),
             recent_models,
+            ..catalog.clone()
         },
         write_key,
         created: requested.is_empty(),
     })
+}
+
+/// 新建时若没填密钥但给了 copyKeyFrom，返回来源配置已保存的密钥。
+pub fn copied_secret(store: &dyn SecretStore, env_key: &str, input: &SaveInput) -> Result<Option<String>, CommandError> {
+    let from = input.copy_key_from.trim();
+    if !input.id.trim().is_empty() || !input.api_key.trim().is_empty() || from.is_empty() {
+        return Ok(None);
+    }
+    resolve_secret(store, from, env_key)
 }
 
 pub fn write_secret(store: &dyn SecretStore, planned: &PlannedSave) -> Result<(), CommandError> {
@@ -542,6 +573,7 @@ pub fn activate(catalog: &Catalog, id: &str) -> Result<Catalog, CommandError> {
         providers: catalog.providers.clone(),
         favorites: catalog.favorites.clone(),
         recent_models: push_recent(&catalog.recent_models, id, &found.model),
+        ..catalog.clone()
     })
 }
 
@@ -576,6 +608,7 @@ pub fn select_model(catalog: &Catalog, provider_id: &str, raw_model: &str) -> Re
         providers,
         favorites: catalog.favorites.clone(),
         recent_models: push_recent(&catalog.recent_models, id, model),
+        ..catalog.clone()
     })
 }
 
@@ -601,6 +634,7 @@ pub fn cache_models(catalog: &Catalog, provider_id: &str, models: &[String]) -> 
         providers,
         favorites: catalog.favorites.clone(),
         recent_models: catalog.recent_models.clone(),
+        ..catalog.clone()
     }
 }
 
@@ -635,6 +669,7 @@ pub fn toggle_favorite(catalog: &Catalog, provider_id: &str, raw_model: &str) ->
         providers: catalog.providers.clone(),
         favorites,
         recent_models: catalog.recent_models.clone(),
+        ..catalog.clone()
     })
 }
 
@@ -660,6 +695,7 @@ pub fn plan_delete(catalog: &Catalog, id: &str) -> Result<Catalog, CommandError>
         providers,
         favorites,
         recent_models,
+        ..catalog.clone()
     })
 }
 
@@ -830,6 +866,7 @@ fn strip_sensitive(value: &mut serde_json::Value) -> bool {
 pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
     let mut value: serde_json::Value = serde_json::from_str(text).map_err(|_| ())?;
     let stripped = strip_sensitive(&mut value);
+    let (tts_providers, active_tts_id) = crate::tts::parse_tts(&value);
     let active_id = value
         .get("activeId")
         .and_then(serde_json::Value::as_str)
@@ -846,6 +883,8 @@ pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
                 providers: Vec::new(),
                 favorites: Vec::new(),
                 recent_models: Vec::new(),
+                tts_providers,
+                active_tts_id,
             },
             stripped,
         ));
@@ -916,6 +955,8 @@ pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
             providers,
             favorites,
             recent_models,
+            tts_providers,
+            active_tts_id,
         },
         stripped,
     ))
@@ -929,6 +970,8 @@ struct StoredCatalog<'a> {
     providers: &'a [Provider],
     favorites: &'a [ModelRef],
     recent_models: &'a [ModelRef],
+    tts_providers: &'a [crate::tts::TtsProvider],
+    active_tts_id: &'a str,
 }
 
 pub fn catalog_json(catalog: &Catalog) -> Result<String, CommandError> {
@@ -938,6 +981,8 @@ pub fn catalog_json(catalog: &Catalog) -> Result<String, CommandError> {
         providers: &catalog.providers,
         favorites: &catalog.favorites,
         recent_models: &catalog.recent_models,
+        tts_providers: &catalog.tts_providers,
+        active_tts_id: &catalog.active_tts_id,
     })
     .map_err(|_| CommandError::new("无法保存", "io"))
 }
@@ -1098,6 +1143,7 @@ mod tests {
                 base_url: "https://api.siliconflow.cn/v1/".to_string(),
                 model: "Qwen/Qwen2.5".to_string(),
                 api_key: SECRET.to_string(),
+            ..Default::default()
             },
             "p1111111111111111",
         )
@@ -1116,6 +1162,7 @@ mod tests {
                 base_url: "https://api.siliconflow.cn/v1".to_string(),
                 model: "new-model".to_string(),
                 api_key: "   ".to_string(),
+            ..Default::default()
             },
             "",
         )
@@ -1130,6 +1177,7 @@ mod tests {
                 base_url: "https://api.siliconflow.cn/v1".to_string(),
                 model: "new-model".to_string(),
                 api_key: "sk-replaced-secret-value".to_string(),
+            ..Default::default()
             },
             "",
         )
@@ -1150,6 +1198,7 @@ mod tests {
                 base_url: "http://localhost:11434/v1".to_string(),
                 model: "llama3.2".to_string(),
                 api_key: String::new(),
+            ..Default::default()
             },
             "plocal000000000001",
         )
@@ -1170,6 +1219,7 @@ mod tests {
                 base_url: "https://relay.example/v1".to_string(),
                 model: "m".to_string(),
                 api_key: String::new(),
+            ..Default::default()
             },
             "p1111111111111111",
         )

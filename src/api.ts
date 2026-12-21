@@ -27,11 +27,25 @@ export type ProviderInfo = {
   local: boolean;
 };
 
+export type TtsProviderInfo = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  voice: string;
+  speed: number;
+  responseFormat: "mp3" | "wav";
+  hasKey: boolean;
+  local: boolean;
+};
+
 export type ProviderList = {
   activeId: string;
   providers: ProviderInfo[];
   favorites: ModelRef[];
   recentModels: ModelRef[];
+  ttsProviders: TtsProviderInfo[];
+  activeTtsId: string;
 };
 
 export type ProviderInput = {
@@ -110,6 +124,29 @@ function readProvider(value: unknown): ProviderInfo | null {
   };
 }
 
+function readTtsProviders(value: unknown): TtsProviderInfo[] {
+  if (!Array.isArray(value)) return [];
+  const out: TtsProviderInfo[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== "string" || typeof rec.baseUrl !== "string" || !rec.id) continue;
+    const text = (key: string) => (typeof rec[key] === "string" ? (rec[key] as string) : "");
+    out.push({
+      id: rec.id,
+      name: text("name") || rec.id,
+      baseUrl: rec.baseUrl,
+      model: text("model"),
+      voice: text("voice"),
+      speed: typeof rec.speed === "number" && Number.isFinite(rec.speed) ? rec.speed : 1,
+      responseFormat: rec.responseFormat === "wav" ? "wav" : "mp3",
+      hasKey: rec.hasKey === true,
+      local: rec.local === true,
+    });
+  }
+  return out;
+}
+
 function readModelRefs(value: unknown): ModelRef[] {
   if (!Array.isArray(value)) return [];
   const out: ModelRef[] = [];
@@ -127,8 +164,13 @@ export function readProviderList(payload: unknown): ProviderList {
   if (!payload || typeof payload !== "object") throw new ApiError("无法检查", "status");
   const body = payload as { activeId?: unknown; providers?: unknown; favorites?: unknown; recentModels?: unknown };
   const providers = Array.isArray(body.providers) ? body.providers.map(readProvider).filter((item) => item !== null) : [];
+  const ttsProviders = readTtsProviders((body as { ttsProviders?: unknown }).ttsProviders);
+  const rawActiveTts = (body as { activeTtsId?: unknown }).activeTtsId;
   return {
     activeId: typeof body.activeId === "string" ? body.activeId : "",
+    ttsProviders,
+    activeTtsId:
+      typeof rawActiveTts === "string" && ttsProviders.some((item) => item.id === rawActiveTts) ? rawActiveTts : "",
     providers,
     favorites: readModelRefs(body.favorites),
     recentModels: readModelRefs(body.recentModels),
@@ -223,6 +265,76 @@ export function deleteProvider(id: string): Promise<ProviderList> {
 
 export function clearProviderKey(id: string): Promise<ProviderList> {
   return providerCommand("clear_provider_key", "/api/providers/clear-key", { id }, readProviderList, "钥匙串不可用", { id });
+}
+
+export type ProviderSaveInput = ProviderInput & { activate?: boolean; copyKeyFrom?: string };
+
+export function saveProviderConfig(input: ProviderSaveInput): Promise<ProviderList> {
+  return providerCommand("save_provider", "/api/providers", input, readProviderList, "无法保存");
+}
+
+export type TtsInput = {
+  id?: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  voice: string;
+  speed: number;
+  responseFormat: "mp3" | "wav";
+  apiKey?: string;
+  copyKeyFrom?: string;
+  activate?: boolean;
+};
+
+export type TtsTestInput = {
+  id?: string;
+  baseUrl?: string;
+  model?: string;
+  voice?: string;
+  speed?: number;
+  responseFormat?: string;
+  apiKey?: string;
+};
+
+export type TtsTestResult = {
+  ok: boolean;
+  message: string;
+  audioBase64: string;
+  mimeType: string;
+  bytes: number;
+  elapsedMs: number;
+};
+
+function readTtsTest(payload: unknown): TtsTestResult {
+  const body = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+  return {
+    ok: body.ok === true,
+    message: typeof body.message === "string" && body.message ? body.message : body.ok === true ? "合成成功" : "无法合成",
+    audioBase64: typeof body.audioBase64 === "string" ? body.audioBase64 : "",
+    mimeType: typeof body.mimeType === "string" ? body.mimeType : "",
+    bytes: typeof body.bytes === "number" ? body.bytes : 0,
+    elapsedMs: typeof body.elapsedMs === "number" ? body.elapsedMs : 0,
+  };
+}
+
+export function saveTtsProvider(input: TtsInput): Promise<ProviderList> {
+  return providerCommand("save_tts_provider", "/api/tts", input, readProviderList, "无法保存");
+}
+
+export function activateTtsProvider(id: string): Promise<ProviderList> {
+  return providerCommand("activate_tts_provider", "/api/tts/activate", { id }, readProviderList, "无法切换", { id });
+}
+
+export function deleteTtsProvider(id: string): Promise<ProviderList> {
+  return providerCommand("delete_tts_provider", "/api/tts/delete", { id }, readProviderList, "无法删除", { id });
+}
+
+export function clearTtsKey(id: string): Promise<ProviderList> {
+  return providerCommand("clear_tts_key", "/api/tts/clear-key", { id }, readProviderList, "钥匙串不可用", { id });
+}
+
+export function testTtsProvider(input: TtsTestInput): Promise<TtsTestResult> {
+  return providerCommand("test_tts_provider", "/api/tts/test", input, readTtsTest, "无法合成");
 }
 
 export function fetchModels(input: ProbeInput): Promise<ModelsResult> {

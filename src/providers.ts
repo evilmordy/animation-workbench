@@ -1,3 +1,4 @@
+import { publicTts, type PublicTts, type TtsDraft } from "./tts";
 export const PRESET_ID = "deepseek";
 export const PRESET_NAME = "DeepSeek";
 export const PRESET_MODEL = "deepseek-flash";
@@ -43,6 +44,8 @@ export type Catalog = {
   providers: ProviderDraft[];
   favorites?: ModelRef[];
   recentModels?: ModelRef[];
+  ttsProviders: TtsDraft[];
+  activeTtsId: string;
 };
 
 export type SecretMap = Record<string, string>;
@@ -63,6 +66,8 @@ export type PublicCatalog = {
   providers: PublicProvider[];
   favorites: ModelRef[];
   recentModels: ModelRef[];
+  ttsProviders: PublicTts[];
+  activeTtsId: string;
 };
 
 export type SaveInput = {
@@ -71,6 +76,8 @@ export type SaveInput = {
   baseUrl?: string;
   model?: string;
   apiKey?: string;
+  copyKeyFrom?: string;
+  activate?: boolean;
 };
 
 export type ProbeInput = {
@@ -195,6 +202,8 @@ export function defaultEngine(): Engine {
       })),
       favorites: [],
       recentModels: [],
+      ttsProviders: [],
+      activeTtsId: "",
     },
     secrets: {},
   };
@@ -249,6 +258,8 @@ export function toPublic(engine: Engine, envKey: string): PublicCatalog {
     })),
     favorites: cleanRefs(engine.catalog.favorites, validIds, 50),
     recentModels: cleanRefs(engine.catalog.recentModels, validIds, 12),
+    ttsProviders: publicTts(engine.catalog, engine.secrets),
+    activeTtsId: engine.catalog.activeTtsId,
   };
 }
 
@@ -273,7 +284,10 @@ function containsSecret(value: string, secret: string): boolean {
 
 export function saveProvider(engine: Engine, input: SaveInput, newId: string): Engine {
   const base = normalizeBaseUrl(typeof input.baseUrl === "string" ? input.baseUrl : "");
-  const apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+  let apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+  const copyFrom = typeof input.copyKeyFrom === "string" ? input.copyKeyFrom.trim() : "";
+  const requestedId = typeof input.id === "string" ? input.id.trim() : "";
+  if (!requestedId && !apiKey && copyFrom) apiKey = resolveSecret(copyFrom, engine.secrets, "");
   let name = typeof input.name === "string" ? input.name.trim() : "";
   if (charCount(name) > 40) throw new ProviderError("名称太长", "bad_request");
   if (!name) name = hostLabel(base.baseUrl).slice(0, 40);
@@ -306,7 +320,9 @@ export function saveProvider(engine: Engine, input: SaveInput, newId: string): E
     : engine.catalog.recentModels ?? [];
   return {
     catalog: {
-      activeId: id,
+      ...engine.catalog,
+      // 管理面板保存修改时传 activate=false，只改这一条，不切换当前使用。
+      activeId: input.activate === false ? engine.catalog.activeId : id,
       providers,
       favorites: engine.catalog.favorites ?? [],
       recentModels,
@@ -396,7 +412,7 @@ export function deleteFromEngine(engine: Engine, id: string, remove: (account: s
   const activeId = engine.catalog.activeId === id ? (providers[0]?.id ?? "") : engine.catalog.activeId;
   const favorites = (engine.catalog.favorites ?? []).filter((item) => item.providerId !== id);
   const recentModels = (engine.catalog.recentModels ?? []).filter((item) => item.providerId !== id);
-  return { catalog: { activeId, providers, favorites, recentModels }, secrets };
+  return { catalog: { ...engine.catalog, activeId, providers, favorites, recentModels }, secrets };
 }
 
 export function clearFromEngine(engine: Engine, id: string, remove: (account: string) => "ok" | "error"): Engine {

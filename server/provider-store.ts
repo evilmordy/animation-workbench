@@ -29,6 +29,20 @@ import {
   type TestResult,
 } from "../src/providers";
 import { ProviderError } from "../src/providers";
+import {
+  activateTts,
+  clearTtsKey,
+  createTtsId,
+  deleteTts,
+  failTts,
+  interpretTtsResponse,
+  parseTts,
+  prepareTtsTest,
+  saveTts,
+  type TtsSaveInput,
+  type TtsTestInput,
+  type TtsTestResult,
+} from "../src/tts";
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; timeoutMs: number }) => Promise<{
   status: number;
@@ -125,8 +139,13 @@ function loadCatalogFromDisk(dataDir: string): Catalog | null {
   if (!existsSync(filePath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<Catalog>;
-    if (!Array.isArray(parsed.providers) || parsed.providers.length === 0) return null;
-    const providers = parsed.providers
+    const tts = parseTts(parsed as Record<string, unknown>);
+    const rawProviders = Array.isArray(parsed.providers) ? parsed.providers : [];
+    if (rawProviders.length === 0) {
+      if (tts.ttsProviders.length === 0) return null;
+      return { activeId: "", providers: [], favorites: [], recentModels: [], ...tts };
+    }
+    const providers = rawProviders
       .filter((p) => p && typeof p.id === "string" && typeof p.baseUrl === "string")
       .map((p) => ({
         id: String(p.id),
@@ -143,7 +162,7 @@ function loadCatalogFromDisk(dataDir: string): Catalog | null {
     const recentModels = Array.isArray(parsed.recentModels)
       ? parsed.recentModels.filter((r) => r && typeof r.providerId === "string" && typeof r.model === "string")
       : [];
-    return { activeId, providers, favorites, recentModels };
+    return { activeId, providers, favorites, recentModels, ...tts };
   } catch {
     return null;
   }
@@ -185,7 +204,7 @@ export class ProviderStore {
     if (!this.dataDir) return;
     try {
       const catalogPath = path.join(this.dataDir, CATALOG_FILE);
-      atomicWritePrivate(catalogPath, JSON.stringify(this.engine.catalog, null, 2));
+      atomicWritePrivate(catalogPath, JSON.stringify({ version: 1, ...this.engine.catalog }, null, 2));
       const key = loadOrCreateMasterKey(this.dataDir);
       const secretsPath = path.join(this.dataDir, SECRETS_FILE);
       atomicWritePrivate(secretsPath, encryptSecrets(this.engine.secrets, key));
@@ -261,6 +280,71 @@ export class ProviderStore {
 
   private forget(account: string) {
     delete this.engine.secrets[account];
+  }
+
+  ttsSecrets(): string[] {
+    return Object.entries(this.engine.secrets)
+      .filter(([account]) => account.startsWith("tts-api-key:"))
+      .map(([, value]) => value);
+  }
+
+  saveTts(input: TtsSaveInput): PublicCatalog {
+    const next = saveTts(this.engine.catalog, this.engine.secrets, input, createTtsId());
+    this.engine = { catalog: next.catalog, secrets: next.secrets };
+    this.persist();
+    return this.view();
+  }
+
+  activateTts(id: string): PublicCatalog {
+    this.engine = { ...this.engine, catalog: activateTts(this.engine.catalog, id) };
+    this.persist();
+    return this.view();
+  }
+
+  deleteTts(id: string): PublicCatalog {
+    const next = deleteTts(this.engine.catalog, this.engine.secrets, id);
+    this.engine = { catalog: next.catalog, secrets: next.secrets };
+    this.persist();
+    return this.view();
+  }
+
+  clearTtsKey(id: string): PublicCatalog {
+    this.engine = { ...this.engine, secrets: clearTtsKey(this.engine.catalog, this.engine.secrets, id) };
+    this.persist();
+    return this.view();
+  }
+
+  async testTts(input: TtsTestInput): Promise<TtsTestResult> {
+    let prepared;
+    try {
+      prepared = prepareTtsTest(this.engine.catalog, this.engine.secrets, input);
+    } catch (error) {
+      return failTts(error instanceof ProviderError ? error.message : "无法合成", 0);
+    }
+    const started = Date.now();
+    try {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (prepared.key) headers.authorization = "Bearer " + prepared.key;
+      const response = await fetch(prepared.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(prepared.body),
+        signal: AbortSignal.timeout(60_000),
+        redirect: "manual",
+      });
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return interpretTtsResponse(
+        response.status,
+        response.headers.get("content-type") ?? "",
+        bytes,
+        prepared.format,
+        prepared.key,
+        Date.now() - started,
+      );
+    } catch (error) {
+      const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+      return failTts(timedOut ? "请求超时" : "无法连接", Date.now() - started);
+    }
   }
 
   async listModels(input: ProbeInput): Promise<ModelsResult> {

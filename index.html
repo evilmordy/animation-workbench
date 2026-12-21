@@ -335,38 +335,63 @@
       <div id="settings-panel" class="mm-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
         <div class="mm-head">
           <div class="mm-head-title">
-            <h2 id="settings-title">模型与厂商</h2>
-            <span class="mm-head-sub">配置任意 OpenAI 兼容服务商密钥并一键切换模型</span>
+            <h2 id="settings-title">模型管理</h2>
+          </div>
+          <div class="mm-tabs" role="tablist" aria-label="模型类型">
+            <button id="mm-tab-llm" type="button" class="mm-tab is-active" role="tab" aria-selected="true" aria-controls="settings-panel">语言大模型 <span id="mm-tab-llm-count" class="mm-tab-count">0</span></button>
+            <button id="mm-tab-tts" type="button" class="mm-tab" role="tab" aria-selected="false" aria-controls="settings-panel">TTS 模型 <span id="mm-tab-tts-count" class="mm-tab-count">0</span></button>
           </div>
           <button id="settings-close" type="button" class="mm-close" aria-label="关闭" title="关闭（Esc）">×</button>
         </div>
         <div class="mm-body">
-          <aside class="mm-sidebar" aria-label="厂商列表">
-            <div id="mm-provider-list" class="mm-provider-list" role="listbox" aria-label="模型厂商"></div>
-            <div class="mm-sidebar-foot">
-              <button id="mm-add-provider" type="button" class="btn btn-ghost mm-add-provider-btn">+ 添加自定义厂商</button>
+          <aside class="mm-sidebar" aria-label="已保存的配置">
+            <div class="mm-sidebar-top">
+              <button id="mm-add-provider" type="button" class="btn mm-add-provider-btn">+ 新增配置</button>
+            </div>
+            <div id="mm-provider-list" class="mm-provider-list" role="listbox" aria-label="已保存的配置"></div>
+            <div id="mm-tts-list" class="mm-provider-list" role="listbox" aria-label="已保存的 TTS 配置" hidden></div>
+            <div id="mm-tts-foot" class="mm-sidebar-foot" hidden>
+              <button id="mm-tts-disable" type="button" class="btn btn-ghost btn-sm mm-tts-disable">停用 TTS（不使用）</button>
             </div>
           </aside>
-          <section class="mm-main" aria-label="厂商配置">
+
+          <section id="mm-llm-main" class="mm-main" aria-label="语言大模型配置">
             <div class="mm-main-head">
               <div class="mm-main-ident">
+                <span id="mm-mode" class="mm-mode-tag">编辑配置</span>
                 <h3 id="mm-provider-title" class="mm-provider-title">DeepSeek</h3>
                 <span id="mm-provider-badge" class="mm-status-badge">未配置</span>
               </div>
               <div class="mm-main-actions">
-                <button id="mm-test-btn" type="button" class="btn btn-ghost btn-sm">测试连接</button>
-                <button id="mm-delete-btn" type="button" class="btn btn-ghost btn-sm mm-danger-btn" hidden>删除厂商</button>
+                <button id="mm-activate-btn" type="button" class="btn btn-ghost btn-sm">设为当前</button>
+                <button id="mm-dup-btn" type="button" class="btn btn-ghost btn-sm">复制</button>
+                <button id="mm-delete-btn" type="button" class="btn btn-ghost btn-sm mm-danger-btn">删除</button>
+                <button id="mm-cancel-btn" type="button" class="btn btn-ghost btn-sm" hidden>取消</button>
+                <span id="mm-confirm" class="mm-confirm" hidden>
+                  <span id="mm-confirm-text">删除这条配置？</span>
+                  <button id="mm-confirm-yes" type="button" class="btn btn-sm mm-danger-solid">确认删除</button>
+                  <button id="mm-confirm-no" type="button" class="btn btn-ghost btn-sm">取消</button>
+                </span>
               </div>
+            </div>
+
+            <div id="mm-presets" class="mm-presets" hidden>
+              <span class="mm-presets-label">快速填入</span>
+              <div id="mm-preset-chips" class="mm-preset-chips"></div>
             </div>
 
             <form id="mm-cred-form" class="mm-card" autocomplete="off">
               <div class="mm-card-head">
-                <span class="mm-card-title">连接凭据</span>
+                <span class="mm-card-title">连接信息</span>
                 <span id="mm-key-saved" class="mm-key-saved" hidden>已保存密钥</span>
               </div>
-              <div id="mm-name-row" class="mm-field" hidden>
-                <label for="mm-name-input">厂商名称</label>
+              <div id="mm-name-row" class="mm-field">
+                <label for="mm-name-input">配置名称</label>
                 <input id="mm-name-input" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="例如：Moonshot / 火山引擎 / 本地 Ollama" />
+              </div>
+              <div class="mm-field">
+                <label for="mm-base-input">Base URL</label>
+                <input id="mm-base-input" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://api.deepseek.com/v1" />
               </div>
               <div class="mm-field">
                 <label for="mm-key-input">API Key</label>
@@ -376,17 +401,20 @@
                   <button id="mm-key-clear" type="button" class="btn btn-ghost btn-sm mm-danger-btn" hidden>清除</button>
                 </div>
               </div>
-              <div class="mm-field">
-                <label for="mm-base-input">Base URL</label>
-                <input id="mm-base-input" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://api.deepseek.com/v1" />
-              </div>
               <div id="mm-init-model-row" class="mm-field" hidden>
                 <label for="mm-init-model-input">默认模型 ID</label>
                 <input id="mm-init-model-input" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="例如：deepseek-chat / gpt-4o / qwen-max" />
               </div>
+              <label id="mm-activate-row" class="mm-check" hidden>
+                <input id="mm-activate-new" type="checkbox" />
+                <span>保存后设为当前使用</span>
+              </label>
               <div class="mm-form-foot">
                 <p id="mm-note" class="mm-note" role="status"></p>
-                <button id="mm-save-btn" type="submit" class="btn btn-primary btn-sm">保存配置</button>
+                <div class="mm-form-buttons">
+                  <button id="mm-test-btn" type="button" class="btn btn-ghost btn-sm">测试连接</button>
+                  <button id="mm-save-btn" type="submit" class="btn btn-primary btn-sm">保存修改</button>
+                </div>
               </div>
             </form>
 
@@ -399,10 +427,110 @@
                 <input id="mm-model-search" type="search" class="mm-model-search" placeholder="筛选模型…" autocomplete="off" spellcheck="false" />
                 <div class="mm-model-add">
                   <input id="mm-model-add-input" type="text" maxlength="128" placeholder="+ 添加模型 ID…" autocomplete="off" spellcheck="false" />
-                  <button id="mm-model-add-btn" type="button" class="btn btn-ghost btn-sm">添加</button>
+                  <button id="mm-model-add-btn" type="button" class="btn btn-ghost btn-sm">添加并使用</button>
                 </div>
               </div>
               <div id="mm-model-list" class="mm-model-list" role="list"></div>
+            </div>
+
+            <div id="mm-llm-empty" class="mm-empty" hidden>
+              <p>还没有语言大模型配置</p>
+              <button id="mm-empty-add" type="button" class="btn btn-primary btn-sm">+ 新增配置</button>
+            </div>
+          </section>
+
+          <section id="mm-tts-main" class="mm-main" aria-label="TTS 模型配置" hidden>
+            <div class="mm-main-head">
+              <div class="mm-main-ident">
+                <span id="tts-mode" class="mm-mode-tag">编辑配置</span>
+                <h3 id="tts-title" class="mm-provider-title">TTS</h3>
+                <span id="tts-badge" class="mm-status-badge">未配置</span>
+              </div>
+              <div class="mm-main-actions">
+                <button id="tts-activate-btn" type="button" class="btn btn-ghost btn-sm">设为当前</button>
+                <button id="tts-dup-btn" type="button" class="btn btn-ghost btn-sm">复制</button>
+                <button id="tts-delete-btn" type="button" class="btn btn-ghost btn-sm mm-danger-btn">删除</button>
+                <button id="tts-cancel-btn" type="button" class="btn btn-ghost btn-sm" hidden>取消</button>
+                <span id="tts-confirm" class="mm-confirm" hidden>
+                  <span>删除这条 TTS 配置？</span>
+                  <button id="tts-confirm-yes" type="button" class="btn btn-sm mm-danger-solid">确认删除</button>
+                  <button id="tts-confirm-no" type="button" class="btn btn-ghost btn-sm">取消</button>
+                </span>
+              </div>
+            </div>
+
+            <div id="tts-presets" class="mm-presets" hidden>
+              <span class="mm-presets-label">快速填入</span>
+              <div id="tts-preset-chips" class="mm-preset-chips"></div>
+            </div>
+
+            <form id="tts-form" class="mm-card" autocomplete="off">
+              <div class="mm-card-head">
+                <span class="mm-card-title">OpenAI 兼容语音合成（POST /v1/audio/speech）</span>
+                <span id="tts-key-saved" class="mm-key-saved" hidden>已保存密钥</span>
+              </div>
+              <div class="mm-field">
+                <label for="tts-name-input">配置名称</label>
+                <input id="tts-name-input" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="例如：OpenAI TTS / 本地 Kokoro" />
+              </div>
+              <div class="mm-field">
+                <label for="tts-base-input">Base URL</label>
+                <input id="tts-base-input" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://api.openai.com/v1（也可直接填 …/v1/audio/speech）" />
+              </div>
+              <div class="mm-field">
+                <label for="tts-key-input">API Key <span class="mm-optional">可选，本地服务可留空</span></label>
+                <div class="mm-input-group">
+                  <input id="tts-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="输入 API Key…" />
+                  <button id="tts-key-toggle" type="button" class="btn btn-ghost btn-sm" title="显示或隐藏密钥">显示</button>
+                  <button id="tts-key-clear" type="button" class="btn btn-ghost btn-sm mm-danger-btn" hidden>清除</button>
+                </div>
+              </div>
+              <div class="mm-field-row">
+                <div class="mm-field">
+                  <label for="tts-model-input">模型名</label>
+                  <input id="tts-model-input" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="gpt-4o-mini-tts / kokoro" />
+                </div>
+                <div class="mm-field">
+                  <label for="tts-voice-input">音色 (Voice)</label>
+                  <input id="tts-voice-input" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="alloy / zf_xiaobei" />
+                </div>
+              </div>
+              <div class="mm-field-row">
+                <div class="mm-field">
+                  <label for="tts-speed-input">语速 (Speed) <span id="tts-speed-value" class="mm-optional">1.0×</span></label>
+                  <div class="mm-speed">
+                    <input id="tts-speed-range" type="range" min="0.25" max="4" step="0.05" value="1" aria-label="语速滑块" />
+                    <input id="tts-speed-input" type="number" min="0.25" max="4" step="0.05" value="1" />
+                  </div>
+                </div>
+                <div class="mm-field">
+                  <label for="tts-format-input">音频格式</label>
+                  <select id="tts-format-input">
+                    <option value="mp3">MP3</option>
+                    <option value="wav">WAV</option>
+                  </select>
+                </div>
+              </div>
+              <label id="tts-activate-row" class="mm-check" hidden>
+                <input id="tts-activate-new" type="checkbox" />
+                <span>保存后设为当前使用</span>
+              </label>
+              <div class="mm-form-foot">
+                <p id="tts-note" class="mm-note" role="status"></p>
+                <div class="mm-form-buttons">
+                  <button id="tts-test-btn" type="button" class="btn btn-ghost btn-sm">试听测试</button>
+                  <button id="tts-save-btn" type="submit" class="btn btn-primary btn-sm">保存修改</button>
+                </div>
+              </div>
+              <div id="tts-preview" class="mm-tts-preview" hidden>
+                <audio id="tts-audio" controls preload="auto"></audio>
+              </div>
+            </form>
+
+            <div id="tts-empty" class="mm-empty" hidden>
+              <p>还没有 TTS 配置</p>
+              <p class="mm-empty-sub">支持任何兼容 OpenAI /v1/audio/speech 的服务，本地服务可不填 API Key。</p>
+              <button id="tts-empty-add" type="button" class="btn btn-primary btn-sm">+ 新增配置</button>
             </div>
           </section>
         </div>

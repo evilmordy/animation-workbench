@@ -142,6 +142,10 @@ pub fn save_provider(
 ) -> Result<PublicCatalog, CommandError> {
     let _guard = lock(&session.providers);
     let (path, catalog) = load_providers(&app)?;
+    let mut input = input;
+    if let Some(key) = providers::copied_secret(&KeyringStore, &env_key(), &input)? {
+        input.api_key = key;
+    }
     let planned = providers::prepare_save(&catalog, &input, &providers::new_id())?;
     // 先写钥匙再写配置；新建失败时回滚刚写入的钥匙。
     providers::write_secret(&KeyringStore, &planned)?;
@@ -276,6 +280,85 @@ pub async fn test_provider(
         return Ok(TestResult { ok: false, message });
     }
     Ok(deepseek::test_connection(&prepared.normalized, &prepared.model, &prepared.key).await)
+}
+
+#[tauri::command]
+pub fn save_tts_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: crate::tts::TtsSaveInput,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let mut input = input;
+    if let Some(key) = crate::tts::copied_key(&KeyringStore, &input)? {
+        input.api_key = key;
+    }
+    let planned = crate::tts::prepare_save(&catalog, &input, &crate::tts::new_tts_id())?;
+    crate::tts::write_secret(&KeyringStore, &planned)?;
+    if let Err(error) = providers::store_catalog(&path, &planned.catalog) {
+        crate::tts::rollback_secret(&KeyringStore, &planned);
+        return Err(error);
+    }
+    publish(&planned.catalog)
+}
+
+#[tauri::command]
+pub fn activate_tts_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    id: String,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let next = crate::tts::activate(&catalog, &id)?;
+    providers::store_catalog(&path, &next)?;
+    publish(&next)
+}
+
+#[tauri::command]
+pub fn delete_tts_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    id: String,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let id = id.trim();
+    let next = crate::tts::plan_delete(&catalog, id)?;
+    // 先落盘删配置，再删钥匙。
+    providers::store_catalog(&path, &next)?;
+    let _ = crate::tts::remove_secret(&KeyringStore, id);
+    publish(&next)
+}
+
+#[tauri::command]
+pub fn clear_tts_key(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    id: String,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (_path, catalog) = load_providers(&app)?;
+    crate::tts::clear_key(&catalog, &KeyringStore, id.trim())?;
+    publish(&catalog)
+}
+
+#[tauri::command]
+pub async fn test_tts_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: crate::tts::TtsTestInput,
+) -> Result<crate::tts::TtsTestResult, CommandError> {
+    let prepared = {
+        let _guard = lock(&session.providers);
+        let (_path, catalog) = load_providers(&app)?;
+        match crate::tts::prepare_test(&catalog, &KeyringStore, &input) {
+            Ok(prepared) => prepared,
+            Err(error) => return Ok(crate::tts::fail_result(error.to_string(), 0)),
+        }
+    };
+    Ok(crate::tts::synthesize(&prepared).await)
 }
 
 #[tauri::command]
