@@ -1,6 +1,6 @@
 [package]
 name = "animation-workbench"
-version = "1.0.0"
+version = "1.1.0"
 description = "Htmlcise"
 authors = ["animation-workbench"]
 edition = "2021"

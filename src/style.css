@@ -749,17 +749,17 @@ textarea:focus,
   min-width: 0;
   flex: 1;
   overflow: hidden;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.35;
-  color: var(--muted);
+  color: #b4b9c2;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
 
-.status[data-tone="error"] { color: var(--err); }
-.status[data-tone="ok"] { color: var(--ok); }
-.status[data-tone="info"] { color: var(--ink); }
+.status[data-tone="error"] { color: #f3b8ad; }
+.status[data-tone="ok"] { color: #7ee787; }
+.status[data-tone="info"] { color: var(--ink); font-weight: 500; }
 
 .timeline {
   min-height: 0;
