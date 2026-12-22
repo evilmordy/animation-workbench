@@ -4,6 +4,8 @@
 
 当前版本 `1.2.0`。
 
+官网：<https://evilmordy.github.io/animation-workbench/>（下载、快速上手图文教程与新手科普）
+
 ## 功能
 
 ### 成片与时间轴
