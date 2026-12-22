@@ -141,7 +141,7 @@ function renderHeroDownload() {
   const actions = $("#dl-hero-actions");
   const detected = $("#dl-detected");
   const sub = $("#dl-hero-sub");
-  const mk = (label, key, primary) => '<a class="btn ' + (primary ? "btn-primary" : "btn-ghost") + ' btn-lg" href="' + release.assets[key] + '">' + label + " " + tag + "</a>";
+  const mk = (label, key, primary) => '<a class="btn ' + (primary ? "btn-primary" : "btn-secondary") + ' btn-lg" href="' + release.assets[key] + '">' + label + " " + tag + "</a>";
   let html = "";
   let cardOs = "";
   let heroLabel = "下载 " + tag;
@@ -201,39 +201,8 @@ $$(".copy-btn").forEach((btn) => btn.addEventListener("click", async () => {
   setTimeout(() => { btn.textContent = "复制"; btn.classList.remove("is-done"); }, 1600);
 }));
 
-/* ---------------- tabs helper ---------------- */
-function setupTabs(tabSel, panelSel, key, onChange) {
-  const tabs = $$(tabSel);
-  const panels = $$(panelSel);
-  const activate = (idx, focus = false) => {
-    tabs.forEach((t, i) => { const on = i === idx; t.classList.toggle("is-active", on); t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1; });
-    panels.forEach((p) => { const on = Number(p.dataset[key]) === idx; p.hidden = !on; p.classList.toggle("is-active", on); });
-    if (focus) tabs[idx].focus();
-    onChange && onChange(idx);
-  };
-  tabs.forEach((t, i) => {
-    t.addEventListener("click", () => activate(i));
-    t.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-        e.preventDefault();
-        activate((i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length, true);
-      }
-    });
-  });
-  return { activate, count: tabs.length };
-}
-
 /* quickstart */
-let qsIndex = 0;
-const qs = setupTabs(".qs-tab", ".qs-panel", "step", (i) => {
-  qsIndex = i;
-  $("#qs-progress").textContent = (i + 1) + " / 5";
-  $("#qs-prev").disabled = i === 0;
-  $("#qs-next").disabled = i === 4;
-});
-$("#qs-prev").addEventListener("click", () => qs.activate(Math.max(0, qsIndex - 1)));
-$("#qs-next").addEventListener("click", () => qs.activate(Math.min(4, qsIndex + 1)));
-qs.activate(0);
+/* 快速上手为纵向 01–05 步骤列表，无需切换 */
 
 /* beginner guide */
 const guideKeys = ["html", "key", "tts", "search"];
