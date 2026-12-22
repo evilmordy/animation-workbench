@@ -60,6 +60,10 @@ pub struct Catalog {
     /// TTS 配置与 providers 存在同一个 providers.json 里。
     pub tts_providers: Vec<crate::tts::TtsProvider>,
     pub active_tts_id: String,
+    /// 联网搜索：开关、搜索源与当前搜索源（空 = 免 Key 默认搜索），同样存在 providers.json。
+    pub web_search_enabled: bool,
+    pub search_providers: Vec<crate::search::SearchProvider>,
+    pub active_search_id: String,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -130,6 +134,9 @@ pub struct PublicCatalog {
     pub recent_models: Vec<ModelRef>,
     pub tts_providers: Vec<crate::tts::PublicTtsProvider>,
     pub active_tts_id: String,
+    pub search_providers: Vec<crate::search::PublicSearchProvider>,
+    pub active_search_id: String,
+    pub web_search_enabled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -387,6 +394,9 @@ pub fn default_catalog() -> Catalog {
         recent_models: Vec::new(),
         tts_providers: Vec::new(),
         active_tts_id: String::new(),
+        web_search_enabled: true,
+        search_providers: Vec::new(),
+        active_search_id: String::new(),
     }
 }
 
@@ -436,6 +446,9 @@ pub fn to_public(catalog: &Catalog, store: &dyn SecretStore, env_key: &str) -> R
         recent_models: clean_refs(&catalog.recent_models, &catalog.providers, 12),
         tts_providers: crate::tts::to_public(catalog, store)?,
         active_tts_id: catalog.active_tts_id.clone(),
+        search_providers: crate::search::to_public(catalog, store)?,
+        active_search_id: catalog.active_search_id.clone(),
+        web_search_enabled: catalog.web_search_enabled,
     })
 }
 
@@ -867,6 +880,7 @@ pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
     let mut value: serde_json::Value = serde_json::from_str(text).map_err(|_| ())?;
     let stripped = strip_sensitive(&mut value);
     let (tts_providers, active_tts_id) = crate::tts::parse_tts(&value);
+    let (web_search_enabled, search_providers, active_search_id) = crate::search::parse_search(&value);
     let active_id = value
         .get("activeId")
         .and_then(serde_json::Value::as_str)
@@ -885,6 +899,9 @@ pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
                 recent_models: Vec::new(),
                 tts_providers,
                 active_tts_id,
+                web_search_enabled,
+                search_providers,
+                active_search_id,
             },
             stripped,
         ));
@@ -957,6 +974,9 @@ pub fn parse_catalog(text: &str) -> Result<(Catalog, bool), ()> {
             recent_models,
             tts_providers,
             active_tts_id,
+            web_search_enabled,
+            search_providers,
+            active_search_id,
         },
         stripped,
     ))
@@ -972,6 +992,9 @@ struct StoredCatalog<'a> {
     recent_models: &'a [ModelRef],
     tts_providers: &'a [crate::tts::TtsProvider],
     active_tts_id: &'a str,
+    web_search_enabled: bool,
+    search_providers: &'a [crate::search::SearchProvider],
+    active_search_id: &'a str,
 }
 
 pub fn catalog_json(catalog: &Catalog) -> Result<String, CommandError> {
@@ -983,6 +1006,9 @@ pub fn catalog_json(catalog: &Catalog) -> Result<String, CommandError> {
         recent_models: &catalog.recent_models,
         tts_providers: &catalog.tts_providers,
         active_tts_id: &catalog.active_tts_id,
+        web_search_enabled: catalog.web_search_enabled,
+        search_providers: &catalog.search_providers,
+        active_search_id: &catalog.active_search_id,
     })
     .map_err(|_| CommandError::new("无法保存", "io"))
 }

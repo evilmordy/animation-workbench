@@ -15,6 +15,7 @@ import {
 import { codePointSlice } from "../src/shared";
 import {
   AGENT_TOOLS,
+  WEB_TOOLS,
   hasImageParts,
   hasReasoning,
   hasToolImageParts,
@@ -320,12 +321,13 @@ function readTurnMessages(value: unknown): ChatMessage[] {
   return out;
 }
 
-export function parseTurnRequest(value: unknown): { messages: ChatMessage[]; tools: boolean; reasoningEffort: ReasoningEffort } {
+export function parseTurnRequest(value: unknown): { messages: ChatMessage[]; tools: boolean; reasoningEffort: ReasoningEffort; webTools: boolean } {
   const body = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
   return {
     messages: readTurnMessages(body.messages),
     tools: body.tools === true,
     reasoningEffort: parseReasoningEffort(body.reasoningEffort),
+    webTools: body.webTools === true,
   };
 }
 
@@ -417,7 +419,7 @@ function shortDetail(detail: string): string {
 
 export async function completeTurn(
   target: ChatTarget,
-  input: { messages: ChatMessage[]; tools: boolean; reasoningEffort?: ReasoningEffort },
+  input: { messages: ChatMessage[]; tools: boolean; reasoningEffort?: ReasoningEffort; webTools?: boolean },
   secrets: string[] = [],
 ): Promise<TurnResult> {
   if (!target.model.trim()) throw new AppError("未配置模型", 400, "missing_api_key");
@@ -436,7 +438,7 @@ export async function completeTurn(
       ? buildChatBody(target.model, messages as unknown as { role: string; content: string }[], target.thinking, undefined, effort)
       : buildChatBody(target.model, messages as unknown as { role: string; content: string }[], false, undefined, "off");
     if (tools) {
-      body.tools = AGENT_TOOLS;
+      body.tools = input.webTools ? [...AGENT_TOOLS, ...WEB_TOOLS] : AGENT_TOOLS;
       body.tool_choice = "auto";
     }
     const attempt = await postChatRetrying(target, body, secrets);

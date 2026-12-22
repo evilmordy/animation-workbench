@@ -15,6 +15,7 @@ import {
   readSkillDetail,
   saveUserSkill,
 } from "./skills";
+import { fetchUrl, testSearch, webSearch } from "./web-search";
 import { createProviderStore, defaultConfigDir, type ProviderStore } from "./provider-store";
 import { appendMp4Frames, cancelMp4Session, finishMp4Session, startMp4Session } from "./mp4-export";
 
@@ -118,6 +119,14 @@ const PROVIDER_PATHS = new Set([
   "/api/tts/clear-key",
   "/api/tts/test",
   "/api/tts/synthesize",
+  "/api/search",
+  "/api/search/activate",
+  "/api/search/delete",
+  "/api/search/clear-key",
+  "/api/search/enabled",
+  "/api/search/test",
+  "/api/web/search",
+  "/api/web/fetch",
 ]);
 
 const MP4_PATHS = new Set([
@@ -393,6 +402,44 @@ export async function handleApi(
     }
     if (path === "/api/providers/clear-key") {
       sendJson(res, 200, store.clearKey(textField(body, "id")));
+      return true;
+    }
+    if (path.startsWith("/api/search") || path.startsWith("/api/web/")) {
+      if (path === "/api/search") {
+        sendJson(res, 200, store.saveSearch({
+          id: textField(body, "id"),
+          name: textField(body, "name"),
+          kind: textField(body, "kind"),
+          baseUrl: textField(body, "baseUrl"),
+          apiKey: textField(body, "apiKey"),
+          copyKeyFrom: textField(body, "copyKeyFrom"),
+          activate: typeof body.activate === "boolean" ? body.activate : undefined,
+        }));
+      } else if (path === "/api/search/activate") {
+        sendJson(res, 200, store.activateSearch(textField(body, "id")));
+      } else if (path === "/api/search/delete") {
+        sendJson(res, 200, store.deleteSearch(textField(body, "id")));
+      } else if (path === "/api/search/clear-key") {
+        sendJson(res, 200, store.clearSearchKey(textField(body, "id")));
+      } else if (path === "/api/search/enabled") {
+        sendJson(res, 200, store.setWebSearchEnabled(body.enabled !== false));
+      } else {
+        const state = store.searchState();
+        if (path === "/api/search/test") {
+          sendJson(res, 200, await testSearch(state.catalog, state.secrets, {
+            id: textField(body, "id"),
+            kind: textField(body, "kind"),
+            baseUrl: textField(body, "baseUrl"),
+            apiKey: textField(body, "apiKey"),
+            keyless: body.keyless === true,
+            query: textField(body, "query"),
+          }));
+        } else if (path === "/api/web/search") {
+          sendJson(res, 200, await webSearch(state.catalog, state.secrets, { query: body.query, maxResults: body.maxResults }));
+        } else {
+          sendJson(res, 200, await fetchUrl(state.catalog, body.url));
+        }
+      }
       return true;
     }
     if (path.startsWith("/api/tts")) {

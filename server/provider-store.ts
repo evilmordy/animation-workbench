@@ -46,6 +46,15 @@ import {
   type TtsSynthesizeResult,
   type TtsTestResult,
 } from "../src/tts";
+import {
+  activateSearch,
+  clearSearchKey,
+  createSearchId,
+  deleteSearch,
+  parseSearch,
+  saveSearch,
+  type SearchSaveInput,
+} from "../src/search";
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; timeoutMs: number }) => Promise<{
   status: number;
@@ -143,10 +152,11 @@ function loadCatalogFromDisk(dataDir: string): Catalog | null {
   try {
     const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<Catalog>;
     const tts = parseTts(parsed as Record<string, unknown>);
+    const search = parseSearch(parsed as Record<string, unknown>);
     const rawProviders = Array.isArray(parsed.providers) ? parsed.providers : [];
     if (rawProviders.length === 0) {
-      if (tts.ttsProviders.length === 0) return null;
-      return { activeId: "", providers: [], favorites: [], recentModels: [], ...tts };
+      if (tts.ttsProviders.length === 0 && search.searchProviders.length === 0 && search.webSearchEnabled) return null;
+      return { activeId: "", providers: [], favorites: [], recentModels: [], ...tts, ...search };
     }
     const providers = rawProviders
       .filter((p) => p && typeof p.id === "string" && typeof p.baseUrl === "string")
@@ -165,7 +175,7 @@ function loadCatalogFromDisk(dataDir: string): Catalog | null {
     const recentModels = Array.isArray(parsed.recentModels)
       ? parsed.recentModels.filter((r) => r && typeof r.providerId === "string" && typeof r.model === "string")
       : [];
-    return { activeId, providers, favorites, recentModels, ...tts };
+    return { activeId, providers, favorites, recentModels, ...tts, ...search };
   } catch {
     return null;
   }
@@ -283,6 +293,42 @@ export class ProviderStore {
 
   private forget(account: string) {
     delete this.engine.secrets[account];
+  }
+
+  saveSearch(input: SearchSaveInput): PublicCatalog {
+    const next = saveSearch(this.engine.catalog, this.engine.secrets, input, createSearchId());
+    this.engine = { catalog: next.catalog, secrets: next.secrets };
+    this.persist();
+    return this.view();
+  }
+
+  activateSearch(id: string): PublicCatalog {
+    this.engine = { ...this.engine, catalog: activateSearch(this.engine.catalog, id) };
+    this.persist();
+    return this.view();
+  }
+
+  deleteSearch(id: string): PublicCatalog {
+    const next = deleteSearch(this.engine.catalog, this.engine.secrets, id);
+    this.engine = { catalog: next.catalog, secrets: next.secrets };
+    this.persist();
+    return this.view();
+  }
+
+  clearSearchKey(id: string): PublicCatalog {
+    this.engine = { ...this.engine, secrets: clearSearchKey(this.engine.catalog, this.engine.secrets, id) };
+    this.persist();
+    return this.view();
+  }
+
+  setWebSearchEnabled(enabled: boolean): PublicCatalog {
+    this.engine = { ...this.engine, catalog: { ...this.engine.catalog, webSearchEnabled: enabled } };
+    this.persist();
+    return this.view();
+  }
+
+  searchState(): { catalog: Catalog; secrets: SecretMap } {
+    return this.engine;
   }
 
   ttsSecrets(): string[] {

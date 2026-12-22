@@ -1,4 +1,5 @@
 import { publicTts, type PublicTts, type TtsDraft } from "./tts";
+import { publicSearch, type PublicSearch, type SearchDraft } from "./search";
 export const PRESET_ID = "deepseek";
 export const PRESET_NAME = "DeepSeek";
 export const PRESET_MODEL = "deepseek-flash";
@@ -46,6 +47,9 @@ export type Catalog = {
   recentModels?: ModelRef[];
   ttsProviders: TtsDraft[];
   activeTtsId: string;
+  searchProviders: SearchDraft[];
+  activeSearchId: string;
+  webSearchEnabled: boolean;
 };
 
 export type SecretMap = Record<string, string>;
@@ -68,6 +72,9 @@ export type PublicCatalog = {
   recentModels: ModelRef[];
   ttsProviders: PublicTts[];
   activeTtsId: string;
+  searchProviders: PublicSearch[];
+  activeSearchId: string;
+  webSearchEnabled: boolean;
 };
 
 export type SaveInput = {
@@ -204,6 +211,9 @@ export function defaultEngine(): Engine {
       recentModels: [],
       ttsProviders: [],
       activeTtsId: "",
+      searchProviders: [],
+      activeSearchId: "",
+      webSearchEnabled: true,
     },
     secrets: {},
   };
@@ -260,6 +270,9 @@ export function toPublic(engine: Engine, envKey: string): PublicCatalog {
     recentModels: cleanRefs(engine.catalog.recentModels, validIds, 12),
     ttsProviders: publicTts(engine.catalog, engine.secrets),
     activeTtsId: engine.catalog.activeTtsId,
+    searchProviders: publicSearch(engine.catalog, engine.secrets),
+    activeSearchId: engine.catalog.activeSearchId,
+    webSearchEnabled: engine.catalog.webSearchEnabled,
   };
 }
 

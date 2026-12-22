@@ -387,12 +387,27 @@ mod tests {
 
 const TURN_MESSAGE_CHARS: usize = 24_000_000;
 
+fn web_tools() -> Vec<serde_json::Value> {
+    serde_json::from_str(include_str!("../../shared/web-tools.json")).expect("valid shared/web-tools.json")
+}
+
+/// 工具列表；web 为 true 时附上 web_search / fetch_url。
+fn tools_for(web: bool) -> serde_json::Value {
+    let mut tools = agent_tools();
+    if web {
+        if let Some(list) = tools.as_array_mut() {
+            list.extend(web_tools());
+        }
+    }
+    tools
+}
+
 fn agent_tools() -> serde_json::Value {
     serde_json::from_str(include_str!("../../shared/agent-tools.json"))
         .expect("valid shared/agent-tools.json")
 }
 
-pub fn parse_turn_request(body: &serde_json::Value) -> Result<(Vec<serde_json::Value>, bool, &'static str), CommandError> {
+pub fn parse_turn_request(body: &serde_json::Value) -> Result<(Vec<serde_json::Value>, bool, &'static str, bool), CommandError> {
     let bad = || CommandError::new("请求格式不对", "bad_request");
     let items = body.get("messages").and_then(serde_json::Value::as_array).ok_or_else(bad)?;
     if items.is_empty() {
@@ -410,7 +425,8 @@ pub fn parse_turn_request(body: &serde_json::Value) -> Result<(Vec<serde_json::V
         return Err(CommandError::new("请求太大了", "bad_request"));
     }
     let tools = body.get("tools").and_then(serde_json::Value::as_bool).unwrap_or(false);
-    Ok((items.clone(), tools, parse_reasoning_effort(body.get("reasoningEffort"))))
+    let web_tools = body.get("webTools").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    Ok((items.clone(), tools, parse_reasoning_effort(body.get("reasoningEffort")), web_tools))
 }
 
 fn parts_have_image(content: Option<&serde_json::Value>) -> bool {
@@ -653,6 +669,7 @@ async fn complete_turn_inner(
     key: &str,
     mut messages: Vec<serde_json::Value>,
     want_tools: bool,
+    web: bool,
     thinking_supported: bool,
     effort: &str,
 ) -> Result<TurnResult, CommandError> {
@@ -669,7 +686,7 @@ async fn complete_turn_inner(
             apply_reasoning(&mut body, thinking_supported, effort);
         }
         if tools {
-            body["tools"] = agent_tools();
+            body["tools"] = tools_for(web);
             body["tool_choice"] = serde_json::json!("auto");
         }
         let attempt = post_chat_retrying(chat_url, key, &body).await?;
@@ -742,6 +759,7 @@ pub async fn complete_turn_until(
     key: &str,
     messages: Vec<serde_json::Value>,
     tools: bool,
+    web: bool,
     thinking_supported: bool,
     effort: &str,
     cancel: &std::sync::atomic::AtomicBool,
@@ -749,7 +767,7 @@ pub async fn complete_turn_until(
     use std::sync::atomic::Ordering;
     tokio::select! {
         biased;
-        result = complete_turn_inner(chat_url, model, key, messages, tools, thinking_supported, effort) => result,
+        result = complete_turn_inner(chat_url, model, key, messages, tools, web, thinking_supported, effort) => result,
         _ = async {
             loop {
                 if cancel.load(Ordering::SeqCst) {
@@ -819,7 +837,7 @@ mod reasoning_effort_tests {
         assert_eq!(parse_reasoning_effort(Some(&serde_json::json!("ultra"))), "high");
         assert_eq!(parse_reasoning_effort(None), "high");
         let body = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }], "tools": true, "reasoningEffort": "max" });
-        let (_, tools, effort) = parse_turn_request(&body).expect("turn");
+        let (_, tools, effort, _) = parse_turn_request(&body).expect("turn");
         assert!(tools);
         assert_eq!(effort, "max");
         let body = serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] });

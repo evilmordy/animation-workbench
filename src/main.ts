@@ -1,4 +1,4 @@
-import { fetchSkills, readSkill } from "./api";
+import { fetchProviders, fetchSkills, fetchUrl, readSkill, webSearch } from "./api";
 import { STAGE_WIDTH } from "./shared";
 import { mountModelPanel } from "./model-panel";
 import { createModelPicker } from "./model-picker";
@@ -1192,6 +1192,9 @@ filmRun = createFilmRun({
   agentTools: {
     listWorkspaceFiles: () => listWorkspaceFilesRecursive(),
     readWorkspaceFile: (path) => readWorkspaceFileUnified(path),
+    webSearchEnabled: async () => (await fetchProviders()).webSearchEnabled,
+    webSearch: (query, maxResults) => webSearch(query, maxResults),
+    fetchUrl: (url) => fetchUrl(url),
     captureFrames,
     trialDraft,
     inspectLayout,

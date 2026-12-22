@@ -342,6 +342,7 @@
           <div class="mm-tabs" role="tablist" aria-label="模型类型">
             <button id="mm-tab-llm" type="button" class="mm-tab is-active" role="tab" aria-selected="true" aria-controls="settings-panel">语言大模型 <span id="mm-tab-llm-count" class="mm-tab-count">0</span></button>
             <button id="mm-tab-tts" type="button" class="mm-tab" role="tab" aria-selected="false" aria-controls="settings-panel">TTS 模型 <span id="mm-tab-tts-count" class="mm-tab-count">0</span></button>
+            <button id="mm-tab-search" type="button" class="mm-tab" role="tab" aria-selected="false" aria-controls="settings-panel">联网搜索 <span id="mm-tab-search-count" class="mm-tab-count">0</span></button>
           </div>
           <button id="settings-close" type="button" class="mm-close" aria-label="关闭" title="关闭（Esc）">×</button>
         </div>
@@ -352,6 +353,7 @@
             </div>
             <div id="mm-provider-list" class="mm-provider-list" role="listbox" aria-label="已保存的配置"></div>
             <div id="mm-tts-list" class="mm-provider-list" role="listbox" aria-label="已保存的 TTS 配置" hidden></div>
+            <div id="mm-search-list" class="mm-provider-list" role="listbox" aria-label="搜索源" hidden></div>
             <div id="mm-tts-foot" class="mm-sidebar-foot" hidden>
               <button id="mm-tts-disable" type="button" class="btn btn-ghost btn-sm mm-tts-disable">停用 TTS（不使用）</button>
             </div>
@@ -533,6 +535,106 @@
               <p>还没有 TTS 配置</p>
               <p class="mm-empty-sub">支持任何兼容 OpenAI /v1/audio/speech 的服务，本地服务可不填 API Key。</p>
               <button id="tts-empty-add" type="button" class="btn btn-primary btn-sm">+ 新增配置</button>
+            </div>
+          </section>
+
+          <section id="mm-search-main" class="mm-main" aria-label="联网搜索配置" hidden>
+            <div class="mm-search-bar">
+              <label class="mm-switch" title="关闭后 AI 不会调用 web_search / fetch_url">
+                <input id="search-enabled" type="checkbox" checked />
+                <span class="mm-switch-track" aria-hidden="true"></span>
+                <span>允许 AI 主动联网搜索</span>
+              </label>
+              <span id="search-current" class="mm-search-current">当前：免 Key 公开搜索（DuckDuckGo / Wikipedia）</span>
+            </div>
+
+            <div id="search-keyless" class="mm-card" hidden>
+              <div class="mm-card-head">
+                <span class="mm-card-title">免 Key 默认搜索（内置）</span>
+                <span id="search-keyless-badge" class="mm-status-badge">当前使用</span>
+              </div>
+              <p class="mm-search-desc">不需要注册或填写 API Key，下载即用。AI 需要查资料时会先用 DuckDuckGo 公开搜索；DuckDuckGo 连不上或没有结果时，自动改用 Wikipedia（中文问题查中文维基，其他查英文维基）。</p>
+              <p class="mm-search-desc mm-search-muted">受网络环境影响，部分地区直连 DuckDuckGo 可能较慢或失败；需要更稳定、中文更准的检索时，可在左侧「+ 新增搜索源」接入 Tavily、博查、Brave 或自建 SearXNG。</p>
+              <div class="mm-form-foot">
+                <p id="search-keyless-note" class="mm-note" role="status"></p>
+                <div class="mm-form-buttons">
+                  <button id="search-keyless-use" type="button" class="btn btn-ghost btn-sm">设为当前</button>
+                  <button id="search-keyless-test" type="button" class="btn btn-ghost btn-sm">测试默认搜索</button>
+                </div>
+              </div>
+              <div id="search-keyless-results" class="mm-search-results" hidden></div>
+            </div>
+
+            <div id="search-editor" hidden>
+              <div class="mm-main-head">
+                <div class="mm-main-ident">
+                  <span id="search-mode" class="mm-mode-tag">编辑配置</span>
+                  <h3 id="search-title" class="mm-provider-title">搜索源</h3>
+                  <span id="search-badge" class="mm-status-badge">未配置</span>
+                </div>
+                <div class="mm-main-actions">
+                  <button id="search-activate-btn" type="button" class="btn btn-ghost btn-sm">设为当前</button>
+                  <button id="search-dup-btn" type="button" class="btn btn-ghost btn-sm">复制</button>
+                  <button id="search-delete-btn" type="button" class="btn btn-ghost btn-sm mm-danger-btn">删除</button>
+                  <button id="search-cancel-btn" type="button" class="btn btn-ghost btn-sm" hidden>取消</button>
+                  <span id="search-confirm" class="mm-confirm" hidden>
+                    <span>删除这条搜索源？</span>
+                    <button id="search-confirm-yes" type="button" class="btn btn-sm mm-danger-solid">确认删除</button>
+                    <button id="search-confirm-no" type="button" class="btn btn-ghost btn-sm">取消</button>
+                  </span>
+                </div>
+              </div>
+
+              <div id="search-presets" class="mm-presets" hidden>
+                <span class="mm-presets-label">快速填入</span>
+                <div id="search-preset-chips" class="mm-preset-chips"></div>
+              </div>
+
+              <form id="search-form" class="mm-card" autocomplete="off">
+                <div class="mm-card-head">
+                  <span class="mm-card-title">搜索 API</span>
+                  <span id="search-key-saved" class="mm-key-saved" hidden>已保存密钥</span>
+                </div>
+                <div class="mm-field-row">
+                  <div class="mm-field">
+                    <label for="search-name-input">配置名称</label>
+                    <input id="search-name-input" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="例如：博查主力 / 家里的 SearXNG" />
+                  </div>
+                  <div class="mm-field">
+                    <label for="search-kind-input">引擎类型</label>
+                    <select id="search-kind-input">
+                      <option value="tavily">Tavily</option>
+                      <option value="bocha">博查 Bocha</option>
+                      <option value="brave">Brave Search</option>
+                      <option value="searxng">SearXNG（自建 / 公共实例）</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="mm-field">
+                  <label for="search-base-input">Base URL</label>
+                  <input id="search-base-input" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://api.tavily.com" />
+                </div>
+                <div class="mm-field">
+                  <label for="search-key-input">API Key <span id="search-key-hint" class="mm-optional"></span></label>
+                  <div class="mm-input-group">
+                    <input id="search-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="输入 API Key…" />
+                    <button id="search-key-toggle" type="button" class="btn btn-ghost btn-sm" title="显示或隐藏密钥">显示</button>
+                    <button id="search-key-clear" type="button" class="btn btn-ghost btn-sm mm-danger-btn" hidden>清除</button>
+                  </div>
+                </div>
+                <label id="search-activate-row" class="mm-check" hidden>
+                  <input id="search-activate-new" type="checkbox" />
+                  <span>保存后设为当前使用</span>
+                </label>
+                <div class="mm-form-foot">
+                  <p id="search-note" class="mm-note" role="status"></p>
+                  <div class="mm-form-buttons">
+                    <button id="search-test-btn" type="button" class="btn btn-ghost btn-sm">测试搜索</button>
+                    <button id="search-save-btn" type="submit" class="btn btn-primary btn-sm">保存修改</button>
+                  </div>
+                </div>
+                <div id="search-results" class="mm-search-results" hidden></div>
+              </form>
             </div>
           </section>
         </div>

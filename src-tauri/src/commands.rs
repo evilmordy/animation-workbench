@@ -377,6 +377,121 @@ pub async fn synthesize_tts(
 }
 
 #[tauri::command]
+pub fn save_search_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: crate::search::SearchSaveInput,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let mut input = input;
+    if let Some(key) = crate::search::copied_key(&KeyringStore, &input)? {
+        input.api_key = key;
+    }
+    let planned = crate::search::prepare_save(&catalog, &input, &crate::search::new_search_id())?;
+    crate::search::write_secret(&KeyringStore, &planned)?;
+    if let Err(error) = providers::store_catalog(&path, &planned.catalog) {
+        crate::search::rollback_secret(&KeyringStore, &planned);
+        return Err(error);
+    }
+    publish(&planned.catalog)
+}
+
+#[tauri::command]
+pub fn activate_search_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    id: String,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let next = crate::search::activate(&catalog, &id)?;
+    providers::store_catalog(&path, &next)?;
+    publish(&next)
+}
+
+#[tauri::command]
+pub fn delete_search_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    id: String,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let id = id.trim();
+    let next = crate::search::plan_delete(&catalog, id)?;
+    providers::store_catalog(&path, &next)?;
+    let _ = crate::search::remove_secret(&KeyringStore, id);
+    publish(&next)
+}
+
+#[tauri::command]
+pub fn clear_search_key(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    id: String,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (_path, catalog) = load_providers(&app)?;
+    crate::search::clear_key(&catalog, &KeyringStore, id.trim())?;
+    publish(&catalog)
+}
+
+#[tauri::command]
+pub fn set_web_search_enabled(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    enabled: bool,
+) -> Result<PublicCatalog, CommandError> {
+    let _guard = lock(&session.providers);
+    let (path, catalog) = load_providers(&app)?;
+    let next = crate::search::set_enabled(&catalog, enabled);
+    providers::store_catalog(&path, &next)?;
+    publish(&next)
+}
+
+#[tauri::command]
+pub async fn test_search_provider(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: crate::search::SearchTestInput,
+) -> Result<crate::search::SearchResult, CommandError> {
+    let (_, catalog) = {
+        let _guard = lock(&session.providers);
+        load_providers(&app)?
+    };
+    let plan = crate::search::plan_test(&catalog, &KeyringStore, &input);
+    Ok(crate::search::run_test(plan).await)
+}
+
+#[tauri::command]
+pub async fn web_search(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: crate::search::WebSearchInput,
+) -> Result<crate::search::SearchResult, CommandError> {
+    let (_, catalog) = {
+        let _guard = lock(&session.providers);
+        load_providers(&app)?
+    };
+    let plan = crate::search::plan_web_search(&catalog, &KeyringStore, &input);
+    Ok(crate::search::run_web_search(plan).await)
+}
+
+#[tauri::command]
+pub async fn fetch_url(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: crate::search::FetchUrlInput,
+) -> Result<crate::search::FetchResult, CommandError> {
+    let (_, catalog) = {
+        let _guard = lock(&session.providers);
+        load_providers(&app)?
+    };
+    Ok(crate::search::fetch_url(&catalog, &input).await)
+}
+
+#[tauri::command]
 pub async fn generate(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
@@ -390,10 +505,10 @@ pub async fn generate(
         .unwrap_or("")
         .to_string();
     if phase == "turn" {
-        let (messages, tools, effort) = deepseek::parse_turn_request(&request)?;
+        let (messages, tools, effort, web_tools) = deepseek::parse_turn_request(&request)?;
         let (key, chat_url, model, thinking) = active_chat_target(&app, &session)?;
         let result =
-            deepseek::complete_turn_until(&chat_url, &model, &key, messages, tools, thinking, effort, &cancel).await?;
+            deepseek::complete_turn_until(&chat_url, &model, &key, messages, tools, web_tools, thinking, effort, &cancel).await?;
         return serde_json::to_value(result).map_err(|_| CommandError::new("生成服务内部错误。", "internal"));
     }
     let body_value = if phase == "prepare" {

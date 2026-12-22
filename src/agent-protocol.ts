@@ -1,4 +1,5 @@
 import agentTools from "../shared/agent-tools.json";
+import webTools from "../shared/web-tools.json";
 // 模型一轮回复、工具定义与隔离检查结果的公共类型。浏览器插件与前端 agent 循环共用。
 
 export type ContentPart =
@@ -98,6 +99,10 @@ export const MAX_CAPTURE_FRAMES = 4;
 export const MAX_INSPECT_TIMES = 6;
 
 export const AGENT_TOOLS = agentTools;
+/** 联网工具：只在用户允许联网、且不在收尾模式时随 AGENT_TOOLS 一起提供给模型。 */
+export const WEB_TOOLS = webTools;
+/** 单次生成里 web_search + fetch_url 的调用上限，防止模型一直搜索而不写动画。 */
+export const MAX_WEB_TOOL_CALLS = 6;
 
 export function contentText(content: unknown): string {
   if (typeof content === "string") return content;

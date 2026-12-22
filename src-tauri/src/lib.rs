@@ -11,6 +11,7 @@ mod project_store;
 mod prompt;
 mod providers;
 mod reference_files;
+mod search;
 mod skills;
 mod timeline;
 mod tts;
@@ -36,6 +37,14 @@ pub fn run() {
             commands::clear_tts_key,
             commands::test_tts_provider,
             commands::synthesize_tts,
+            commands::save_search_provider,
+            commands::activate_search_provider,
+            commands::delete_search_provider,
+            commands::clear_search_key,
+            commands::set_web_search_enabled,
+            commands::test_search_provider,
+            commands::web_search,
+            commands::fetch_url,
             commands::generate,
             commands::cancel_generate,
             commands::load_autosave,

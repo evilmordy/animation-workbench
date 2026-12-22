@@ -39,6 +39,16 @@ export type TtsProviderInfo = {
   local: boolean;
 };
 
+export type SearchKind = "tavily" | "bocha" | "brave" | "searxng";
+
+export type SearchProviderInfo = {
+  id: string;
+  name: string;
+  kind: SearchKind;
+  baseUrl: string;
+  hasKey: boolean;
+};
+
 export type ProviderList = {
   activeId: string;
   providers: ProviderInfo[];
@@ -46,6 +56,9 @@ export type ProviderList = {
   recentModels: ModelRef[];
   ttsProviders: TtsProviderInfo[];
   activeTtsId: string;
+  searchProviders: SearchProviderInfo[];
+  activeSearchId: string;
+  webSearchEnabled: boolean;
 };
 
 export type ProviderInput = {
@@ -147,6 +160,26 @@ function readTtsProviders(value: unknown): TtsProviderInfo[] {
   return out;
 }
 
+function readSearchProviders(value: unknown): SearchProviderInfo[] {
+  if (!Array.isArray(value)) return [];
+  const out: SearchProviderInfo[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== "string" || !rec.id || typeof rec.baseUrl !== "string") continue;
+    const kind = rec.kind;
+    if (kind !== "tavily" && kind !== "bocha" && kind !== "brave" && kind !== "searxng") continue;
+    out.push({
+      id: rec.id,
+      name: typeof rec.name === "string" && rec.name ? rec.name : rec.id,
+      kind,
+      baseUrl: rec.baseUrl,
+      hasKey: rec.hasKey === true,
+    });
+  }
+  return out;
+}
+
 function readModelRefs(value: unknown): ModelRef[] {
   if (!Array.isArray(value)) return [];
   const out: ModelRef[] = [];
@@ -166,7 +199,13 @@ export function readProviderList(payload: unknown): ProviderList {
   const providers = Array.isArray(body.providers) ? body.providers.map(readProvider).filter((item) => item !== null) : [];
   const ttsProviders = readTtsProviders((body as { ttsProviders?: unknown }).ttsProviders);
   const rawActiveTts = (body as { activeTtsId?: unknown }).activeTtsId;
+  const searchProviders = readSearchProviders((body as { searchProviders?: unknown }).searchProviders);
+  const rawActiveSearch = (body as { activeSearchId?: unknown }).activeSearchId;
   return {
+    searchProviders,
+    activeSearchId:
+      typeof rawActiveSearch === "string" && searchProviders.some((item) => item.id === rawActiveSearch) ? rawActiveSearch : "",
+    webSearchEnabled: (body as { webSearchEnabled?: unknown }).webSearchEnabled !== false,
     activeId: typeof body.activeId === "string" ? body.activeId : "",
     ttsProviders,
     activeTtsId:
@@ -362,6 +401,119 @@ export function testTtsProvider(input: TtsTestInput): Promise<TtsTestResult> {
 
 export function synthesizeTts(input: { text: string; providerId?: string }): Promise<TtsSynthesizeResult> {
   return providerCommand("synthesize_tts", "/api/tts/synthesize", input, readTtsSynthesize, "语音合成失败");
+}
+
+export type SearchInput = {
+  id?: string;
+  name?: string;
+  kind: string;
+  baseUrl: string;
+  apiKey?: string;
+  copyKeyFrom?: string;
+  activate?: boolean;
+};
+
+export type SearchTestInput = {
+  id?: string;
+  kind?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  keyless?: boolean;
+  query?: string;
+};
+
+export type SearchHit = { title: string; url: string; snippet: string };
+
+export type SearchResult = {
+  ok: boolean;
+  provider: string;
+  results: SearchHit[];
+  elapsedMs: number;
+  error?: string;
+  fallbackUsed?: boolean;
+};
+
+export type FetchUrlResult = {
+  ok: boolean;
+  url: string;
+  finalUrl: string;
+  title: string;
+  text: string;
+  truncated: boolean;
+  elapsedMs: number;
+  error?: string;
+};
+
+function readSearchResult(payload: unknown): SearchResult {
+  const body = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+  const results: SearchHit[] = [];
+  if (Array.isArray(body.results)) {
+    for (const item of body.results) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.url !== "string") continue;
+      results.push({
+        title: typeof rec.title === "string" ? rec.title : rec.url,
+        url: rec.url,
+        snippet: typeof rec.snippet === "string" ? rec.snippet : "",
+      });
+    }
+  }
+  return {
+    ok: body.ok === true,
+    provider: typeof body.provider === "string" ? body.provider : "",
+    results,
+    elapsedMs: typeof body.elapsedMs === "number" ? body.elapsedMs : 0,
+    ...(typeof body.error === "string" && body.error ? { error: body.error } : {}),
+    ...(body.fallbackUsed === true ? { fallbackUsed: true } : {}),
+  };
+}
+
+function readFetchResult(payload: unknown): FetchUrlResult {
+  const body = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+  const str = (key: string) => (typeof body[key] === "string" ? (body[key] as string) : "");
+  return {
+    ok: body.ok === true,
+    url: str("url"),
+    finalUrl: str("finalUrl"),
+    title: str("title"),
+    text: str("text"),
+    truncated: body.truncated === true,
+    elapsedMs: typeof body.elapsedMs === "number" ? body.elapsedMs : 0,
+    ...(str("error") ? { error: str("error") } : {}),
+  };
+}
+
+export function saveSearchProvider(input: SearchInput): Promise<ProviderList> {
+  return providerCommand("save_search_provider", "/api/search", input, readProviderList, "无法保存");
+}
+
+export function activateSearchProvider(id: string): Promise<ProviderList> {
+  return providerCommand("activate_search_provider", "/api/search/activate", { id }, readProviderList, "无法切换", { id });
+}
+
+export function deleteSearchProvider(id: string): Promise<ProviderList> {
+  return providerCommand("delete_search_provider", "/api/search/delete", { id }, readProviderList, "无法删除", { id });
+}
+
+export function clearSearchKey(id: string): Promise<ProviderList> {
+  return providerCommand("clear_search_key", "/api/search/clear-key", { id }, readProviderList, "钥匙串不可用", { id });
+}
+
+export function setWebSearchEnabled(enabled: boolean): Promise<ProviderList> {
+  return providerCommand("set_web_search_enabled", "/api/search/enabled", { enabled }, readProviderList, "无法保存", { enabled });
+}
+
+export function testSearchProvider(input: SearchTestInput): Promise<SearchResult> {
+  return providerCommand("test_search_provider", "/api/search/test", input, readSearchResult, "搜索测试失败");
+}
+
+export function webSearch(query: string, maxResults?: number): Promise<SearchResult> {
+  return providerCommand("web_search", "/api/web/search", { query, maxResults }, readSearchResult, "联网搜索失败");
+}
+
+export function fetchUrl(url: string): Promise<FetchUrlResult> {
+  return providerCommand("fetch_url", "/api/web/fetch", { url }, readFetchResult, "读取网页失败");
 }
 
 export function fetchModels(input: ProbeInput): Promise<ModelsResult> {
@@ -600,7 +752,15 @@ async function runFilmAgentInner(
   const result = await runAgent(
     input,
     async (turn) => {
-      const reply = readTurn(await agentCall({ phase: "turn", messages: turn.messages, tools: turn.tools, reasoningEffort: loadReasoningEffort() }));
+      const reply = readTurn(
+        await agentCall({
+          phase: "turn",
+          messages: turn.messages,
+          tools: turn.tools,
+          webTools: turn.webTools === true,
+          reasoningEffort: loadReasoningEffort(),
+        }),
+      );
       addCall(usage, parseUsage(reply.usage));
       if (agentCancelled) throw new ApiError("已取消", "cancelled");
       return reply;

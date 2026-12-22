@@ -18,9 +18,10 @@ import {
   type TtsProviderInfo,
 } from "./api";
 import { byId } from "./dom";
+import { mountSearchPanel } from "./search-panel";
 import { activeGate, normalizeBaseUrl } from "./providers";
 
-type Tab = "llm" | "tts";
+type Tab = "llm" | "tts" | "search";
 type Mode = "edit" | "add";
 
 const LLM_PRESETS = [
@@ -77,7 +78,7 @@ export type ModelState = {
 
 export type ModelPanel = {
   refresh: () => Promise<void>;
-  open: (initialTab?: "llm" | "tts") => void;
+  open: (initialTab?: Tab) => void;
   close: () => void;
   toggle: () => void;
   apply: (next: ProviderList, focusId?: string) => void;
@@ -102,6 +103,8 @@ export function mountModelPanel(
   const tabTts = byId<HTMLButtonElement>("mm-tab-tts");
   const tabLlmCount = byId<HTMLSpanElement>("mm-tab-llm-count");
   const tabTtsCount = byId<HTMLSpanElement>("mm-tab-tts-count");
+  const tabSearch = byId<HTMLButtonElement>("mm-tab-search");
+  const tabSearchCount = byId<HTMLSpanElement>("mm-tab-search-count");
   const addBtn = byId<HTMLButtonElement>("mm-add-provider");
 
   // 语言大模型
@@ -183,7 +186,9 @@ export function mountModelPanel(
   const ttsEmpty = byId<HTMLDivElement>("tts-empty");
   const ttsEmptyAdd = byId<HTMLButtonElement>("tts-empty-add");
 
-  let catalog: ProviderList = { activeId: "", providers: [], favorites: [], recentModels: [], ttsProviders: [], activeTtsId: "" };
+  const searchPanel = mountSearchPanel((next) => apply(next));
+
+  let catalog: ProviderList = { activeId: "", providers: [], favorites: [], recentModels: [], ttsProviders: [], activeTtsId: "", searchProviders: [], activeSearchId: "", webSearchEnabled: true };
   let tab: Tab = "llm";
   let llmMode: Mode = "edit";
   let ttsMode: Mode = "edit";
@@ -619,12 +624,20 @@ export function mountModelPanel(
     const ttsActive = ttsById(catalog.activeTtsId);
     tabLlm.title = llmActive ? "当前使用：" + llmActive.name + " · " + llmActive.model : "尚未选择当前模型";
     tabTts.title = ttsActive ? "当前 TTS：" + ttsActive.name : "TTS 未启用";
+    tabSearchCount.textContent = String(catalog.searchProviders.length);
+    tabSearch.classList.toggle("is-active", tab === "search");
+    tabSearch.setAttribute("aria-selected", String(tab === "search"));
+    tabSearch.title = !catalog.webSearchEnabled
+      ? "联网已关闭"
+      : "当前搜索：" + (catalog.searchProviders.find((p) => p.id === catalog.activeSearchId)?.name ?? "免 Key 公开搜索");
     providerListEl.hidden = tab !== "llm";
     ttsListEl.hidden = tab !== "tts";
     ttsFoot.hidden = tab !== "tts";
     llmMain.hidden = tab !== "llm";
     ttsMain.hidden = tab !== "tts";
-    const adding = tab === "llm" ? llmMode === "add" : ttsMode === "add";
+    searchPanel.setTab(tab === "search");
+    if (tab !== "search") addBtn.textContent = "+ 新增配置";
+    const adding = tab === "llm" ? llmMode === "add" : tab === "tts" ? ttsMode === "add" : searchPanel.isAdding();
     addBtn.classList.toggle("is-active", adding);
   }
 
@@ -634,6 +647,7 @@ export function mountModelPanel(
     renderTtsList();
     renderLlmMain();
     renderTtsMain();
+    searchPanel.render(catalog);
   }
 
   function resetLlmAddForm() {
@@ -658,7 +672,9 @@ export function mountModelPanel(
 
   function startAdd(kind: Tab) {
     confirming = "";
-    if (kind === "llm") {
+    if (kind === "search") {
+      searchPanel.startAdd();
+    } else if (kind === "llm") {
       llmMode = "add";
       copyFromLlm = "";
       resetLlmAddForm();
@@ -714,9 +730,10 @@ export function mountModelPanel(
     }
   }
 
-  function open(initialTab?: "llm" | "tts") {
+  function open(initialTab?: Tab) {
     options?.onOpen?.();
-    if (initialTab === "llm" || initialTab === "tts") tab = initialTab;
+    if (initialTab === "llm" || initialTab === "tts" || initialTab === "search") tab = initialTab;
+    searchPanel.reset();
     setNote(noteEl, "", "");
     setNote(ttsNoteEl, "", "");
     llmMode = "edit";
@@ -758,6 +775,7 @@ export function mountModelPanel(
 
   tabLlm.addEventListener("click", () => switchTab("llm"));
   tabTts.addEventListener("click", () => switchTab("tts"));
+  tabSearch.addEventListener("click", () => switchTab("search"));
   addBtn.addEventListener("click", () => startAdd(tab));
   llmEmptyAdd.addEventListener("click", () => startAdd("llm"));
   ttsEmptyAdd.addEventListener("click", () => startAdd("tts"));
