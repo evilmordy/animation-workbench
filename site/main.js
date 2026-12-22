@@ -112,7 +112,7 @@ async function loadLatest() {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 8000);
-    const res = await fetch(RELEASES_API, { signal: ctrl.signal, headers: { Accept: "application/vnd.github+json" } });
+    const res = await fetch(RELEASES_API, { signal: ctrl.signal });
     clearTimeout(timer);
     if (!res.ok) return;
     const j = await res.json();
