@@ -18,6 +18,13 @@ import { buildQueueJobs, jobKey, jobLabel, selectedQueueJobs } from "./queue";
 import type { RunState } from "./editor-state";
 import { formatTime } from "./time";
 import type { CueDraft, Project, ProjectScene, ReferenceAttachment, SubtitleLine } from "./types";
+import {
+  crossSceneClipMessage,
+  locateSceneForPoint,
+  locateScenesForClip,
+  replaceSceneCode,
+  type SceneSpan,
+} from "./scene-edit";
 
 export type FilmRunTone = "info" | "ok" | "error";
 
@@ -55,6 +62,10 @@ export type FilmRunHost = {
   reportUsage?: (usage: RunUsage) => void;
   /** 新生成/修改成片应用后通知宿主（用于自动触发 TTS 配音等后续流水线）。 */
   onFilmApplied?: () => void;
+  /** 多幕局部修改期间，告诉宿主 Agent 看到的「当前代码 / 时长」应是哪一幕；null 表示恢复整片。 */
+  setSceneEditTarget?: (target: { code: string; durationMs: number } | null) => void;
+  /** 多幕局部修改写回后，把播放头定位到全局时间并刷新预览。 */
+  revealTime?: (timeMs: number) => void;
 };
 
 export type FilmRun = {
@@ -179,10 +190,63 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     return references.length > 0 ? { references } : {};
   }
 
+  /** 在多幕项目里针对某一幕跑局部修改，并把定稿代码只写回这一幕。 */
+  async function runSceneLocalEdit(
+    span: SceneSpan,
+    request:
+      | { mode: "revise"; timeMs: number }
+      | { mode: "revise-clip"; startMs: number; endMs: number },
+    prompt: string,
+    revealMs: number,
+  ): Promise<string> {
+    const scene = span.scene;
+    if (!scene.code.trim()) throw new Error("第 " + (span.index + 1) + " 幕还没有代码，无法局部修改");
+    const project = host.getProject();
+    const sceneCues = project.cues
+      .filter((cue) => cue.timeMs >= span.startMs && cue.timeMs <= span.endMs)
+      .map((cue) => ({ timeMs: Math.max(0, Math.min(scene.durationMs, cue.timeMs - span.startMs)), title: cue.title }));
+    const common = {
+      prompt,
+      durationMs: scene.durationMs,
+      code: scene.code,
+      cues: sceneCues,
+      skills: project.skills,
+      ...(await referencesOf(prompt)),
+      ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
+    };
+    host.setSceneEditTarget?.({ code: scene.code, durationMs: scene.durationMs });
+    let result;
+    try {
+      result = await runFilmAgent(
+        request.mode === "revise"
+          ? { mode: "revise", timeMs: request.timeMs, ...common }
+          : { mode: "revise-clip", startMs: request.startMs, endMs: request.endMs, ...common },
+        host.agentTools,
+        processSink(),
+      ).finally(collectUsage);
+    } finally {
+      host.setSceneEditTarget?.(null);
+    }
+    const prepared = finalizeModelCode(result.code);
+    host.pushCodeHistory();
+    host.setProject(replaceSceneCode(host.getProject(), scene.id, prepared));
+    host.persist();
+    host.syncProject();
+    host.revealTime?.(revealMs);
+    return finishedStatus(result.mode, result.steps);
+  }
+
   async function runPointJob(id: string): Promise<string> {
     const project = host.getProject();
     const current = project.breakpoints.find((item) => item.id === id);
     if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
+    if (project.scenes && project.scenes.length > 0) {
+      const target = locateSceneForPoint(project.scenes, current.timeMs);
+      if (!target) throw new Error("找不到断点所属的幕");
+      if (!actionUsage) beginUsage();
+      startProcessGroup("断点 " + formatTime(current.timeMs), host.runState.kind() === "queue");
+      return runSceneLocalEdit(target, { mode: "revise", timeMs: target.localMs }, current.prompt.trim(), current.timeMs);
+    }
     if (!actionUsage) beginUsage();
     startProcessGroup(`断点 ${formatTime(current.timeMs)}`, host.runState.kind() === "queue");
     const result = await runFilmAgent({
@@ -204,6 +268,19 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     const project = host.getProject();
     const current = project.clips.find((item) => item.id === id);
     if (!current || !current.prompt.trim()) throw new Error("需要 Prompt");
+    if (project.scenes && project.scenes.length > 0) {
+      const target = locateScenesForClip(project.scenes, current.startMs, current.endMs);
+      if (!target) throw new Error("找不到片段所属的幕");
+      if (target.kind === "cross") throw new Error(crossSceneClipMessage(target.spans));
+      if (!actionUsage) beginUsage();
+      startProcessGroup("片段 " + formatTime(current.startMs) + "–" + formatTime(current.endMs), host.runState.kind() === "queue");
+      return runSceneLocalEdit(
+        target.span,
+        { mode: "revise-clip", startMs: target.localStartMs, endMs: target.localEndMs },
+        current.prompt.trim(),
+        current.startMs,
+      );
+    }
     if (!actionUsage) beginUsage();
     startProcessGroup(`片段 ${formatTime(current.startMs)}–${formatTime(current.endMs)}`, host.runState.kind() === "queue");
     const result = await runFilmAgent({

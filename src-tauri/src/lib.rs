@@ -14,6 +14,7 @@ mod reference_files;
 mod search;
 mod skills;
 mod timeline;
+mod tts_cache;
 mod tts;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -37,6 +38,8 @@ pub fn run() {
             commands::clear_tts_key,
             commands::test_tts_provider,
             commands::synthesize_tts,
+            commands::save_tts_cache,
+            commands::load_tts_cache,
             commands::save_search_provider,
             commands::activate_search_provider,
             commands::delete_search_provider,

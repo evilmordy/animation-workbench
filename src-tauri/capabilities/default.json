@@ -19,6 +19,8 @@
     "allow-clear-tts-key",
     "allow-test-tts-provider",
     "allow-synthesize-tts",
+    "allow-save-tts-cache",
+    "allow-load-tts-cache",
     "allow-save-search-provider",
     "allow-activate-search-provider",
     "allow-delete-search-provider",

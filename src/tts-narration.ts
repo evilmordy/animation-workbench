@@ -1,5 +1,6 @@
 // TTS 旁白合成引擎、缓存、音画时间轴对齐与预览同步播放器。
 import { synthesizeTts, type TtsProviderInfo } from "./api";
+import { invokeCommand, isDesktop } from "./tauri";
 import { setDuration, setScenes, setSubtitles } from "./model";
 import { MAX_DURATION_MS, MAX_SCENE_DURATION_MS } from "./shared";
 import {
@@ -535,4 +536,131 @@ export class TtsAudioPlayer {
       void audio.play().catch(() => undefined);
     }
   }
+}
+
+export type TtsDiskClip = {
+  hash: string;
+  format: "mp3" | "wav";
+  mimeType: string;
+  durationMs: number;
+  audioBase64: string;
+};
+
+export type TtsDiskClipInput = Omit<TtsDiskClip, "hash"> & { hash: string };
+
+/** 配音缓存键：TTS 配置（厂商、地址、模型、音色、语速、格式）+ 文本。 */
+export function ttsCacheKey(provider: TtsProviderInfo, text: string): string {
+  return cacheKey(provider, text);
+}
+
+export async function ttsClipHash(provider: TtsProviderInfo, text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(ttsCacheKey(provider, text.trim()));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function saveDiskClip(input: TtsDiskClipInput): Promise<void> {
+  if (isDesktop()) {
+    await invokeCommand("save_tts_cache", { input });
+    return;
+  }
+  const res = await fetch("/api/tts-cache/save", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error("配音缓存写入失败");
+}
+
+async function loadDiskClips(hashes: string[]): Promise<TtsDiskClip[]> {
+  if (hashes.length === 0) return [];
+  let payload: unknown;
+  if (isDesktop()) {
+    payload = await invokeCommand<unknown>("load_tts_cache", { input: { hashes } });
+  } else {
+    const res = await fetch("/api/tts-cache/load", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ hashes }),
+    });
+    if (!res.ok) return [];
+    payload = await res.json().catch(() => null);
+  }
+  const clips = payload && typeof payload === "object" ? (payload as { clips?: unknown }).clips : null;
+  if (!Array.isArray(clips)) return [];
+  return clips.filter(
+    (clip): clip is TtsDiskClip =>
+      Boolean(clip) &&
+      typeof clip === "object" &&
+      typeof (clip as TtsDiskClip).hash === "string" &&
+      typeof (clip as TtsDiskClip).audioBase64 === "string" &&
+      ((clip as TtsDiskClip).format === "mp3" || (clip as TtsDiskClip).format === "wav"),
+  );
+}
+
+/** 把刚配好的旁白写入磁盘缓存；失败不影响本次配音结果。 */
+export async function saveNarrationToDisk(provider: TtsProviderInfo, clips: readonly TtsClip[]): Promise<void> {
+  for (const clip of clips) {
+    try {
+      const hash = await ttsClipHash(provider, clip.text);
+      await saveDiskClip({
+        hash,
+        format: clip.format,
+        mimeType: clip.mimeType,
+        durationMs: clip.durationMs,
+        audioBase64: clip.audioBase64,
+      });
+    } catch {
+      // 磁盘缓存失败时仍保留内存缓存
+    }
+  }
+}
+
+/**
+ * 从磁盘缓存恢复项目旁白：按当前 TTS 配置 + 字幕文本计算哈希，命中的句子直接用已保存的音频，
+ * 时间沿用项目里已对齐的字幕起止时间，不重新调用 TTS 接口。
+ */
+export async function restoreProjectNarration(project: Project, provider: TtsProviderInfo): Promise<TtsClip[]> {
+  const subs = (project.subtitles ?? []).filter((line) => line.text.trim().length > 0);
+  if (subs.length === 0) return [];
+  const hashes = new Map<string, string>();
+  for (const line of subs) {
+    try {
+      hashes.set(line.id, await ttsClipHash(provider, line.text));
+    } catch {
+      return [];
+    }
+  }
+  let stored: TtsDiskClip[];
+  try {
+    stored = await loadDiskClips([...new Set(hashes.values())]);
+  } catch {
+    return [];
+  }
+  const byHash = new Map(stored.map((clip) => [clip.hash, clip]));
+  const clips: TtsClip[] = [];
+  for (const line of subs) {
+    const hash = hashes.get(line.id);
+    const hit = hash ? byHash.get(hash) : undefined;
+    if (!hit) continue;
+    const entry: CacheEntry = {
+      audioBase64: hit.audioBase64,
+      mimeType: hit.mimeType,
+      format: hit.format,
+      durationMs: hit.durationMs,
+    };
+    putCache(cacheKey(provider, line.text.trim()), entry);
+    clips.push({
+      id: line.id,
+      ...(line.sceneId ? { sceneId: line.sceneId } : {}),
+      text: line.text.trim(),
+      startMs: line.startMs,
+      endMs: line.endMs,
+      durationMs: Math.max(MIN_CLIP_DURATION_MS, hit.durationMs || line.endMs - line.startMs),
+      format: hit.format,
+      mimeType: hit.mimeType,
+      audioBase64: hit.audioBase64,
+    });
+  }
+  return clips;
 }

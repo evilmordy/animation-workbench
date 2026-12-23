@@ -7,6 +7,7 @@ import { activeGate } from "../src/providers";
 import { completeTurn, generateFilm, parseGenerateRequest, parseTurnRequest, repoSkillsDir } from "./deepseek";
 import { openingChatMessages } from "../src/harness";
 import { WorkspaceSession } from "./workspace";
+import { loadTtsCacheClips, saveTtsCacheClip } from "./tts-cache";
 import {
   defaultUserSkillsDir,
   deleteUserSkill,
@@ -136,6 +137,8 @@ const MP4_PATHS = new Set([
   "/api/export/mp4/cancel",
 ]);
 
+const TTS_CACHE_PATHS = new Set(["/api/tts-cache/save", "/api/tts-cache/load"]);
+
 const WORKSPACE_PATHS = new Set([
   "/api/workspace/info",
   "/api/workspace/open",
@@ -150,6 +153,7 @@ export async function handleApi(
   skillsDir = repoSkillsDir(),
   userSkillsDir: string | null = defaultUserSkillsDir(),
   workspace = new WorkspaceSession(),
+  cacheConfigDir = defaultConfigDir(),
 ): Promise<boolean> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
@@ -160,9 +164,28 @@ export async function handleApi(
     !isSkillRoute &&
     !PROVIDER_PATHS.has(path) &&
     !MP4_PATHS.has(path) &&
-    !WORKSPACE_PATHS.has(path)
+    !WORKSPACE_PATHS.has(path) &&
+    !TTS_CACHE_PATHS.has(path)
   ) {
     return false;
+  }
+
+  if (TTS_CACHE_PATHS.has(path)) {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { message: "请求方法不对。", error: "method" });
+      return true;
+    }
+    const raw = await readJson(req, res, 36 * 1024 * 1024);
+    if (raw === undefined) return true;
+    const body = asRecord(raw);
+    try {
+      const base = workspace.info().path ?? cacheConfigDir;
+      if (path === "/api/tts-cache/save") sendJson(res, 200, saveTtsCacheClip(base, body));
+      else sendJson(res, 200, loadTtsCacheClips(base, body));
+    } catch (error) {
+      sendFailure(res, error, store);
+    }
+    return true;
   }
 
   if (WORKSPACE_PATHS.has(path)) {
@@ -502,9 +525,14 @@ export async function handleApi(
   return true;
 }
 
-function createMiddleware(store: ProviderStore, skillsDir: string, workspace: WorkspaceSession): Connect.NextHandleFunction {
+function createMiddleware(
+  store: ProviderStore,
+  skillsDir: string,
+  workspace: WorkspaceSession,
+  configDir: string,
+): Connect.NextHandleFunction {
   return (req, res, next) => {
-    void handleApi(req, res, store, skillsDir, defaultUserSkillsDir(), workspace)
+    void handleApi(req, res, store, skillsDir, defaultUserSkillsDir(), workspace, configDir)
       .then((handled) => {
         if (!handled) next();
       })
@@ -515,15 +543,16 @@ function createMiddleware(store: ProviderStore, skillsDir: string, workspace: Wo
 }
 
 export function deepseekPlugin(fileEnv: Record<string, string>, skillsDir = repoSkillsDir()): Plugin {
-  const store = createProviderStore(fileEnv, undefined, { dataDir: fileEnv.AWB_CONFIG_DIR?.trim() || defaultConfigDir() });
+  const configDir = fileEnv.AWB_CONFIG_DIR?.trim() || defaultConfigDir();
+  const store = createProviderStore(fileEnv, undefined, { dataDir: configDir });
   const workspace = new WorkspaceSession(fileEnv.AWB_WORKSPACE_DIR);
   return {
     name: "awb-deepseek",
     configureServer(server) {
-      server.middlewares.use(createMiddleware(store, skillsDir, workspace));
+      server.middlewares.use(createMiddleware(store, skillsDir, workspace, configDir));
     },
     configurePreviewServer(server) {
-      server.middlewares.use(createMiddleware(store, skillsDir, workspace));
+      server.middlewares.use(createMiddleware(store, skillsDir, workspace, configDir));
     },
   };
 }

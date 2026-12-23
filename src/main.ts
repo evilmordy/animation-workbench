@@ -16,7 +16,6 @@ import {
   moveBreakpoint,
   moveCue,
   removeCue,
-  setCode,
   setDuration,
   setDurationAuto,
   addScene,
@@ -36,11 +35,21 @@ import {
   resolveSceneAt,
   sceneTimeOffsets,
 } from "./subtitles";
-import { createCodeHistory, createSaveState, shouldWarnBeforeLeave, type CodeSnapshot } from "./editor-state";
+import {
+  createCodeHistory,
+  createSaveState,
+  restoreProjectSnapshot,
+  shouldWarnBeforeLeave,
+  snapshotProject,
+  type CodeSnapshot,
+} from "./editor-state";
+import { formatMultiSceneCode } from "./scene-edit";
 import { buildFilmHtml } from "./export";
 import { exportProjectMp4 } from "./mp4-export";
 import type { TtsProviderInfo } from "./api";
 import {
+  restoreProjectNarration,
+  saveNarrationToDisk,
   synthesizeProjectNarration,
   toExportAudioClips,
   TtsAudioPlayer,
@@ -221,6 +230,8 @@ let modelLabel = "";
 let apiUnreachable = false;
 let timeline!: TimelineUi;
 let filmRun!: FilmRun;
+/** 多幕断点 / 片段局部修改进行中时，Agent 读取的「当前代码」是目标幕而不是整片。 */
+let sceneEditTarget: { code: string; durationMs: number } | null = null;
 let inspector!: Inspector;
 let revision = 0;
 let lastFilm = "";
@@ -313,7 +324,12 @@ const modelPanel = mountModelPanel(
   {
     onCatalog: (next) => {
       modelPicker.setCatalog(next);
+      const previousTts = activeTts;
       activeTts = next.ttsProviders.find((item) => item.id === next.activeTtsId) ?? null;
+      if (activeTts && previousTts && previousTts.id !== activeTts.id) ttsPlayer.clear();
+      if (activeTts && (!previousTts || previousTts.id !== activeTts.id || !ttsPlayer.hasClips())) {
+        void hydrateNarrationFromDisk();
+      }
       if (!activeTts) {
         if (ttsAbort) {
           ttsAbort.abort();
@@ -432,6 +448,7 @@ function adoptProject(next: Project) {
   paintSaveState();
   inspector.resetPromptCache();
   syncProject();
+  void hydrateNarrationFromDisk();
 }
 
 function fitFrame() {
@@ -538,6 +555,26 @@ function syncPlayhead() {
   ttsPlayer.sync(playheadMs, playing);
 }
 
+let narrationHydrateToken = 0;
+
+/**
+ * 从磁盘配音缓存恢复预览与导出用的旁白音轨（不调用 TTS 接口）。
+ * 只恢复文本与当前 TTS 配置都匹配、且磁盘上存在的句子。
+ */
+async function hydrateNarrationFromDisk() {
+  const token = ++narrationHydrateToken;
+  const provider = activeTts;
+  const subs = project.subtitles ?? [];
+  if (!provider || !subs.some((line) => line.text.trim().length > 0)) return;
+  if (ttsBusy) return;
+  const clips = await restoreProjectNarration(project, provider);
+  if (token !== narrationHydrateToken || ttsBusy || activeTts !== provider) return;
+  if (clips.length === 0) return;
+  ttsPlayer.setClips(clips);
+  ttsPlayer.setRate(previewRate);
+  paintTtsControls();
+}
+
 function paintTtsControls() {
   const subs = (project.subtitles ?? []).filter((line) => line.text.trim().length > 0);
   const hasSubs = subs.length > 0;
@@ -592,7 +629,9 @@ async function runTtsNarration(options: { auto?: boolean } = {}) {
       },
     });
     if (ttsAbort !== controller || controller.signal.aborted) return;
+    pushCodeHistory();
     project = res.project;
+    void saveNarrationToDisk(provider, res.clips);
     ttsPlayer.setClips(res.clips);
     ttsPlayer.setRate(previewRate);
     persist();
@@ -660,6 +699,7 @@ function paintLongFilmControls() {
       del.textContent = "×";
       del.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        pushCodeHistory();
         project = removeScene(project, entry.scene.id);
         persist();
         syncProject();
@@ -697,6 +737,7 @@ function paintLongFilmControls() {
       del.textContent = "×";
       del.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        pushCodeHistory();
         project = setSubtitles(project, subs.filter((s) => s.id !== line.id));
         persist();
         syncProject();
@@ -713,7 +754,8 @@ function paintLongFilmControls() {
       input.value = line.text;
       input.addEventListener("change", () => {
         const text = input.value.trim();
-        if (!text) return;
+        if (!text || text === line.text.trim()) return;
+        pushCodeHistory();
         project = setSubtitles(
           project,
           (project.subtitles ?? []).map((s) => (s.id === line.id ? { ...s, text } : s)),
@@ -1092,6 +1134,17 @@ function paintUndoButton() {
 
 /** 复制成片代码到剪贴板：clipboard API 失败时降级 textarea 选中 copy。 */
 async function copyFilmCode() {
+  const scenes = project.scenes ?? [];
+  if (scenes.length > 0) {
+    if (!scenes.some((scene) => scene.code.trim().length > 0)) {
+      setStatus(NO_FILM_CODE_MESSAGE, "error");
+      return;
+    }
+    const copied = await writeClipboardText(formatMultiSceneCode(scenes));
+    if (copied) setStatus("已复制全部 " + scenes.length + " 幕代码", "ok");
+    else setStatus(copyCodeStatus(false).message, "error");
+    return;
+  }
   if (!hasFilmCode(project.code)) {
     setStatus(NO_FILM_CODE_MESSAGE, "error");
     return;
@@ -1102,19 +1155,21 @@ async function copyFilmCode() {
 }
 
 function currentCodeSnapshot(): CodeSnapshot {
-  return { code: project.code, cues: project.cues };
+  return snapshotProject(project);
 }
 
 function restoreCodeSnapshot(snapshot: CodeSnapshot) {
-  project = setCode(project, snapshot.code);
-  project = { ...project, cues: snapshot.cues.map((cue) => ({ ...cue })) };
+  project = restoreProjectSnapshot(project, snapshot);
   if (cueId && !project.cues.some((cue) => cue.id === cueId)) cueId = null;
+  if (breakpointId && !project.breakpoints.some((item) => item.id === breakpointId)) breakpointId = null;
+  if (clipId && !project.clips.some((item) => item.id === clipId)) clipId = null;
+  playheadMs = Math.min(Math.max(0, playheadMs), project.durationMs);
   persist();
   syncProject();
 }
 
 function pushCodeHistory() {
-  codeHistory.push({ code: project.code, cues: project.cues });
+  codeHistory.push(snapshotProject(project));
   paintUndoButton();
 }
 
@@ -1126,6 +1181,7 @@ function undoLastCode() {
     return;
   }
   restoreCodeSnapshot(snapshot);
+  void hydrateNarrationFromDisk();
   setStatus("已撤销上一步", "info");
   paintUndoButton();
 }
@@ -1138,6 +1194,7 @@ function redoLastCode() {
     return;
   }
   restoreCodeSnapshot(snapshot);
+  void hydrateNarrationFromDisk();
   setStatus("已重做上一步", "info");
   paintUndoButton();
 }
@@ -1177,6 +1234,15 @@ filmRun = createFilmRun({
   syncProject,
   paintInspector,
   pushCodeHistory,
+  setSceneEditTarget: (target) => {
+    sceneEditTarget = target;
+  },
+  revealTime: (timeMs) => {
+    stopPlaying();
+    playheadMs = Math.min(Math.max(0, timeMs), project.durationMs);
+    syncPlayhead();
+    paintLongFilmControls();
+  },
   startPendingWatch,
   stopPendingWatch,
   selectBreakpoint,
@@ -1201,8 +1267,8 @@ filmRun = createFilmRun({
     previewErrors,
     listSkills: fetchSkills,
     readSkill,
-    currentCode: () => project.code,
-    durationMs: () => project.durationMs,
+    currentCode: () => sceneEditTarget?.code ?? project.code,
+    durationMs: () => sceneEditTarget?.durationMs ?? project.durationMs,
   },
 });
 

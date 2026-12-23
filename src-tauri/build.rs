@@ -16,6 +16,8 @@ fn main() {
             "clear_tts_key",
             "test_tts_provider",
             "synthesize_tts",
+            "save_tts_cache",
+            "load_tts_cache",
             "save_search_provider",
             "activate_search_provider",
             "delete_search_provider",

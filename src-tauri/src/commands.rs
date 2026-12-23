@@ -951,7 +951,7 @@ fn spawn_open(path: &Path) -> Result<(), CommandError> {
     }
 }
 
-fn encode_base64(bytes: &[u8]) -> String {
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
     let mut index = 0;
@@ -1692,6 +1692,62 @@ pub fn import_workspace_bytes(
         file_kind: Some(kind.to_string()),
         size_bytes: Some(dest_meta.len()),
     })
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsCacheSaveInput {
+    pub hash: String,
+    pub format: String,
+    #[serde(default)]
+    pub mime_type: String,
+    pub duration_ms: u64,
+    pub audio_base64: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct TtsCacheLoadInput {
+    pub hashes: Vec<String>,
+}
+
+/// 配音缓存目录：打开了工作区就放在工作区里（跟着项目走），否则放在应用数据目录。
+fn tts_cache_base(app: &tauri::AppHandle, session: &Session) -> Result<PathBuf, CommandError> {
+    if let Some(dir) = lock(&session.workspace_dir).clone() {
+        if dir.is_dir() {
+            return Ok(dir);
+        }
+    }
+    app_dir(app)
+}
+
+#[tauri::command]
+pub fn save_tts_cache(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: TtsCacheSaveInput,
+) -> Result<(), CommandError> {
+    let base = tts_cache_base(&app, &session)?;
+    let bytes = crate::mp4::decode_base64(input.audio_base64.trim())
+        .map_err(|_| CommandError::new("配音缓存写入失败", "bad_audio"))?;
+    crate::tts_cache::save_clip(
+        &base,
+        &input.hash,
+        &input.format,
+        &input.mime_type,
+        input.duration_ms,
+        &bytes,
+    )
+    .map_err(|code| CommandError::new("配音缓存写入失败", code))
+}
+
+#[tauri::command]
+pub fn load_tts_cache(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    input: TtsCacheLoadInput,
+) -> Result<Vec<crate::tts_cache::TtsCacheClip>, CommandError> {
+    let base = tts_cache_base(&app, &session)?;
+    Ok(crate::tts_cache::load_clips(&base, &input.hashes))
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 // 编辑器轻量状态机：保存状态、撤销/重做栈、生成任务运行态。
 import { abortFilmRequest } from "./api";
-import type { Cue } from "./types";
+import type { Cue, Project, ProjectScene, SubtitleLine } from "./types";
 
 export type SaveLabel = "" | "未保存" | "已保存";
 
@@ -39,10 +39,39 @@ export function shouldWarnBeforeLeave(label: SaveLabel): boolean {
   return label === "未保存";
 }
 
+/** 撤销/重做快照：完整的成片编辑状态（多幕时 code 为空，真正的内容在 scenes / subtitles）。 */
 export type CodeSnapshot = {
   code: string;
   cues: Cue[];
+  scenes?: ProjectScene[];
+  subtitles?: SubtitleLine[];
+  durationMs?: number;
 };
+
+export function snapshotProject(project: Project): CodeSnapshot {
+  return {
+    code: project.code,
+    cues: project.cues,
+    ...(project.scenes ? { scenes: project.scenes } : {}),
+    ...(project.subtitles ? { subtitles: project.subtitles } : {}),
+    durationMs: project.durationMs,
+  };
+}
+
+/** 把快照写回项目：恢复 code / cues / scenes / subtitles / durationMs，其余字段（断点、片段、技能等）保持当前值。 */
+export function restoreProjectSnapshot(project: Project, snapshot: CodeSnapshot): Project {
+  const next: Project = {
+    ...project,
+    code: snapshot.code,
+    cues: snapshot.cues.map((cue) => ({ ...cue })),
+  };
+  if (snapshot.scenes && snapshot.scenes.length > 0) next.scenes = snapshot.scenes.map((scene) => ({ ...scene }));
+  else delete next.scenes;
+  if (snapshot.subtitles) next.subtitles = snapshot.subtitles.map((line) => ({ ...line }));
+  else delete next.subtitles;
+  if (typeof snapshot.durationMs === "number") next.durationMs = snapshot.durationMs;
+  return next;
+}
 
 export type CodeHistory = {
   push: (snapshot: CodeSnapshot) => void;
@@ -57,6 +86,9 @@ function cloneSnapshot(snapshot: CodeSnapshot): CodeSnapshot {
   return {
     code: snapshot.code,
     cues: snapshot.cues.map((cue) => ({ id: cue.id, timeMs: cue.timeMs, title: cue.title })),
+    ...(snapshot.scenes ? { scenes: snapshot.scenes.map((scene) => ({ ...scene })) } : {}),
+    ...(snapshot.subtitles ? { subtitles: snapshot.subtitles.map((line) => ({ ...line })) } : {}),
+    ...(typeof snapshot.durationMs === "number" ? { durationMs: snapshot.durationMs } : {}),
   };
 }
 
