@@ -2,11 +2,21 @@
 
 桌面端 **HTML5 科普与教学动画工作台**（仓库 `animation-workbench`）。用 HTML / SVG 与 [anime.js](https://animejs.com/) 4 编写矢量动画，结合工作区本地资料（`@` 引用）、AI 辅助编写多幕代码、TTS 旁白与字幕对齐、交互式预览与编辑，在本机渲染导出 1080p MP4。支持单文件短片和多幕长片（最长 60 分钟），可导出 MP4、离线 `film.html` 和 `.srt` 字幕。动画库**禁止 GSAP**。代理约束见根目录 [`AGENTS.md`](./AGENTS.md)。
 
-当前版本 `1.2.2`。
+当前版本 `1.2.3`。
 
 - 官网：<https://evilmordy.github.io/animation-workbench/>
 - 文档（快速上手 / 下载与环境准备 / 模型、TTS 与联网搜索配置）：<https://evilmordy.github.io/animation-workbench/docs.html>
 - 下载最新安装包：<https://github.com/evilmordy/animation-workbench/releases/latest>
+
+## v1.2.3 更新
+
+v1.2.3 紧急修复长动画导出的两个问题：MP4 画面挤在左上角，以及超过 2 分钟的长片运行 / 导出时软件卡死。已在 Linux 桌面版用 135 秒（6 幕、4050 帧）长片实测导出通过。
+
+- **MP4 全幅画面**：修复 WebKit 内核（Linux WebKitGTK / macOS WKWebView）下导出的 MP4 画面挤在左上角、其余区域全黑的问题。光栅化改为 1:1 的 `foreignObject`（1920×1080），再用 CSS `transform:scale(2)` 放大 960×540 舞台，画面铺满整幅 1920×1080。
+- **长片导出不再卡死**：限制 MP4 导出并发（最多 2 路渲染、每批 8 帧、每路 1 个 Web Worker、最多 2 帧在途 `ImageBitmap`），每 4 帧让出主线程，并及时释放解码后的图像缓存，超过 2 分钟的长片导出时内存可控、界面可响应。
+- **后端不阻塞**：`export_mp4_*` 命令改走 `spawn_blocking`，并由后台线程持续排空 `ffmpeg` 的 stderr（最多保留 64KB），避免长时间编码时异步线程被占满或管道写满导致死锁。
+- **动画实例回收**：切换幕和关闭渲染会话时暂停并取消旧的 `anime.js` 实例，避免长时间使用后累积。
+- **多幕时长校验**：多幕项目 `project.json` 的总时长上限与前端对齐为 3600 秒（单幕仍为 180 秒），超过 3 分钟的多幕长片可以正常保存和打开。
 
 ## v1.2.2 更新
 
