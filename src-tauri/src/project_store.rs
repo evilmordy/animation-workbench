@@ -117,7 +117,18 @@ pub fn read_optional(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
+/// 通用原子 JSON 写入：校验大小上限与合法 JSON 语法，适用于 providers.json 等非项目配置。
 pub fn write_json_atomic(path: &Path, content: &str) -> io::Result<()> {
+    if content.len() > MAX_PROJECT_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "too large"));
+    }
+    serde_json::from_str::<serde_json::Value>(content)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid json"))?;
+    write_bytes_atomic(path, content.as_bytes())
+}
+
+/// 项目文件专用原子写入：严格走 `validate_project_json` 校验，只用于 `project.json`。
+pub fn write_project_json_atomic(path: &Path, content: &str) -> io::Result<()> {
     if content.len() > MAX_PROJECT_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "too large"));
     }
@@ -316,6 +327,7 @@ mod tests {
         push_recent_workspace, read_last_workspace, read_optional, read_recent_workspaces,
         is_openable_workspace_file, remove_file_if_exists, remove_recent_workspace,
         resolve_under_root, validate_project_json, write_json_atomic, write_last_workspace,
+        write_project_json_atomic,
     };
     use std::fs;
     use std::path::Path;
@@ -346,23 +358,32 @@ mod tests {
         let dir = scratch();
         let path = autosave_path(&dir);
         assert_eq!(read_optional(&path).expect("missing"), None);
-        write_json_atomic(&path, r#"{"version":2,"durationMs":12000}"#).expect("write");
+        write_project_json_atomic(&path, r#"{"version":2,"durationMs":12000}"#).expect("write");
         assert_eq!(
             read_optional(&path).expect("read").as_deref(),
             Some(r#"{"version":2,"durationMs":12000}"#)
         );
-        assert!(write_json_atomic(&path, "[]").is_err());
-        assert!(write_json_atomic(&path, "not json").is_err());
-        assert!(write_json_atomic(&path, r#"{"ok":true}"#).is_err());
+        assert!(write_project_json_atomic(&path, "[]").is_err());
+        assert!(write_project_json_atomic(&path, "not json").is_err());
+        assert!(write_project_json_atomic(&path, r#"{"ok":true}"#).is_err());
+        assert!(write_project_json_atomic(&path, r#"{"version":1}"#).is_err());
         assert!(parse_project_json(r#"{"version":2,"durationMs":12000}"#).is_ok());
+        // 通用 JSON 写入允许非项目配置（如 version: 1 的 providers.json），但仍拒绝非法 JSON
+        let cfg_path = dir.join("providers.json");
+        write_json_atomic(&cfg_path, r#"{"version":1,"providers":[]}"#).expect("generic json");
+        assert_eq!(
+            read_optional(&cfg_path).expect("generic read").as_deref(),
+            Some(r#"{"version":1,"providers":[]}"#)
+        );
+        assert!(write_json_atomic(&cfg_path, "not json").is_err());
         remove_file_if_exists(&path).expect("remove");
         assert_eq!(read_optional(&path).expect("gone"), None);
         remove_file_if_exists(&path).expect("remove missing");
         let legacy = r#"{"version":2,"durationMs":12000,"prompt":"","code":"","cues":[],"breakpoints":[]}"#;
-        write_json_atomic(&path, legacy).expect("legacy");
+        write_project_json_atomic(&path, legacy).expect("legacy");
         assert_eq!(read_optional(&path).expect("legacy read").as_deref(), Some(legacy));
         let with_skills = r#"{"version":2,"durationMs":12000,"skills":["clean-diagram"]}"#;
-        write_json_atomic(&path, with_skills).expect("skills");
+        write_project_json_atomic(&path, with_skills).expect("skills");
         assert_eq!(
             read_optional(&path).expect("skills read").as_deref(),
             Some(with_skills)

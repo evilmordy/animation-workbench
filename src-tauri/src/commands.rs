@@ -29,6 +29,8 @@ pub struct Session {
     providers: Mutex<()>,
     /// 桌面端生成取消标志。true 时 complete_until 提前返回「已取消」。
     generate_cancel: Arc<AtomicBool>,
+    /// 原生模态文件/目录选择框互斥锁，避免并发弹窗在 Linux GTK3 下重入卡死。
+    dialog_open: AtomicBool,
     mp4: Mutex<Mp4Manager>,
 }
 
@@ -41,9 +43,26 @@ impl Default for Session {
             pending_workspace: Mutex::new(None),
             providers: Mutex::new(()),
             generate_cancel: Arc::new(AtomicBool::new(false)),
+            dialog_open: AtomicBool::new(false),
             mp4: Mutex::new(Mp4Manager::default()),
         }
     }
+}
+
+struct DialogGuard<'a>(&'a AtomicBool);
+
+impl Drop for DialogGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn acquire_dialog(session: &Session) -> Option<DialogGuard<'_>> {
+    session
+        .dialog_open
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| DialogGuard(&session.dialog_open))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -670,16 +689,26 @@ fn with_parent(
     builder
 }
 
-/// Blocking dialog helpers must run off the GTK/WebView main thread.
-/// Call them only from `async` Tauri commands (worker task), never sync ones.
-fn pick_folder(app: &tauri::AppHandle, title: &str) -> Option<FilePath> {
+/// 非阻塞原生弹窗辅助函数：通过回调 + oneshot 挂起 async 任务，
+/// 不占用 Tokio worker 线程，并由 `acquire_dialog` 保证同一时间只开一个原生模态框。
+async fn pick_folder(app: &tauri::AppHandle, session: &Session, title: &str) -> Option<FilePath> {
+    let _guard = acquire_dialog(session)?;
     let builder = with_parent(app, app.dialog().file().set_title(title));
-    builder.blocking_pick_folder()
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.pick_folder(move |picked| {
+        let _ = tx.send(picked);
+    });
+    rx.await.ok().flatten()
 }
 
-fn pick_file(app: &tauri::AppHandle, title: &str) -> Option<FilePath> {
+async fn pick_file(app: &tauri::AppHandle, session: &Session, title: &str) -> Option<FilePath> {
+    let _guard = acquire_dialog(session)?;
     let builder = with_parent(app, app.dialog().file().set_title(title));
-    builder.blocking_pick_file()
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.pick_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    rx.await.ok().flatten()
 }
 
 fn safe_import_name(name: &str) -> String {
@@ -725,7 +754,8 @@ fn unique_import_path(root: &Path, name: &str) -> PathBuf {
     root.join(format!("{stem}-copy{ext}"))
 }
 
-fn pick_save_html(app: &tauri::AppHandle) -> Option<FilePath> {
+async fn pick_save_html(app: &tauri::AppHandle, session: &Session) -> Option<FilePath> {
+    let _guard = acquire_dialog(session)?;
     let builder = with_parent(
         app,
         app.dialog()
@@ -734,10 +764,15 @@ fn pick_save_html(app: &tauri::AppHandle) -> Option<FilePath> {
             .set_file_name(EXPORT_FILE)
             .set_title("导出成片"),
     );
-    builder.blocking_save_file()
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    rx.await.ok().flatten()
 }
 
-fn pick_save_mp4(app: &tauri::AppHandle) -> Option<FilePath> {
+async fn pick_save_mp4(app: &tauri::AppHandle, session: &Session) -> Option<FilePath> {
+    let _guard = acquire_dialog(session)?;
     let builder = with_parent(
         app,
         app.dialog()
@@ -746,7 +781,11 @@ fn pick_save_mp4(app: &tauri::AppHandle) -> Option<FilePath> {
             .set_file_name(EXPORT_MP4_FILE)
             .set_title("导出 MP4"),
     );
-    builder.blocking_save_file()
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    rx.await.ok().flatten()
 }
 
 fn project_path_in(dir: &Path) -> PathBuf {
@@ -768,7 +807,7 @@ fn clear_workspace(session: &Session) {
 
 fn write_project(session: &Session, dir: PathBuf, content: &str) -> Result<(), CommandError> {
     let path = project_path_in(&dir);
-    project_store::write_json_atomic(&path, content)
+    project_store::write_project_json_atomic(&path, content)
         .map_err(|_| CommandError::new("无法保存", "io"))?;
     set_workspace(session, dir);
     Ok(())
@@ -992,11 +1031,11 @@ pub fn autosave_project(
 ) -> Result<(), CommandError> {
     ensure_json(&content)?;
     let path = autosave_path(&app_dir(&app)?);
-    project_store::write_json_atomic(&path, &content)
+    project_store::write_project_json_atomic(&path, &content)
         .map_err(|_| CommandError::new("无法保存", "io"))?;
     // 已打开工作区时同步写入目录内 project.json，启动恢复才能读到最新改动。
     if let Some(dir) = lock(&session.workspace_dir).clone() {
-        project_store::write_json_atomic(&project_path_in(&dir), &content)
+        project_store::write_project_json_atomic(&project_path_in(&dir), &content)
             .map_err(|_| CommandError::new("无法保存到工作区", "io"))?;
         remember_workspace(&app, &dir);
     }
@@ -1050,7 +1089,7 @@ pub async fn open_project(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
 ) -> Result<Option<String>, CommandError> {
-    let Some(folder) = pick_folder(&app, "打开工作区") else {
+    let Some(folder) = pick_folder(&app, &session, "打开工作区").await else {
         return Ok(None);
     };
     let dir = file_path(folder, "无法打开")?;
@@ -1225,7 +1264,7 @@ async fn save_workspace_with_dialog(
     session: &Session,
     content: &str,
 ) -> Result<bool, CommandError> {
-    let Some(folder) = pick_folder(app, "另存为工作区") else {
+    let Some(folder) = pick_folder(app, session, "另存为工作区").await else {
         return Ok(false);
     };
     let dir = file_path(folder, "无法保存")?;
@@ -1258,7 +1297,7 @@ pub async fn export_film_html(
             .map_err(|_| CommandError::new("无法导出", "io"))?;
         return Ok(Some(path.display().to_string()));
     }
-    let Some(file) = pick_save_html(&app) else {
+    let Some(file) = pick_save_html(&app, &session).await else {
         return Ok(None);
     };
     let path = file_path(file, "无法导出")?;
@@ -1285,10 +1324,11 @@ pub async fn export_mp4_start(
     format: Option<String>,
 ) -> Result<Option<Mp4SessionStart>, CommandError> {
     let parsed_format = crate::mp4::FrameFormat::parse(format.as_deref())?;
-    let out_path = if let Some(dir) = lock(&session.workspace_dir).clone() {
+    let workspace_dir = lock(&session.workspace_dir).clone();
+    let out_path = if let Some(dir) = workspace_dir {
         dir.join(EXPORT_MP4_FILE)
     } else {
-        let Some(file) = pick_save_mp4(&app) else {
+        let Some(file) = pick_save_mp4(&app, &session).await else {
             return Ok(None);
         };
         file_path(file, "无法导出 MP4")?
@@ -1619,7 +1659,7 @@ pub async fn import_workspace_file(
     if !root.is_dir() {
         return Err(CommandError::new("工作区已失效", "missing_workspace"));
     }
-    let Some(picked) = pick_file(&app, "导入到工作区") else {
+    let Some(picked) = pick_file(&app, &session, "导入到工作区").await else {
         return Ok(None);
     };
     let source = file_path(picked, "无法导入")?;
@@ -1830,4 +1870,25 @@ pub fn open_release_page(url: String) -> Result<(), CommandError> {
         return Err(CommandError::new("链接不允许打开", "bad_request"));
     }
     spawn_open(Path::new(&url))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_guard_blocks_reentrant_dialogs_and_releases_on_drop() {
+        let session = Session::default();
+        let first = acquire_dialog(&session);
+        assert!(first.is_some(), "first dialog acquisition must succeed");
+        assert!(
+            acquire_dialog(&session).is_none(),
+            "concurrent dialog acquisition must be rejected while first is active"
+        );
+        drop(first);
+        assert!(
+            acquire_dialog(&session).is_some(),
+            "dialog acquisition must succeed again after previous guard drops"
+        );
+    }
 }

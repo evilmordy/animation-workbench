@@ -404,4 +404,39 @@ const provider: TtsProviderInfo = {
   }
 }
 
+// ---- 桌面端回归：style-src 不被 Tauri 自动注入 hash 覆盖，预览字幕与开关正常 ----
+{
+  const conf = JSON.parse(readFileSync(path.join(process.cwd(), "src-tauri/tauri.conf.json"), "utf8")) as {
+    app: { security: { csp: string; dangerousDisableAssetCspModification?: string[] | boolean } };
+  };
+  const csp = conf.app.security.csp;
+  const styleDirective = csp.split(";").map((d) => d.trim()).find((d) => d.split(/\s+/)[0] === "style-src") ?? "";
+  assert(styleDirective.split(/\s+/).includes("'unsafe-inline'"), "CSP style-src includes 'unsafe-inline': " + csp);
+  const disabled = conf.app.security.dangerousDisableAssetCspModification;
+  assert(
+    Array.isArray(disabled) && disabled.includes("style-src") && !disabled.includes("script-src"),
+    "Tauri must disable asset CSP hash injection for style-src only so Shadow DOM <style> works: " + JSON.stringify(disabled),
+  );
+
+  const { getActiveSubtitle } = await import("../src/subtitles");
+  const { setShowSubtitles } = await import("../src/model");
+  const proj = multiProject();
+  assert(getActiveSubtitle(proj.subtitles, 800)?.text === "第一句", "subtitle cue 1 active at 800ms");
+  assert(getActiveSubtitle(proj.subtitles, 10_800)?.text === "第二句", "subtitle cue 2 active at 10800ms");
+  assert(getActiveSubtitle(proj.subtitles, 5_000) === null, "no subtitle active in gap at 5000ms");
+  const hidden = setShowSubtitles(proj, false);
+  assert(hidden.showSubtitles === false, "subtitle toggle OFF sets showSubtitles=false");
+  const shown = setShowSubtitles(hidden, true);
+  assert(shown.showSubtitles === true, "subtitle toggle ON restores showSubtitles=true");
+}
+
+// ---- 桌面端回归：原生弹窗不使用 blocking_* 阻塞 Tokio 线程 ----
+{
+  const commandsRs = readFileSync(path.join(process.cwd(), "src-tauri/src/commands.rs"), "utf8");
+  assert(!commandsRs.includes("blocking_pick_folder"), "commands.rs must not call blocking_pick_folder");
+  assert(!commandsRs.includes("blocking_pick_file"), "commands.rs must not call blocking_pick_file");
+  assert(!commandsRs.includes("blocking_save_file"), "commands.rs must not call blocking_save_file");
+  assert(commandsRs.includes("acquire_dialog"), "commands.rs must guard native dialogs against re-entrancy");
+}
+
 console.log("p0-check ok");

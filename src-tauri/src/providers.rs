@@ -1367,4 +1367,46 @@ mod tests {
         let serialized = serde_json::to_string(&pub_view).unwrap();
         assert!(!serialized.contains("sk-top-secret-key-999"));
     }
+
+    #[test]
+    fn store_and_load_catalog_round_trip_on_disk() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("awb-providers-{nanos}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("providers.json");
+
+        let mut catalog = default_catalog();
+        catalog.providers.push(Provider {
+            id: "mock-llm".to_string(),
+            name: "Mock LLM".to_string(),
+            base_url: "http://127.0.0.1:9999/v1".to_string(),
+            model: "mock-chat".to_string(),
+            models: vec!["mock-chat".to_string()],
+        });
+        catalog.active_id = "mock-llm".to_string();
+        catalog.tts_providers.push(crate::tts::TtsProvider {
+            id: "mock-tts".to_string(),
+            name: "Mock TTS".to_string(),
+            base_url: "http://127.0.0.1:9999/v1".to_string(),
+            model: "mock-tts".to_string(),
+            voice: "alloy".to_string(),
+            speed: 1.0,
+            response_format: "wav".to_string(),
+        });
+        catalog.active_tts_id = "mock-tts".to_string();
+
+        store_catalog(&path, &catalog).expect("store_catalog must persist providers.json");
+        assert!(path.is_file(), "providers.json should exist on disk");
+
+        let reloaded = load_catalog(&path);
+        assert_eq!(reloaded.active_id, "mock-llm");
+        assert!(reloaded.providers.iter().any(|p| p.id == "mock-llm" && p.name == "Mock LLM"));
+        assert_eq!(reloaded.active_tts_id, "mock-tts");
+        assert!(reloaded.tts_providers.iter().any(|p| p.id == "mock-tts" && p.name == "Mock TTS"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

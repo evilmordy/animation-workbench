@@ -1597,10 +1597,13 @@ async function onOpenRecentWorkspace(path: string) {
   }
 }
 
+let desktopDialogBusy = false;
+
 async function onOpenProject() {
-  if (!desktop || openButton.disabled) return;
-  await flushDesktopSave();
+  if (!desktop || openButton.disabled || desktopDialogBusy) return;
+  desktopDialogBusy = true;
   try {
+    await flushDesktopSave();
     const opened = await openDesktopFile();
     if (!opened) return;
     adoptProject(opened);
@@ -1610,14 +1613,17 @@ async function onOpenProject() {
     setStatus(workspace.path() ? `已打开工作区：${workspace.path()}` : "已打开", "ok");
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法打开", "error");
+  } finally {
+    desktopDialogBusy = false;
   }
 }
 
 async function onSaveProject(saveAs: boolean) {
   const button = saveAs ? saveAsButton : saveButton;
-  if (!desktop || button.disabled) return;
-  await flushDesktopSave();
+  if (!desktop || button.disabled || desktopDialogBusy) return;
+  desktopDialogBusy = true;
   try {
+    await flushDesktopSave();
     const version = saveState.version();
     const saved = await saveDesktopFile(project, saveAs);
     if (saved) {
@@ -1628,6 +1634,8 @@ async function onSaveProject(saveAs: boolean) {
     }
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法保存", "error");
+  } finally {
+    desktopDialogBusy = false;
   }
 }
 
@@ -1808,8 +1816,10 @@ async function onExportFilm() {
     setStatus("已导出 HTML 归档（film.html）", "ok");
     return;
   }
-  await flushDesktopSave();
+  if (desktopDialogBusy) return;
+  desktopDialogBusy = true;
   try {
+    await flushDesktopSave();
     const path = await exportDesktopFilm(html);
     if (path) {
       workspace.setRelDir("");
@@ -1820,6 +1830,8 @@ async function onExportFilm() {
     }
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法导出", "error");
+  } finally {
+    desktopDialogBusy = false;
   }
 }
 
