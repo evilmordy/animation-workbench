@@ -81,7 +81,7 @@ export function runFilm(
   return {
     seek: (ms: number) => {
       const time = Math.max(0, Math.min(duration, ms));
-      for (const item of created) item.seek(time, true);
+      for (const item of created) item.seek(time, false);
     },
     dispose: () => {
       for (const item of created) {

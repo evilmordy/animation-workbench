@@ -518,4 +518,40 @@ const provider: TtsProviderInfo = {
   assert(!svg1x.includes("transform:scale("), "1x SVG does not wrap unnecessary scale transform");
 }
 
+// 回归：seek 时不能静音回调（muteCallbacks=false），确保 anime.js onUpdate 驱动的动态 SVG/数值更新生效
+{
+  const { runFilm } = await import("../src/stage-runtime");
+  const { buildFilmHtml } = await import("../src/export");
+  let updates = 0;
+  let lastVal = -1;
+  const fakeRoot = { record(v: number) { updates += 1; lastVal = v; } } as unknown as HTMLElement;
+  const film = runFilm(
+    fakeRoot,
+    2000,
+    `
+      const tl = createTimeline({ autoplay: false });
+      const st = { v: 0 };
+      tl.add(st, { v: [0, 100], duration: 1000, ease: "linear", onUpdate: () => root.record(st.v) }, 0);
+      return tl;
+    `,
+  );
+  film.seek(500);
+  assert(updates > 0 && Math.abs(lastVal - 50) < 1, `runFilm.seek must trigger onUpdate (updates=${updates}, lastVal=${lastVal})`);
+  film.dispose();
+
+  const html = buildFilmHtml({
+    version: 2,
+    durationMs: 1000,
+    durationAuto: false,
+    prompt: "",
+    code: "return createTimeline({ autoplay: false });",
+    cues: [],
+    breakpoints: [],
+    clips: [],
+    skills: [],
+  });
+  assert(html.includes("item.seek(time, false)"), "exported HTML must seek with muteCallbacks=false");
+  assert(!html.includes("item.seek(time, true)"), "exported HTML must not mute anime.js callbacks on seek");
+}
+
 console.log("p0-check ok");

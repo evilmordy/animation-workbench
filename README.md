@@ -2,11 +2,19 @@
 
 桌面端 **HTML5 科普与教学动画工作台**（仓库 `animation-workbench`）。用 HTML / SVG 与 [anime.js](https://animejs.com/) 4 编写矢量动画，结合工作区本地资料（`@` 引用）、AI 辅助编写多幕代码、TTS 旁白与字幕对齐、交互式预览与编辑，在本机渲染导出 1080p MP4。支持单文件短片和多幕长片（最长 60 分钟），可导出 MP4、离线 `film.html` 和 `.srt` 字幕。动画库**禁止 GSAP**。代理约束见根目录 [`AGENTS.md`](./AGENTS.md)。
 
-当前版本 `1.2.3`。
+当前版本 `1.2.4`。
 
 - 官网：<https://evilmordy.github.io/animation-workbench/>
 - 文档（快速上手 / 下载与环境准备 / 模型、TTS 与联网搜索配置）：<https://evilmordy.github.io/animation-workbench/docs.html>
 - 下载最新安装包：<https://github.com/evilmordy/animation-workbench/releases/latest>
+
+## v1.2.4 更新
+
+v1.2.4 修复 Linux NVIDIA 显卡上播放约 31 秒后窗口卡死的问题，恢复 `anime.js` 的 `onUpdate` 动态更新，并补上 Windows / macOS 的使用兜底。
+
+- **Linux NVIDIA 卡死修复**：NVIDIA 驱动 + WebKitGTK 的 DMA-BUF 渲染路径会每帧泄漏一个 `anon_inode:sync_file` 文件句柄，桌面默认上限 1024 个时约 31 秒耗尽，WebKit 报「打开的文件过多」，窗口卡死、鼠标无响应，导出 MP4 也会中途卡住。现在 Linux 下默认设置 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 改走共享内存渲染（用户显式设置该变量时不覆盖，可用 `=0` 恢复），已在 NVIDIA RTX 4060 上实测连播和导出通过。
+- **恢复 `onUpdate` 回调**：预览、导出 MP4 和导出的离线 `film.html` 调用 `seek` 时误传了 `muteCallbacks=true`，靠 `onUpdate` 驱动的动态图形和数值一直不动；现已改为不静音回调。
+- **跨平台兜底**：Windows 用 winget 安装 `ffmpeg` 后，未重启的程序仍读到旧 `PATH`，现在 `PATH` 里找不到时会依次查找 winget Links、winget 的 `Gyan.FFmpeg*` 包目录、scoop、chocolatey 和 `C:\ffmpeg\bin`；macOS 与 Linux 启动时把可打开文件数软上限提高到 `min(硬上限, 65536)`（macOS 失败时退到 10240）。
 
 ## v1.2.3 更新
 
@@ -185,7 +193,8 @@ Get-FileHash .\Htmlcise_*.exe -Algorithm SHA256
 开源版安装包没有购买代码签名证书，系统会提示来源未知，这不代表文件损坏；先按上面的方法核对 SHA256，再放行：
 
 - **Windows SmartScreen**：弹出「Windows 已保护你的电脑」时，点「更多信息」，再点「仍要运行」。
-- **macOS Gatekeeper**：先把 `Htmlcise.app` 拖进「应用程序」，再在终端执行 `xattr -cr /Applications/Htmlcise.app`；或首次打开被拦后，到「系统设置 → 隐私与安全性」点「仍要打开」。
+- **Ubuntu / Debian**：推荐优先安装 `.deb`。`.AppImage` 需要 `libfuse2`（24.04 为 `libfuse2t64`），系统默认没装时双击可能没有反应，可先执行 `sudo apt install libfuse2`。
+- **macOS Gatekeeper**：先把 `Htmlcise.app` 拖进「应用程序」，在「应用程序」里右键点击 Htmlcise →「打开」；或在终端执行 `xattr -cr /Applications/Htmlcise.app`；或首次打开被拦后，到「系统设置 → 隐私与安全性」点「仍要打开」。
 
 ## 消耗统计与新版本提醒
 

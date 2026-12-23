@@ -300,7 +300,7 @@ ${runtime}
         remember(created, fn(root, scene.durationMs, animateTracked, timelineTracked, stagger));
         return (ms) => {
           const time = Math.max(0, Math.min(scene.durationMs, ms));
-          for (const item of created) item.seek(time, true);
+          for (const item of created) item.seek(time, false);
         };
       }
 

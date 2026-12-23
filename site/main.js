@@ -3,17 +3,17 @@ import { createTimeline } from "./assets/anime.esm.min.js";
 const REPO = "evilmordy/animation-workbench";
 const RELEASES_API = "https://api.github.com/repos/" + REPO + "/releases/latest";
 const FALLBACK = {
-  tag: "v1.2.3",
-  version: "1.2.3",
+  tag: "v1.2.4",
+  version: "1.2.4",
   date: "",
   assets: {
-    "win-setup": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.3/Htmlcise_1.2.3_x64-setup.exe",
-    "win-msi": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.3/Htmlcise_1.2.3_x64_en-US.msi",
-    "mac-arm": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.3/Htmlcise_1.2.3_aarch64.dmg",
-    "mac-intel": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.3/Htmlcise_1.2.3_x64.dmg",
-    "linux-deb": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.3/Htmlcise_1.2.3_amd64.deb",
-    "linux-appimage": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.3/Htmlcise_1.2.3_amd64.AppImage",
-    sums: "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.3/SHA256SUMS.txt",
+    "win-setup": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.4/Htmlcise_1.2.4_x64-setup.exe",
+    "win-msi": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.4/Htmlcise_1.2.4_x64_en-US.msi",
+    "mac-arm": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.4/Htmlcise_1.2.4_aarch64.dmg",
+    "mac-intel": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.4/Htmlcise_1.2.4_x64.dmg",
+    "linux-deb": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.4/Htmlcise_1.2.4_amd64.deb",
+    "linux-appimage": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.4/Htmlcise_1.2.4_amd64.AppImage",
+    sums: "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.4/SHA256SUMS.txt",
   },
 };
 
@@ -113,7 +113,7 @@ async function loadLatest() {
       date = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(d).replace(/\//g, "-");
     }
     applyRelease({ tag: j.tag_name, version: String(j.tag_name).replace(/^v/, ""), date, assets, sizes });
-  } catch { /* 离线或触发 API 限额时保留内置的 v1.2.3 链接 */ }
+  } catch { /* 离线或触发 API 限额时保留内置的 v1.2.4 链接 */ }
 }
 
 let osInfo = { os: "other", arch: "" };

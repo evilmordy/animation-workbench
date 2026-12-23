@@ -31,7 +31,8 @@ fn ffmpeg_command(bin: &str) -> Command {
     command
 }
 
-/// macOS 从 Finder 启动时 PATH 不含 Homebrew 等目录，默认 `ffmpeg` 找不到时回退探测常见安装位置。
+/// 从 Finder / 资源管理器等图形界面启动时，PATH 可能不含 ffmpeg 的安装目录
+/// （macOS 缺 Homebrew 目录；Windows 用 winget 安装后未重启的进程仍是旧 PATH），默认 `ffmpeg` 找不到时回退探测常见安装位置。
 fn resolve_ffmpeg_program(bin: &str) -> OsString {
     #[cfg(target_os = "macos")]
     if bin == "ffmpeg" && !in_path("ffmpeg") {
@@ -45,6 +46,20 @@ fn resolve_ffmpeg_program(bin: &str) -> OsString {
             }
         }
     }
+    #[cfg(windows)]
+    if bin == "ffmpeg" && !in_path("ffmpeg") {
+        let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        let extra = [
+            PathBuf::from(r"C:\ProgramData\chocolatey\bin\ffmpeg.exe"),
+            PathBuf::from(r"C:\ffmpeg\bin\ffmpeg.exe"),
+        ];
+        if let Some(found) =
+            find_windows_ffmpeg(local_app_data.as_deref(), user_profile.as_deref(), &extra)
+        {
+            return found.into_os_string();
+        }
+    }
     OsString::from(bin)
 }
 
@@ -52,6 +67,84 @@ fn resolve_ffmpeg_program(bin: &str) -> OsString {
 fn in_path(name: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+}
+
+/// Windows 的 PATH 查找要按 PATHEXT 补后缀（通常是 `ffmpeg.exe`）。
+#[cfg(windows)]
+fn in_path(name: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let mut names = vec![name.to_string(), format!("{name}.exe")];
+    if let Some(pathext) = std::env::var_os("PATHEXT") {
+        for ext in pathext.to_string_lossy().split(';').map(str::trim).filter(|e| !e.is_empty()) {
+            names.push(format!("{name}{ext}"));
+        }
+    }
+    std::env::split_paths(&paths).any(|dir| names.iter().any(|n| dir.join(n).is_file()))
+}
+
+/// 在 Windows 常见安装位置按顺序查找 `ffmpeg.exe`：winget Links → winget 的 `Gyan.FFmpeg*` 包目录 → scoop → `extra_candidates`
+/// （调用方传入 chocolatey 与 `C:\ffmpeg\bin`）。参数化目录便于在任意平台上单测。
+#[cfg(any(windows, test))]
+fn find_windows_ffmpeg(
+    local_app_data: Option<&Path>,
+    user_profile: Option<&Path>,
+    extra_candidates: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(local) = local_app_data {
+        let winget = local.join("Microsoft").join("WinGet");
+        let links = winget.join("Links").join("ffmpeg.exe");
+        if links.is_file() {
+            return Some(links);
+        }
+        let mut packages: Vec<PathBuf> = std::fs::read_dir(winget.join("Packages"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_dir()
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("Gyan.FFmpeg"))
+            })
+            .collect();
+        packages.sort();
+        if let Some(found) = packages.iter().find_map(|dir| find_ffmpeg_exe(dir, 3)) {
+            return Some(found);
+        }
+    }
+    user_profile
+        .map(|profile| profile.join("scoop").join("shims").join("ffmpeg.exe"))
+        .into_iter()
+        .chain(extra_candidates.iter().cloned())
+        .find(|candidate| candidate.is_file())
+}
+
+/// 在 `dir` 内向下最多 `depth` 层查找 `ffmpeg.exe`；同一层先看 `ffmpeg.exe` 和 `bin/ffmpeg.exe`，子目录按名称排序遍历。
+#[cfg(any(windows, test))]
+fn find_ffmpeg_exe(dir: &Path, depth: usize) -> Option<PathBuf> {
+    let direct = dir.join("ffmpeg.exe");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let bin = dir.join("bin").join("ffmpeg.exe");
+    if bin.is_file() {
+        return Some(bin);
+    }
+    if depth <= 1 {
+        return None;
+    }
+    let mut children: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && path.file_name().is_some_and(|n| n != "bin"))
+        .collect();
+    children.sort();
+    children.iter().find_map(|child| find_ffmpeg_exe(child, depth - 1))
 }
 
 const MAX_FPS: u32 = 60;
@@ -1329,5 +1422,60 @@ mod tests {
         let kept = drain_pipe_capped(&mut cursor, MAX_STDERR_CAPTURE_BYTES);
         assert_eq!(kept.len(), MAX_STDERR_CAPTURE_BYTES);
         assert_eq!(cursor.position() as usize, 200 * 1024);
+    }
+
+    fn ffmpeg_probe_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "awb_ffmpeg_probe_{tag}_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"").unwrap();
+    }
+
+    #[test]
+    fn windows_ffmpeg_prefers_winget_links() {
+        let root = ffmpeg_probe_root("links");
+        let local = root.join("LocalAppData");
+        let links = local.join("Microsoft/WinGet/Links/ffmpeg.exe");
+        touch(&links);
+        touch(&local.join("Microsoft/WinGet/Packages/Gyan.FFmpeg_x/ffmpeg-8.0/bin/ffmpeg.exe"));
+        assert_eq!(find_windows_ffmpeg(Some(&local), None, &[]), Some(links));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn windows_ffmpeg_finds_nested_winget_package_bin() {
+        let root = ffmpeg_probe_root("pkg");
+        let local = root.join("LocalAppData");
+        std::fs::create_dir_all(local.join("Microsoft/WinGet/Packages/Other.Tool")).unwrap();
+        let nested = local.join(
+            "Microsoft/WinGet/Packages/Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.0-full_build/bin/ffmpeg.exe",
+        );
+        touch(&nested);
+        assert_eq!(find_windows_ffmpeg(Some(&local), None, &[]), Some(nested));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn windows_ffmpeg_falls_back_to_scoop_then_extra_and_none_when_absent() {
+        let root = ffmpeg_probe_root("absent");
+        let profile = root.join("User");
+        let choco = root.join("chocolatey/bin/ffmpeg.exe");
+        assert_eq!(find_windows_ffmpeg(Some(&root.join("LocalAppData")), Some(&profile), std::slice::from_ref(&choco)), None);
+        touch(&choco);
+        assert_eq!(find_windows_ffmpeg(None, Some(&profile), std::slice::from_ref(&choco)), Some(choco));
+        let scoop = profile.join("scoop/shims/ffmpeg.exe");
+        touch(&scoop);
+        assert_eq!(find_windows_ffmpeg(None, Some(&profile), &[]), Some(scoop));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
