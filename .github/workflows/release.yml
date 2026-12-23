@@ -37,16 +37,11 @@ jobs:
             rust_targets: ''
             bundles: msi,nsis
             target: ''
-          - name: macOS Apple Silicon
+          - name: macOS
             os: macos-latest
-            rust_targets: aarch64-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
             bundles: dmg
-            target: aarch64-apple-darwin
-          - name: macOS Intel
-            os: macos-latest
-            rust_targets: x86_64-apple-darwin
-            bundles: dmg
-            target: x86_64-apple-darwin
+            target: aarch64-apple-darwin x86_64-apple-darwin
 
     steps:
       - name: Checkout release tag
@@ -81,7 +76,11 @@ jobs:
         if: matrix.rust_targets != ''
         shell: bash
         working-directory: src-tauri
-        run: rustup target add ${{ matrix.rust_targets }}
+        env:
+          RUST_TARGETS: ${{ matrix.rust_targets }}
+        run: |
+          IFS=',' read -r -a rust_targets <<< "$RUST_TARGETS"
+          rustup target add "${rust_targets[@]}"
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -97,11 +96,14 @@ jobs:
           BUNDLES: ${{ matrix.bundles }}
           TARGET: ${{ matrix.target }}
         run: |
-          args=(build --bundles "$BUNDLES")
-          if [ -n "$TARGET" ]; then
-            args+=(--target "$TARGET")
+          if [ -z "$TARGET" ]; then
+            pnpm tauri build --bundles "$BUNDLES"
+          else
+            read -r -a targets <<< "$TARGET"
+            for target in "${targets[@]}"; do
+              pnpm tauri build --bundles "$BUNDLES" --target "$target"
+            done
           fi
-          pnpm tauri "${args[@]}"
 
       - name: Collect release assets
         shell: bash
