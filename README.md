@@ -2,11 +2,26 @@
 
 桌面端 **HTML5 科普与教学动画工作台**（仓库 `animation-workbench`）。用 HTML / SVG 与 [anime.js](https://animejs.com/) 4 编写矢量动画，结合工作区本地资料（`@` 引用）、AI 辅助编写多幕代码、TTS 旁白与字幕对齐、交互式预览与编辑，在本机渲染导出 1080p MP4。支持单文件短片和多幕长片（最长 60 分钟），可导出 MP4、离线 `film.html` 和 `.srt` 字幕。动画库**禁止 GSAP**。代理约束见根目录 [`AGENTS.md`](./AGENTS.md)。
 
-当前版本 `1.2.1`。
+当前版本 `1.2.2`。
 
 - 官网：<https://evilmordy.github.io/animation-workbench/>
 - 文档（快速上手 / 下载与环境准备 / 模型、TTS 与联网搜索配置）：<https://evilmordy.github.io/animation-workbench/docs.html>
 - 下载最新安装包：<https://github.com/evilmordy/animation-workbench/releases/latest>
+
+## v1.2.2 更新
+
+v1.2.2 修复了 v1.2.1 之后在桌面端发现的多幕编辑、稳定性和跨平台问题，并已在 Linux、macOS、Windows 三端的桌面版上完成全链路实测。
+
+- **多幕编辑与配音缓存**：多幕长片的撤销 / 重做按整片生效；按断点 / 片段的局部修改只改目标幕，不再影响其他幕；多幕「复制代码」复制全部幕。配音写入工作区 `.tts-cache/`，重启后自动恢复，不必重新合成。
+- **桌面端稳定性**：修复模型管理保存配置时报「无法保存」（`providers.json` 写入被误拒）；修复桌面预览开启「字幕」后底部字幕不显示；原生打开 / 另存为 / 导出对话框改为异步非阻塞并防止重复弹出，避免界面卡死。
+- **跨平台修复（Linux / macOS / Windows 实测通过）**：
+  - 导出带配音 MP4 的混音改用各版本通用的 `-filter_complex`，片段多时分批混成中间音轨，兼容 `ffmpeg 4.x–9.x`（`ffmpeg 9.x` 已移除旧的 `-filter_complex_script`）。
+  - CSP 显式放行 `media-src 'self' data: blob:;`，macOS WKWebView 与 Windows WebView2 上 TTS「试听测试」和预览旁白可正常播放。
+  - 桌面端「复制代码」改走系统原生剪贴板，Windows 不再弹出 WebView2 剪贴板授权框。
+  - 启动时恢复上次工作区后，左侧文件栏同步刷新，不再显示「未打开工作区」。
+  - 桌面端「导出 SRT」直接写入当前工作区的 `subtitles.srt`（未打开工作区时弹出原生保存框），不再落到系统下载目录。
+  - 多幕生成兜底收尾时拦截代码为空的未完成幕，不再让半成品进入预览和配音。
+  - 1280×800 窗口下「断点 / 片段」页的按钮与状态文字不再重叠。
 
 ## 功能
 
@@ -46,7 +61,7 @@
 |---|---|---|
 | 导出 MP4 | `film.mp4` | 1920×1080、30fps、H.264（`yuv420p`、`+faststart`）。按幕 / 分块逐帧渲染后由本机 `ffmpeg` 分段编码，再用 `ffmpeg concat` 无损拼接；字幕开关开着时把字幕烧进画面，关掉则导出无字幕版。有进度显示，可中途取消。桌面端写入工作区的 `film.mp4`（未打开工作区时弹保存对话框）；浏览器开发模式下载 `animation.mp4`。 |
 | 导出 HTML | `film.html` | 单文件离线播放器，内嵌 anime.js、全部分幕代码和字幕时间表，双击即可带字幕播放，控制条有「字幕」开关。 |
-| 导出 SRT | `subtitles.srt` | 标准外挂字幕，方便上传平台挂 CC 字幕或进剪辑软件对轴。有字幕时才显示该按钮。 |
+| 导出 SRT | `subtitles.srt` | 标准外挂字幕，方便上传平台挂 CC 字幕或进剪辑软件对轴。有字幕时才显示该按钮。桌面端写入当前工作区的 `subtitles.srt`（未打开工作区时弹保存对话框）。 |
 
 导出 MP4 需要本机安装 `ffmpeg` 并能在 `PATH` 中找到（macOS 从 Finder 启动时还会查找 `/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin`）；缺失时会提示「未找到 ffmpeg，请先安装后重试」并给出当前系统的安装命令。
 

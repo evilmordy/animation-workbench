@@ -17,7 +17,7 @@
         <a class="nav-brand" href="./" aria-label="Htmlcise 首页">
           <img src="assets/icon.png" alt="" width="24" height="24" />
           <span>Htmlcise</span>
-          <span class="nav-version mono" data-version-text>v1.2.1</span>
+          <span class="nav-version mono" data-version-text>v1.2.2</span>
         </a>
         <nav class="nav-links" id="nav-links" aria-label="主导航">
           <a href="docs.html" aria-current="page">文档</a>
@@ -33,6 +33,7 @@
         <nav>
           <p class="docs-group">开始使用</p>
           <a href="#quickstart">快速上手</a>
+          <a href="#changelog">v1.2.2 更新</a>
           <a href="#download">下载与环境准备</a>
           <p class="docs-group">配置指南</p>
           <a href="#llm">语言大模型</a>
@@ -48,6 +49,19 @@
           <h1>Htmlcise 文档</h1>
           <p>Htmlcise 是桌面端的 HTML5 科普与教学动画工作台：引用本地资料，由 AI 辅助编写 HTML / SVG + <span class="mono">anime.js</span> 多幕动画，配上 TTS 旁白与字幕，最后在本机渲染导出 1080p MP4。</p>
         </header>
+
+        <section class="doc-section" id="changelog">
+          <h2>v1.2.2 更新</h2>
+          <p class="doc-lead">v1.2.2 修复了桌面端的多幕编辑、稳定性和跨平台问题，已在 Linux、macOS、Windows 三端桌面版完成全链路实测。</p>
+          <ul>
+            <li><strong>多幕编辑</strong>：撤销 / 重做按整片生效，断点 / 片段局部修改只改目标幕；配音保存在工作区 <span class="mono">.tts-cache/</span>，重启后自动恢复。</li>
+            <li><strong>桌面端稳定性</strong>：修复模型管理保存配置失败、预览区字幕不显示，以及原生文件对话框可能卡住界面的问题。</li>
+            <li><strong>跨平台导出与播放</strong>：带配音 MP4 兼容 <span class="mono">ffmpeg 4.x–9.x</span>；macOS 与 Windows 上 TTS 试听和预览旁白恢复正常播放。</li>
+            <li><strong>桌面操作</strong>：「复制代码」走系统原生剪贴板，不再弹授权框；重启后左侧文件栏自动恢复；「导出 SRT」直接写入工作区。</li>
+            <li><strong>小屏布局</strong>：1280×800 窗口下「断点 / 片段」页不再重叠。</li>
+          </ul>
+          <p class="muted">完整改动见 <a href="https://github.com/evilmordy/animation-workbench/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a>。</p>
+        </section>
 
         <section class="doc-section" id="quickstart">
           <h2>快速上手</h2>
@@ -142,11 +156,11 @@
 
         <section class="doc-section" id="download">
           <h2>下载与环境准备</h2>
-          <p class="doc-lead">当前最新版本 <span class="mono" data-version-text>v1.2.1</span><span data-release-date></span>，下载链接会自动跟随 GitHub Releases 更新。</p>
+          <p class="doc-lead">当前最新版本 <span class="mono" data-version-text>v1.2.2</span><span data-release-date></span>，下载链接会自动跟随 GitHub Releases 更新。</p>
 
 <div class="dl-hero" id="dl-hero">
   <div class="dl-hero-text">
-    <strong>Htmlcise <span class="mono" data-version-text>v1.2.1</span></strong>
+    <strong>Htmlcise <span class="mono" data-version-text>v1.2.2</span></strong>
     <span class="dl-detected" id="dl-detected">正在识别你的系统…</span>
     <span class="dl-hero-sub" id="dl-hero-sub">适用于 Windows、macOS 与 Linux</span>
   </div>
@@ -159,45 +173,45 @@
     <tbody>
       <tr class="dl-card" data-os="windows">
         <td class="dl-os">Windows <span class="dl-tag">x64</span></td>
-        <td><a data-asset="win-setup" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_x64-setup.exe">安装程序 (.exe, NSIS)</a><span class="dl-note">Windows 10 / 11</span></td>
+        <td><a data-asset="win-setup" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_x64-setup.exe">安装程序 (.exe, NSIS)</a><span class="dl-note">Windows 10 / 11</span></td>
         <td class="num mono" data-size="win-setup">3.50 MB</td>
-        <td class="dl-col"><a class="dl-link" data-asset="win-setup" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_x64-setup.exe">下载</a></td>
+        <td class="dl-col"><a class="dl-link" data-asset="win-setup" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_x64-setup.exe">下载</a></td>
       </tr>
       <tr class="dl-card" data-os="windows">
         <td class="dl-os">Windows <span class="dl-tag">x64</span></td>
-        <td><a data-asset="win-msi" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_x64_en-US.msi">MSI 安装包</a><span class="dl-note">适合静默或批量安装</span></td>
+        <td><a data-asset="win-msi" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_x64_en-US.msi">MSI 安装包</a><span class="dl-note">适合静默或批量安装</span></td>
         <td class="num mono" data-size="win-msi">5.11 MB</td>
-        <td class="dl-col"><a class="dl-link" data-asset="win-msi" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_x64_en-US.msi">下载</a></td>
+        <td class="dl-col"><a class="dl-link" data-asset="win-msi" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_x64_en-US.msi">下载</a></td>
       </tr>
       <tr class="dl-card" data-os="mac-arm">
         <td class="dl-os">macOS <span class="dl-tag">Apple Silicon</span></td>
-        <td><a data-asset="mac-arm" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_aarch64.dmg">.dmg (arm64)</a><span class="dl-note">M1 / M2 / M3 / M4 芯片</span></td>
+        <td><a data-asset="mac-arm" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_aarch64.dmg">.dmg (arm64)</a><span class="dl-note">M1 / M2 / M3 / M4 芯片</span></td>
         <td class="num mono" data-size="mac-arm">6.12 MB</td>
-        <td class="dl-col"><a class="dl-link" data-asset="mac-arm" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_aarch64.dmg">下载</a></td>
+        <td class="dl-col"><a class="dl-link" data-asset="mac-arm" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_aarch64.dmg">下载</a></td>
       </tr>
       <tr class="dl-card" data-os="mac-intel">
         <td class="dl-os">macOS <span class="dl-tag">Intel</span></td>
-        <td><a data-asset="mac-intel" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_x64.dmg">.dmg (x64)</a><span class="dl-note">Intel 处理器的 Mac</span></td>
+        <td><a data-asset="mac-intel" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_x64.dmg">.dmg (x64)</a><span class="dl-note">Intel 处理器的 Mac</span></td>
         <td class="num mono" data-size="mac-intel">6.26 MB</td>
-        <td class="dl-col"><a class="dl-link" data-asset="mac-intel" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_x64.dmg">下载</a></td>
+        <td class="dl-col"><a class="dl-link" data-asset="mac-intel" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_x64.dmg">下载</a></td>
       </tr>
       <tr class="dl-card" data-os="linux">
         <td class="dl-os">Linux <span class="dl-tag">x86_64</span></td>
-        <td><a data-asset="linux-deb" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_amd64.deb">.deb</a><span class="dl-note">Debian / Ubuntu</span></td>
+        <td><a data-asset="linux-deb" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_amd64.deb">.deb</a><span class="dl-note">Debian / Ubuntu</span></td>
         <td class="num mono" data-size="linux-deb">5.80 MB</td>
-        <td class="dl-col"><a class="dl-link" data-asset="linux-deb" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_amd64.deb">下载</a></td>
+        <td class="dl-col"><a class="dl-link" data-asset="linux-deb" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_amd64.deb">下载</a></td>
       </tr>
       <tr class="dl-card" data-os="linux">
         <td class="dl-os">Linux <span class="dl-tag">x86_64</span></td>
-        <td><a data-asset="linux-appimage" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_amd64.AppImage">AppImage（通用）</a><span class="dl-note">其他发行版</span></td>
+        <td><a data-asset="linux-appimage" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_amd64.AppImage">AppImage（通用）</a><span class="dl-note">其他发行版</span></td>
         <td class="num mono" data-size="linux-appimage">85.75 MB</td>
-        <td class="dl-col"><a class="dl-link" data-asset="linux-appimage" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_amd64.AppImage">下载</a></td>
+        <td class="dl-col"><a class="dl-link" data-asset="linux-appimage" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/Htmlcise_1.2.2_amd64.AppImage">下载</a></td>
       </tr>
     </tbody>
   </table>
 </div>
 <p class="dl-foot">
-  校验文件 <a data-asset="sums" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/SHA256SUMS.txt">SHA256SUMS.txt</a>
+  校验文件 <a data-asset="sums" href="https://github.com/evilmordy/animation-workbench/releases/download/v1.2.2/SHA256SUMS.txt">SHA256SUMS.txt</a>
   <span class="sep">·</span> 校验方法 <span class="mono">sha256sum -c SHA256SUMS.txt</span>
   <span class="sep">·</span> <a href="https://github.com/evilmordy/animation-workbench/releases" target="_blank" rel="noopener noreferrer">全部历史版本</a>
 </p>
@@ -219,7 +233,7 @@
       </ul>
       <h4>Linux</h4>
       <ul>
-        <li><span class="mono">.deb</span>：<span class="mono">sudo apt install ./Htmlcise_1.2.1_amd64.deb</span></li>
+        <li><span class="mono">.deb</span>：<span class="mono">sudo apt install ./Htmlcise_1.2.2_amd64.deb</span></li>
         <li>AppImage：先 <span class="mono">chmod +x Htmlcise_*.AppImage</span>，再双击或在终端运行。</li>
       </ul>
     </div>
