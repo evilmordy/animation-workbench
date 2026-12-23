@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 
@@ -106,9 +106,33 @@ enum FrameOp {
     Repeat(u32),
 }
 
+const MAX_STDERR_CAPTURE_BYTES: usize = 64 * 1024;
+
+/// 后台持续排空子进程 stderr 管道（只保留前 MAX_STDERR_CAPTURE_BYTES 字节），
+/// 防止长片编码期间 ffmpeg 输出日志塞满 64KB 系统管道缓冲导致主线程写 stdin 死锁。
+fn drain_pipe_capped<R: Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if kept.len() < max_bytes {
+                    let take = (max_bytes - kept.len()).min(n);
+                    kept.extend_from_slice(&buf[..take]);
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    kept
+}
+
 struct ActiveEncoder {
     child: Child,
     stdin: Option<ChildStdin>,
+    stderr_thread: Option<std::thread::JoinHandle<Vec<u8>>>,
 }
 
 impl ActiveEncoder {
@@ -116,6 +140,9 @@ impl ActiveEncoder {
         self.stdin.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(handle) = self.stderr_thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -570,7 +597,14 @@ fn spawn_encoder(
             }
         })?;
     let stdin = child.stdin.take();
-    Ok(ActiveEncoder { child, stdin })
+    let stderr_thread = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || drain_pipe_capped(stderr, MAX_STDERR_CAPTURE_BYTES))
+    });
+    Ok(ActiveEncoder {
+        child,
+        stdin,
+        stderr_thread,
+    })
 }
 
 fn close_segment_encoder(seg: &mut SegmentState) -> Result<(), CommandError> {
@@ -579,15 +613,20 @@ fn close_segment_encoder(seg: &mut SegmentState) -> Result<(), CommandError> {
         return Ok(());
     };
     enc.stdin.take();
-    let output = enc
+    let status = enc
         .child
-        .wait_with_output()
+        .wait()
         .map_err(|err| CommandError::new(format!("等待 ffmpeg 结束失败：{err}"), "ffmpeg_error"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stderr_bytes = enc
+        .stderr_thread
+        .take()
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
         return Err(CommandError::new(
             if stderr.is_empty() {
-                format!("ffmpeg 退出异常（{}）", output.status)
+                format!("ffmpeg 退出异常（{status}）")
             } else {
                 format!("MP4 编码失败：{stderr}")
             },
@@ -1281,5 +1320,14 @@ mod tests {
         assert!(std::fs::metadata(&out_concat).unwrap().len() > 1000);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drain_pipe_capped_consumes_all_bytes_without_exceeding_cap() {
+        let big = vec![b'x'; 200 * 1024];
+        let mut cursor = std::io::Cursor::new(big);
+        let kept = drain_pipe_capped(&mut cursor, MAX_STDERR_CAPTURE_BYTES);
+        assert_eq!(kept.len(), MAX_STDERR_CAPTURE_BYTES);
+        assert_eq!(cursor.position() as usize, 200 * 1024);
     }
 }

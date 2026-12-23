@@ -33,7 +33,7 @@ function showNote(root: HTMLElement, message: string) {
 
 function ensureMounted(key: string, code: string, durationMs: number, revision: number): MountedSlot {
   if (film && film.key === key) return film;
-  film?.host.remove();
+  film?.dispose();
   const mounted = mountStageFilm(code, durationMs);
   if (mounted.error) {
     showNote(mounted.root, mounted.error);

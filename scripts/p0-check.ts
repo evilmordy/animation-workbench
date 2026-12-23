@@ -502,4 +502,20 @@ const provider: TtsProviderInfo = {
   assert(resFull.ok && resFull.scenes.length === 2, "complete multi-scene commit succeeds");
 }
 
+
+// 回归：MP4 1920×1080 光栅化 SVG 必须使用 1:1 viewBox + CSS transform:scale(2)，防止 WebKitGTK / WKWebView 下画面挤在左上角
+{
+  const { buildRasterSvg } = await import("../src/frame-encoder");
+  const sample = '<div xmlns="http://www.w3.org/1999/xhtml">ok</div>';
+  const svg2x = buildRasterSvg(sample, 2, 960, 540);
+  assert(svg2x.includes('width="1920" height="1080" viewBox="0 0 1920 1080"'), "2x SVG must match output pixel viewBox");
+  assert(svg2x.includes('<foreignObject width="1920" height="1080">'), "2x foreignObject must span full 1920x1080");
+  assert(svg2x.includes("transform:scale(2);transform-origin:0 0"), "2x wrapper must scale stage via CSS transform");
+  assert(!svg2x.includes('viewBox="0 0 960 540"'), "2x SVG must not rely on viewBox scaling of foreignObject");
+
+  const svg1x = buildRasterSvg(sample, 1, 960, 540);
+  assert(svg1x.includes('width="960" height="540" viewBox="0 0 960 540"'), "1x SVG keeps 960x540 viewBox");
+  assert(!svg1x.includes("transform:scale("), "1x SVG does not wrap unnecessary scale transform");
+}
+
 console.log("p0-check ok");

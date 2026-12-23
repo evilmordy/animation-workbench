@@ -32,7 +32,7 @@ pub struct Session {
     generate_cancel: Arc<AtomicBool>,
     /// 原生模态文件/目录选择框互斥锁，避免并发弹窗在 Linux GTK3 下重入卡死。
     dialog_open: AtomicBool,
-    mp4: Mutex<Mp4Manager>,
+    mp4: Arc<Mutex<Mp4Manager>>,
 }
 
 impl Default for Session {
@@ -45,7 +45,7 @@ impl Default for Session {
             providers: Mutex::new(()),
             generate_cancel: Arc::new(AtomicBool::new(false)),
             dialog_open: AtomicBool::new(false),
-            mp4: Mutex::new(Mp4Manager::default()),
+            mp4: Arc::new(Mutex::new(Mp4Manager::default())),
         }
     }
 }
@@ -1383,15 +1383,20 @@ pub async fn export_mp4_start(
         };
         file_path(file, "无法导出 MP4")?
     };
-    let id = lock(&session.mp4).start(
-        out_path,
-        fps,
-        width,
-        height,
-        total_frames,
-        segment_frames,
-        parsed_format,
-    )?;
+    let mp4 = Arc::clone(&session.mp4);
+    let id = tauri::async_runtime::spawn_blocking(move || {
+        lock(&mp4).start(
+            out_path,
+            fps,
+            width,
+            height,
+            total_frames,
+            segment_frames,
+            parsed_format,
+        )
+    })
+    .await
+    .map_err(|_| CommandError::new("MP4 导出任务异常中止", "mp4_task_failed"))??;
     Ok(Some(Mp4SessionStart { session_id: id }))
 }
 
@@ -1402,7 +1407,12 @@ pub async fn export_mp4_frames(
     segment_index: Option<usize>,
     frames: Vec<String>,
 ) -> Result<u32, CommandError> {
-    lock(&session.mp4).append_frames(&session_id, segment_index, &frames)
+    let mp4 = Arc::clone(&session.mp4);
+    tauri::async_runtime::spawn_blocking(move || {
+        lock(&mp4).append_frames(&session_id, segment_index, &frames)
+    })
+    .await
+    .map_err(|_| CommandError::new("MP4 帧写入任务异常中止", "mp4_task_failed"))?
 }
 
 #[tauri::command]
@@ -1411,7 +1421,10 @@ pub async fn export_mp4_finish(
     session_id: String,
     audio_clips: Option<Vec<crate::mp4::AudioClipInput>>,
 ) -> Result<String, CommandError> {
-    lock(&session.mp4).finish(&session_id, audio_clips)
+    let mp4 = Arc::clone(&session.mp4);
+    tauri::async_runtime::spawn_blocking(move || lock(&mp4).finish(&session_id, audio_clips))
+        .await
+        .map_err(|_| CommandError::new("MP4 封装任务异常中止", "mp4_task_failed"))?
 }
 
 #[tauri::command]
@@ -1419,7 +1432,11 @@ pub async fn export_mp4_cancel(
     session: tauri::State<'_, Session>,
     session_id: String,
 ) -> Result<(), CommandError> {
-    lock(&session.mp4).cancel(&session_id);
+    let mp4 = Arc::clone(&session.mp4);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        lock(&mp4).cancel(&session_id);
+    })
+    .await;
     Ok(())
 }
 

@@ -9,6 +9,7 @@ const LAST_WORKSPACE_NAME: &str = "last_workspace.txt";
 const RECENT_WORKSPACES_NAME: &str = "recent_workspaces.json";
 const MIN_DURATION_MS: i64 = 2_000;
 const MAX_DURATION_MS: i64 = 180_000;
+const MAX_PROJECT_DURATION_MS: i64 = 3_600_000;
 
 pub fn autosave_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join(AUTOSAVE_NAME)
@@ -51,8 +52,17 @@ pub fn validate_project_json(text: &str) -> Result<(), &'static str> {
             else {
                 return Err("durationMs 必须是整数");
             };
-            if ms < MIN_DURATION_MS || ms > MAX_DURATION_MS {
-                return Err("durationMs 超出允许范围（2 秒到 180 秒）");
+            let has_scenes = obj
+                .get("scenes")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| !arr.is_empty());
+            let max_ms = if has_scenes { MAX_PROJECT_DURATION_MS } else { MAX_DURATION_MS };
+            if ms < MIN_DURATION_MS || ms > max_ms {
+                return Err(if has_scenes {
+                    "durationMs 超出允许范围（2 秒到 3600 秒）"
+                } else {
+                    "durationMs 超出允许范围（2 秒到 180 秒）"
+                });
             }
         }
         None => return Err("项目缺少 durationMs"),
@@ -418,6 +428,7 @@ mod tests {
             "cues 必须是数组"
         );
         assert!(validate_project_json(r#"{"version":2,"durationMs":12000}"#).is_ok());
+        assert!(validate_project_json(r#"{"version":2,"durationMs":300000,"scenes":[{"id":"s1"}]}"#).is_ok());
         assert!(validate_project_json(r#"{"version":2,"durationMs":12000,"durationAuto":true}"#).is_ok());
         assert_eq!(
             validate_project_json(r#"{"version":2,"durationMs":12000,"durationAuto":1}"#).unwrap_err(),

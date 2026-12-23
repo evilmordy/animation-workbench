@@ -3,6 +3,51 @@
 
 export type RenderImageFormat = "png" | "jpeg";
 
+/**
+ * 构造用于光栅化到 Canvas 的 SVG + foreignObject 包装。
+ * WebKit（Linux WebKitGTK / macOS WKWebView）不会把 SVG viewBox 缩放应用到 foreignObject 内的 HTML，
+ * 导致 scale=2 时画面挤在 1920×1080 左上角的 960×540 区域。
+ * 因此保持 SVG 与 foreignObject 1:1 使用目标像素尺寸，改用 CSS transform:scale(k) 放大舞台内容。
+ */
+export function buildRasterSvg(xhtml: string, scale: number, stageWidth: number, stageHeight: number): string {
+  const k = scale === 2 ? 2 : 1;
+  const outW = stageWidth * k;
+  const outH = stageHeight * k;
+  const body =
+    k === 1
+      ? xhtml
+      : '<div xmlns="http://www.w3.org/1999/xhtml" style="width:' +
+        outW +
+        "px;height:" +
+        outH +
+        'px;overflow:hidden;background:#050505;position:relative"><div style="width:' +
+        stageWidth +
+        "px;height:" +
+        stageHeight +
+        "px;transform:scale(" +
+        k +
+        ');transform-origin:0 0;position:relative">' +
+        xhtml +
+        "</div></div>";
+  return (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="' +
+    outW +
+    '" height="' +
+    outH +
+    '" viewBox="0 0 ' +
+    outW +
+    " " +
+    outH +
+    '"><foreignObject width="' +
+    outW +
+    '" height="' +
+    outH +
+    '">' +
+    body +
+    "</foreignObject></svg>"
+  );
+}
+
 type EncodeTask = {
   resolve: (dataUrl: string) => void;
   reject: (err: Error) => void;
@@ -89,7 +134,7 @@ export class FrameEncoderPool {
         "};",
       ].join("\n");
       this.workerUrl = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
-      for (let i = 0; i < 2; i += 1) {
+      for (let i = 0; i < 1; i += 1) {
         const w = new Worker(this.workerUrl);
         w.onmessage = (ev: MessageEvent) => this.onWorkerMessage(ev);
         w.onerror = () => this.degrade();

@@ -7,7 +7,7 @@ import type {
 } from "./agent-protocol";
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./shared";
 import { mountStageFilm, type MountedStage } from "./stage-runtime";
-import { FrameEncoderPool } from "./frame-encoder";
+import { buildRasterSvg, FrameEncoderPool } from "./frame-encoder";
 import { getActiveSubtitle } from "./subtitles";
 import type { SubtitleLine } from "./types";
 
@@ -24,10 +24,21 @@ function post(message: unknown) {
   window.parent.postMessage(message, "*");
 }
 
-function mount(code: string, durationMs: number): MountedStage {
+let currentMounted: MountedStage | null = null;
+
+function disposeCurrentMounted() {
+  if (currentMounted) {
+    currentMounted.dispose();
+    currentMounted = null;
+  }
   stage.replaceChildren();
+}
+
+function mount(code: string, durationMs: number): MountedStage {
+  disposeCurrentMounted();
   const mounted = mountStageFilm(code, durationMs);
   stage.append(mounted.host);
+  currentMounted = mounted;
   return mounted;
 }
 
@@ -118,22 +129,7 @@ async function drawXhtmlToCanvas(xhtml: string, scale: number): Promise<HTMLCanv
   const k = scale === 2 ? 2 : 1;
   const outW = STAGE_WIDTH * k;
   const outH = STAGE_HEIGHT * k;
-  const svg =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="' +
-    outW +
-    '" height="' +
-    outH +
-    '" viewBox="0 0 ' +
-    STAGE_WIDTH +
-    " " +
-    STAGE_HEIGHT +
-    '"><foreignObject width="' +
-    STAGE_WIDTH +
-    '" height="' +
-    STAGE_HEIGHT +
-    '">' +
-    xhtml +
-    "</foreignObject></svg>";
+  const svg = buildRasterSvg(xhtml, k, STAGE_WIDTH, STAGE_HEIGHT);
   const img = new Image();
   const encodedSvg = svg.replace(/[%#\r\n]/g, (ch) =>
     ch === "%" ? "%25" : ch === "#" ? "%23" : ch === "\r" ? "%0D" : "%0A",
@@ -153,6 +149,9 @@ async function drawXhtmlToCanvas(xhtml: string, scale: number): Promise<HTMLCanv
   ctx.fillStyle = "#050505";
   ctx.fillRect(0, 0, outW, outH);
   ctx.drawImage(img, 0, 0, outW, outH);
+  img.onload = null;
+  img.onerror = null;
+  img.src = "";
   return canvas;
 }
 
@@ -443,13 +442,21 @@ window.addEventListener("message", (event: MessageEvent) => {
         return;
       }
       try {
-        const slots: Array<string | Promise<string>> = [];
+        const frames: string[] = [];
+        // 限制同时在途的 ImageBitmap 编码不超过 2 帧，避免长片导出时多张 1920×1080 位图堆积撑爆内存
+        const inFlight: Array<{ idx: number; promise: Promise<string> }> = [];
         let pendingRepeats = 0;
         const flushRepeats = () => {
           if (pendingRepeats <= 0) return;
-          slots.push(pendingRepeats === 1 ? "repeat" : `repeat:${pendingRepeats}`);
+          frames.push(pendingRepeats === 1 ? "repeat" : `repeat:${pendingRepeats}`);
           pendingRepeats = 0;
         };
+        const drainOldest = async () => {
+          const item = inFlight.shift();
+          if (!item) return;
+          frames[item.idx] = await item.promise;
+        };
+        let rendered = 0;
         for (const timeMs of times) {
           renderSession.mounted.seek(timeMs);
           const subText = renderSession.showSubtitles
@@ -464,11 +471,23 @@ window.addEventListener("message", (event: MessageEvent) => {
           flushRepeats();
           const canvas = await drawXhtmlToCanvas(xhtml, renderSession.scale);
           renderSession.lastXhtml = xhtml;
-          // 先同步冻结像素快照，再异步派发到 Web Worker 池并行编码 JPEG
-          slots.push(await encoderPool.snapshotAndEnqueue(canvas, renderSession.format));
+          const encoded = await encoderPool.snapshotAndEnqueue(canvas, renderSession.format);
+          if (typeof encoded === "string") {
+            frames.push(encoded);
+          } else {
+            const idx = frames.length;
+            frames.push("");
+            inFlight.push({ idx, promise: encoded });
+            if (inFlight.length >= 2) await drainOldest();
+          }
+          rendered += 1;
+          // 每 4 帧让出一次宏任务，防止长片渲染持续占满 WebView 主线程导致界面与取消按钮卡死
+          if (rendered % 4 === 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          }
         }
         flushRepeats();
-        const frames = await Promise.all(slots);
+        while (inFlight.length > 0) await drainOldest();
         post({ type: "render-frames-ok", id, frames });
       } catch (err) {
         post({ type: "render-frames-ok", id, error: err instanceof Error ? err.message : "逐帧渲染失败" });
@@ -481,7 +500,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     chain = chain.then(async () => {
       renderSession = null;
       encoderPool.dispose();
-      stage.replaceChildren();
+      disposeCurrentMounted();
       post({ type: "render-closed", id });
     });
     return;

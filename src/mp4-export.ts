@@ -8,10 +8,10 @@ import type { Project } from "./types";
 
 export const MP4_FPS = 30;
 export const MP4_SCALE = 2 as const;
-const BATCH_SIZE = 16;
+const BATCH_SIZE = 8;
 const MAX_CHUNK_FRAMES = 3_600; // 单块最多 2 分钟 @ 30fps，避免长片单会话内存膨胀
 const MIN_PARALLEL_CHUNK_FRAMES = 60; // 切分并发块时每块至少 2 秒 @ 30fps
-const MAX_WORKERS = 6;
+const MAX_WORKERS = 2;
 
 export type Mp4ExportSegment = {
   index: number;

@@ -11,6 +11,7 @@ import { finalizeModelCode, findBannedLibrary } from "./film-code";
 
 type Seekable = {
   pause: () => void;
+  cancel?: () => void;
   seek: (time: number, muteCallbacks?: boolean | number) => void;
 };
 
@@ -44,7 +45,11 @@ function remember(created: Seekable[], value: unknown) {
   created.push(candidate as Seekable);
 }
 
-export function runFilm(root: HTMLElement, duration: number, code: string): (ms: number) => void {
+export function runFilm(
+  root: HTMLElement,
+  duration: number,
+  code: string,
+): { seek: (ms: number) => void; dispose: () => void } {
   const created: Seekable[] = [];
   const animateTracked = (targets: TargetsParam, parameters: AnimationParams) => {
     const animation = animate(targets, { ...parameters, autoplay: false });
@@ -73,9 +78,18 @@ export function runFilm(root: HTMLElement, duration: number, code: string): (ms:
     staggerFn: typeof stagger,
   ) => unknown;
   remember(created, fn(root, duration, animateTracked, timelineTracked, stagger));
-  return (ms: number) => {
-    const time = Math.max(0, Math.min(duration, ms));
-    for (const item of created) item.seek(time, true);
+  return {
+    seek: (ms: number) => {
+      const time = Math.max(0, Math.min(duration, ms));
+      for (const item of created) item.seek(time, true);
+    },
+    dispose: () => {
+      for (const item of created) {
+        try { item.pause(); } catch { /* ignore */ }
+        try { item.cancel?.(); } catch { /* ignore */ }
+      }
+      created.length = 0;
+    },
   };
 }
 
@@ -85,6 +99,7 @@ export type MountedStage = {
   root: HTMLElement;
   seek: (ms: number) => void;
   setSubtitle: (text: string | null) => void;
+  dispose: () => void;
   error: string;
 };
 
@@ -119,6 +134,7 @@ export function mountStageFilm(code: string, durationMs: number): MountedStage {
   };
 
   let seek = (_ms: number) => {};
+  let disposeAnimations = () => {};
   let error = "";
   const source = code.trim();
   if (source) {
@@ -127,11 +143,17 @@ export function mountStageFilm(code: string, durationMs: number): MountedStage {
       error = "已拒绝：" + banned;
     } else {
       try {
-        seek = runFilm(root, durationMs, finalizeModelCode(source));
+        const runtime = runFilm(root, durationMs, finalizeModelCode(source));
+        seek = runtime.seek;
+        disposeAnimations = runtime.dispose;
       } catch (err) {
         error = err instanceof Error ? err.message : "运行失败";
       }
     }
   }
-  return { host, shadow, root, seek, setSubtitle, error };
+  const dispose = () => {
+    disposeAnimations();
+    host.remove();
+  };
+  return { host, shadow, root, seek, setSubtitle, dispose, error };
 }
