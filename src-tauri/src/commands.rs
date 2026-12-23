@@ -1745,9 +1745,9 @@ pub fn load_tts_cache(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
     input: TtsCacheLoadInput,
-) -> Result<Vec<crate::tts_cache::TtsCacheClip>, CommandError> {
+) -> Result<crate::tts_cache::TtsCacheLoadResponse, CommandError> {
     let base = tts_cache_base(&app, &session)?;
-    Ok(crate::tts_cache::load_clips(&base, &input.hashes))
+    Ok(crate::tts_cache::load_response(&base, &input.hashes))
 }
 
 #[cfg(test)]

@@ -586,7 +586,12 @@ async function loadDiskClips(hashes: string[]): Promise<TtsDiskClip[]> {
     if (!res.ok) return [];
     payload = await res.json().catch(() => null);
   }
-  const clips = payload && typeof payload === "object" ? (payload as { clips?: unknown }).clips : null;
+  // 桌面端 load_tts_cache 与开发服务器 /api/tts-cache/load 都返回 { clips }；兼容旧版桌面端直接返回数组的情况。
+  const clips = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === "object"
+      ? (payload as { clips?: unknown }).clips
+      : null;
   if (!Array.isArray(clips)) return [];
   return clips.filter(
     (clip): clip is TtsDiskClip =>

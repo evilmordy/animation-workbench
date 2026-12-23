@@ -247,4 +247,161 @@ const provider: TtsProviderInfo = {
   }
 }
 
+// ---- 桌面端回归：load_tts_cache 返回结构必须是 { clips } ----
+{
+  const commandsRs = readFileSync(path.join(process.cwd(), "src-tauri/src/commands.rs"), "utf8");
+  const loadFn = commandsRs.slice(commandsRs.indexOf("pub fn load_tts_cache("));
+  const signature = loadFn.slice(0, loadFn.indexOf("{"));
+  assert(signature.includes("Result<crate::tts_cache::TtsCacheLoadResponse, CommandError>"), "Rust load_tts_cache returns { clips } response: " + signature);
+  assert(!signature.includes("Vec<"), "Rust load_tts_cache must not return a bare array");
+
+  const dir = mkdtempSync(path.join(tmpdir(), "awb-p0-desktop-tts-"));
+  const g = globalThis as Record<string, unknown>;
+  const hadWindow = "window" in g;
+  const prevWindow = g.window;
+  const prevTauri = g.isTauri;
+  try {
+    const project = multiProject();
+    const hashes = await Promise.all((project.subtitles ?? []).map((line) => ttsClipHash(provider, line.text)));
+    for (const hash of hashes) {
+      saveTtsCacheClip(dir, { hash, format: "wav", mimeType: "audio/wav", durationMs: 1500, audioBase64: wavBytes.toString("base64") });
+    }
+    const diskResponse = loadTtsCacheClips(dir, { hashes });
+    assert(!Array.isArray(diskResponse) && Array.isArray(diskResponse.clips) && diskResponse.clips.length === 2, "dev server load shape is { clips }");
+
+    const invoked: string[] = [];
+    let responseShape: "object" | "array" = "object";
+    g.isTauri = true;
+    g.window = {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd: string, args: { input: { hashes: string[] } }) => {
+          invoked.push(cmd);
+          assert(cmd === "load_tts_cache", "desktop restore only calls load_tts_cache, got " + cmd);
+          const loaded = loadTtsCacheClips(dir, { hashes: args.input.hashes });
+          // 模拟 IPC 序列化
+          const json = JSON.parse(JSON.stringify(loaded)) as { clips: unknown[] };
+          return responseShape === "object" ? json : json.clips;
+        },
+      },
+    };
+    const restored = await restoreProjectNarration(project, provider);
+    assert(restored.length === 2 && restored[0]!.id === "sub-1" && restored[1]!.id === "sub-2", "desktop restart restores both cached clips from { clips }");
+    assert(restored.every((clip) => clip.audioBase64 === wavBytes.toString("base64")), "desktop restored clips carry audio");
+    responseShape = "array";
+    const legacy = await restoreProjectNarration(project, provider);
+    assert(legacy.length === 2, "desktop restore also tolerates legacy bare-array response");
+    assert(invoked.length === 2, "one load_tts_cache call per restore");
+  } finally {
+    if (hadWindow) g.window = prevWindow; else delete g.window;
+    if (prevTauri === undefined) delete g.isTauri; else g.isTauri = prevTauri;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ---- 桌面端回归：CSP 允许 blob: Worker，Worker 失败时编码器退回主线程 ----
+{
+  const conf = JSON.parse(readFileSync(path.join(process.cwd(), "src-tauri/tauri.conf.json"), "utf8")) as { app: { security: { csp: string } } };
+  const csp = conf.app.security.csp;
+  const directive = (name: string) => csp.split(";").map((d) => d.trim()).find((d) => d.split(/\s+/)[0] === name) ?? "";
+  assert(directive("worker-src").split(/\s+/).includes("blob:"), "CSP worker-src allows blob: workers: " + csp);
+  assert(directive("script-src").split(/\s+/).includes("blob:"), "CSP script-src allows blob: worker scripts: " + csp);
+
+  const { FrameEncoderPool } = await import("../src/frame-encoder");
+  type Mode = "ok" | "async-error" | "throw" | "probe-fail" | "frame-error";
+  const g = globalThis as Record<string, unknown>;
+  const saved = { Worker: g.Worker, OffscreenCanvas: g.OffscreenCanvas, createImageBitmap: g.createImageBitmap, document: g.document };
+
+  class FakeBitmap {
+    closed = false;
+    constructor(public width: number, public height: number, public label: string) {}
+    close() { this.closed = true; }
+  }
+  const fakeCanvas = (label: string) => ({
+    width: 4,
+    height: 2,
+    label,
+    toDataURL: (mime: string) => "data:" + mime + ";base64,MAIN-" + label,
+  }) as unknown as HTMLCanvasElement;
+
+  function install(mode: Mode) {
+    const stats = { created: 0, terminated: 0, frames: 0 };
+    class FakeWorker {
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      onerror: ((ev: unknown) => void) | null = null;
+      constructor() {
+        stats.created += 1;
+        if (mode === "throw") throw new Error("blocked");
+        if (mode === "async-error") setTimeout(() => this.onerror?.({ message: "Refused to create a worker from 'blob:...'" }), 0);
+      }
+      postMessage(data: { probe?: boolean; id?: number; bitmap?: FakeBitmap }) {
+        setTimeout(() => {
+          if (data.probe) {
+            this.onmessage?.({ data: { probe: true, ok: mode !== "probe-fail" } });
+            return;
+          }
+          stats.frames += 1;
+          if (mode === "frame-error") this.onmessage?.({ data: { id: data.id, error: "OffscreenCanvas unsupported" } });
+          else this.onmessage?.({ data: { id: data.id, dataUrl: "data:image/jpeg;base64,WORKER-" + data.bitmap?.label } });
+        }, 0);
+      }
+      terminate() { stats.terminated += 1; }
+    }
+    g.Worker = FakeWorker;
+    g.OffscreenCanvas = class {};
+    g.createImageBitmap = async (canvas: { width: number; height: number; label: string }) => new FakeBitmap(canvas.width, canvas.height, canvas.label);
+    g.document = {
+      createElement: () => {
+        const c = { width: 0, height: 0, drawn: "", getContext: () => ({ drawImage: (b: FakeBitmap) => { c.drawn = b.label; } }), toDataURL: (mime: string) => "data:" + mime + ";base64,FALLBACK-" + c.drawn };
+        return c;
+      },
+    };
+    return stats;
+  }
+
+  async function encodeTwo(pool: InstanceType<typeof FrameEncoderPool>) {
+    const a = await pool.snapshotAndEnqueue(fakeCanvas("A"), "jpeg");
+    const b = await pool.snapshotAndEnqueue(fakeCanvas("B"), "jpeg");
+    return Promise.all([a, b]);
+  }
+
+  try {
+    {
+      const stats = install("ok");
+      const pool = new FrameEncoderPool();
+      const out = await encodeTwo(pool);
+      assert(out.every((url) => url.includes("WORKER-")) && stats.frames === 2, "healthy worker path encodes in workers: " + out.join(","));
+      assert(!pool.usingMainThread, "healthy worker path stays on workers");
+      pool.dispose();
+    }
+    for (const mode of ["async-error", "throw", "probe-fail"] as Mode[]) {
+      const stats = install(mode);
+      const pool = new FrameEncoderPool();
+      const out = await encodeTwo(pool);
+      assert(out[0] === "data:image/jpeg;base64,MAIN-A" && out[1] === "data:image/jpeg;base64,MAIN-B", mode + ": falls back to main-thread canvas encoding: " + out.join(","));
+      assert(pool.usingMainThread && stats.frames === 0, mode + ": no frames dispatched to broken workers");
+      pool.dispose();
+    }
+    {
+      install("frame-error");
+      const pool = new FrameEncoderPool();
+      const out = await encodeTwo(pool);
+      assert(out[0] === "data:image/jpeg;base64,FALLBACK-A" && out[1] === "data:image/jpeg;base64,FALLBACK-B", "worker frame error falls back using kept bitmap: " + out.join(","));
+      pool.dispose();
+    }
+    {
+      // 没有 Worker 的环境直接主线程编码
+      install("ok");
+      g.Worker = undefined;
+      const pool = new FrameEncoderPool();
+      const out = await encodeTwo(pool);
+      assert(out[0] === "data:image/jpeg;base64,MAIN-A", "no Worker support uses main thread");
+      pool.dispose();
+    }
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete g[key]; else g[key] = value;
+    }
+  }
+}
+
 console.log("p0-check ok");

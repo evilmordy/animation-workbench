@@ -7,6 +7,7 @@ import type {
 } from "./agent-protocol";
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./shared";
 import { mountStageFilm, type MountedStage } from "./stage-runtime";
+import { FrameEncoderPool } from "./frame-encoder";
 import { getActiveSubtitle } from "./subtitles";
 import type { SubtitleLine } from "./types";
 
@@ -110,113 +111,6 @@ async function serializeShadowXhtml(shadow: ShadowRoot): Promise<string> {
   );
 }
 
-
-type EncodeTask = { resolve: (dataUrl: string) => void; reject: (err: Error) => void };
-class FrameEncoderPool {
-  private workers: Worker[] = [];
-  private workerUrl: string | null = null;
-  private pending = new Map<number, EncodeTask>();
-  private nextId = 1;
-  private cursor = 0;
-  private broken = false;
-
-  private ensure(): boolean {
-    if (this.broken) return false;
-    if (this.workers.length > 0) return true;
-    if (typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined") {
-      this.broken = true;
-      return false;
-    }
-    try {
-      const src = [
-        "let c = null, ctx = null;",
-        "self.onmessage = async (e) => {",
-        "  const { id, bitmap, w, h, mime, quality } = e.data;",
-        "  try {",
-        "    if (!c || c.width !== w || c.height !== h) {",
-        "      c = new OffscreenCanvas(w, h);",
-        '      ctx = c.getContext("2d", { alpha: false });',
-        "    }",
-        "    ctx.drawImage(bitmap, 0, 0, w, h);",
-        "    bitmap.close();",
-        "    const blob = await c.convertToBlob({ type: mime, quality });",
-        "    const dataUrl = new FileReaderSync().readAsDataURL(blob);",
-        "    self.postMessage({ id, dataUrl });",
-        "  } catch (err) {",
-        '    self.postMessage({ id, error: err && err.message ? err.message : "encode failed" });',
-        "  }",
-        "};",
-      ].join("\n");
-      this.workerUrl = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
-      const count = 2;
-      for (let i = 0; i < count; i += 1) {
-        const w = new Worker(this.workerUrl);
-        w.onmessage = (ev: MessageEvent) => {
-          const { id, dataUrl, error } = ev.data as { id: number; dataUrl?: string; error?: string };
-          const task = this.pending.get(id);
-          if (!task) return;
-          this.pending.delete(id);
-          if (typeof dataUrl === "string") task.resolve(dataUrl);
-          else task.reject(new Error(error || "帧编码失败"));
-        };
-        w.onerror = () => {
-          this.broken = true;
-          this.dispose();
-        };
-        this.workers.push(w);
-      }
-      return true;
-    } catch {
-      this.broken = true;
-      this.dispose();
-      return false;
-    }
-  }
-
-  async snapshotAndEnqueue(canvas: HTMLCanvasElement, format: RenderImageFormat): Promise<string | Promise<string>> {
-    if (!this.ensure()) {
-      return format === "jpeg" ? canvas.toDataURL("image/jpeg", 0.92) : canvas.toDataURL("image/png");
-    }
-    let bitmap: ImageBitmap;
-    try {
-      // 必须在复用 canvas 绘制下一帧前先冻结当前帧像素快照，防止帧间撕裂
-      bitmap = await createImageBitmap(canvas);
-    } catch {
-      this.broken = true;
-      this.dispose();
-      return format === "jpeg" ? canvas.toDataURL("image/jpeg", 0.92) : canvas.toDataURL("image/png");
-    }
-    const id = this.nextId++;
-    const worker = this.workers[this.cursor++ % this.workers.length]!;
-    return new Promise<string>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      worker.postMessage(
-        {
-          id,
-          bitmap,
-          w: canvas.width,
-          h: canvas.height,
-          mime: format === "jpeg" ? "image/jpeg" : "image/png",
-          quality: format === "jpeg" ? 0.92 : undefined,
-        },
-        [bitmap],
-      );
-    });
-  }
-
-  dispose() {
-    for (const w of this.workers) {
-      try { w.terminate(); } catch { /* ignore */ }
-    }
-    this.workers = [];
-    if (this.workerUrl) {
-      URL.revokeObjectURL(this.workerUrl);
-      this.workerUrl = null;
-    }
-    for (const task of this.pending.values()) task.reject(new Error("编码器已关闭"));
-    this.pending.clear();
-  }
-}
 
 const encoderPool = new FrameEncoderPool();
 

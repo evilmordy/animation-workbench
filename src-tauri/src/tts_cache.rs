@@ -89,6 +89,18 @@ pub fn save_clip(
     write_bytes_atomic(&dir.join(MANIFEST_NAME), text.as_bytes()).map_err(|_| "io")
 }
 
+/// `load_tts_cache` 的返回体：与开发服务器 `/api/tts-cache/load` 一致，固定为 `{ clips: [...] }`。
+#[derive(Debug, Clone, Serialize)]
+pub struct TtsCacheLoadResponse {
+    pub clips: Vec<TtsCacheClip>,
+}
+
+pub fn load_response(base: &Path, hashes: &[String]) -> TtsCacheLoadResponse {
+    TtsCacheLoadResponse {
+        clips: load_clips(base, hashes),
+    }
+}
+
 pub fn load_clips(base: &Path, hashes: &[String]) -> Vec<TtsCacheClip> {
     let dir = base.join(TTS_CACHE_DIR);
     let manifest = read_manifest(&dir);
@@ -158,6 +170,24 @@ mod tests {
         assert_eq!(save_clip(&base, &"a".repeat(64), "ogg", "audio/ogg", 1, b"x"), Err("bad_format"));
         assert!(load_clips(&base, &["../../etc/passwd".to_string()]).is_empty());
         assert!(!base.join(TTS_CACHE_DIR).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn load_response_serializes_as_clips_object_like_dev_server() {
+        let base = scratch("shape");
+        let hash = "c".repeat(64);
+        save_clip(&base, &hash, "wav", "audio/wav", 1500, b"RIFFfake").unwrap();
+        let value = serde_json::to_value(load_response(&base, &[hash.clone(), "d".repeat(64)])).unwrap();
+        let obj = value.as_object().expect("response must be an object, not a bare array");
+        assert_eq!(obj.len(), 1);
+        let clips = obj.get("clips").and_then(|v| v.as_array()).expect("clips array");
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0]["hash"], hash);
+        assert_eq!(clips[0]["durationMs"], 1500);
+        assert_eq!(clips[0]["audioBase64"], crate::commands::encode_base64(b"RIFFfake"));
+        let empty = serde_json::to_value(load_response(&base, &["e".repeat(64)])).unwrap();
+        assert_eq!(empty, serde_json::json!({ "clips": [] }));
         let _ = fs::remove_dir_all(&base);
     }
 }
