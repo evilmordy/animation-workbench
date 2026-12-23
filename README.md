@@ -1,10 +1,12 @@
 # Htmlcise
 
-知识向 HTML 动画工作台（仓库 `animation-workbench`）：用 AI 生成基于 [anime.js](https://animejs.com/) 4 的教学动画，支持单文件短片和多幕长片（最长 60 分钟），带独立字幕时间表，可导出 MP4、离线 `film.html` 和 `.srt` 字幕。动画库**禁止 GSAP**。代理约束见根目录 [`AGENTS.md`](./AGENTS.md)。
+桌面端 **HTML5 科普与教学动画工作台**（仓库 `animation-workbench`）。用 HTML / SVG 与 [anime.js](https://animejs.com/) 4 编写矢量动画，结合工作区本地资料（`@` 引用）、AI 辅助编写多幕代码、TTS 旁白与字幕对齐、交互式预览与编辑，在本机渲染导出 1080p MP4。支持单文件短片和多幕长片（最长 60 分钟），可导出 MP4、离线 `film.html` 和 `.srt` 字幕。动画库**禁止 GSAP**。代理约束见根目录 [`AGENTS.md`](./AGENTS.md)。
 
-当前版本 `1.2.0`。
+当前版本 `1.2.1`。
 
-官网：<https://evilmordy.github.io/animation-workbench/>（下载、快速上手图文教程与新手科普）
+- 官网：<https://evilmordy.github.io/animation-workbench/>
+- 文档（快速上手 / 下载与环境准备 / 模型、TTS 与联网搜索配置）：<https://evilmordy.github.io/animation-workbench/docs.html>
+- 下载最新安装包：<https://github.com/evilmordy/animation-workbench/releases/latest>
 
 ## 功能
 
@@ -25,6 +27,18 @@
 
 - 字幕是独立的时间表（不写进动画代码），最多 **2000** 句；可在「分幕·字幕」面板查看、改文字、删除、点时间跳转，也可导入标准 `.srt`。
 - 预览栏的「字幕」按钮可随时显示 / 隐藏底部字幕。
+
+### TTS 配音与字幕对齐
+
+- 模型管理面板的「TTS 模型」页接入任意 OpenAI 兼容语音接口（`POST /v1/audio/speech`），预设 OpenAI TTS、硅基流动 CosyVoice、本地 Kokoro 等，可试听测试，也可停用 TTS 回到无声导出。
+- 按字幕逐句合成旁白，量出每句真实语音时长，据此调整字幕和每一幕的起止时间；预览时同步播放配音，改过字幕可「重新配音」。
+- 导出 MP4 时把旁白以 AAC 音轨混入视频。
+
+### 联网搜索与网页抓取
+
+- 双层 `web_search`：默认免 Key，先用 DuckDuckGo，失败或无结果时退回 Wikipedia；可选接入 Tavily、博查（Bocha，国内直连）、Brave Search 或自建 SearXNG，配置的源失败时自动退回免 Key 搜索并说明原因。
+- `fetch_url` 读取网页正文：只允许 `http` / `https`，连接前和每次重定向都校验解析出的 IP，拦截本机与内网地址；去掉脚本和样式后截断在 12,000 字内。
+- 「模型管理 → 联网搜索」页有「允许 AI 主动联网搜索」总开关和「测试搜索」。开启时单次生成最多联网 6 次，返回内容只作为参考资料。
 
 ### 三种导出
 
@@ -124,7 +138,7 @@ src-tauri/      Tauri 2 桌面端（Rust）：命令、钥匙串、工作区、�
 
 - 安装包未做代码签名：首次打开时系统可能拦截，放行方法见下文「安装包校验与未签名提示」。
 - 导出 MP4 依赖本机 `ffmpeg`，不随软件打包。
-- 导出 MP4 按幕 / 分块最多 4 路并发渲染，并复用静止帧；本机实测 1 分钟 1080p 成片约 46 秒。
+- 导出 MP4 用 Web Worker + OffscreenCanvas 并行渲染，按幕 / 分块最多 4 路并发，并复用静止帧，比此前快约 2.2 倍；本机实测 1 分钟 1080p 成片约 46 秒。
 - 无密钥时不能向模型生成新代码，但可以播放、编辑和导出已有成片。
 
 ## 安装包校验与未签名提示

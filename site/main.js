@@ -3,17 +3,17 @@ import { createTimeline } from "./assets/anime.esm.min.js";
 const REPO = "evilmordy/animation-workbench";
 const RELEASES_API = "https://api.github.com/repos/" + REPO + "/releases/latest";
 const FALLBACK = {
-  tag: "v1.2.0",
-  version: "1.2.0",
+  tag: "v1.2.1",
+  version: "1.2.1",
   date: "",
   assets: {
-    "win-setup": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.0/Htmlcise_1.2.0_x64-setup.exe",
-    "win-msi": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.0/Htmlcise_1.2.0_x64_en-US.msi",
-    "mac-arm": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.0/Htmlcise_1.2.0_aarch64.dmg",
-    "mac-intel": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.0/Htmlcise_1.2.0_x64.dmg",
-    "linux-deb": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.0/Htmlcise_1.2.0_amd64.deb",
-    "linux-appimage": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.0/Htmlcise_1.2.0_amd64.AppImage",
-    sums: "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.0/SHA256SUMS.txt",
+    "win-setup": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_x64-setup.exe",
+    "win-msi": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_x64_en-US.msi",
+    "mac-arm": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_aarch64.dmg",
+    "mac-intel": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_x64.dmg",
+    "linux-deb": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_amd64.deb",
+    "linux-appimage": "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/Htmlcise_1.2.1_amd64.AppImage",
+    sums: "https://github.com/evilmordy/animation-workbench/releases/download/v1.2.1/SHA256SUMS.txt",
   },
 };
 
@@ -21,34 +21,16 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
 /* ---------------- nav ---------------- */
-const nav = $("#nav");
-const onScroll = () => nav.classList.toggle("is-scrolled", window.scrollY > 8);
-window.addEventListener("scroll", onScroll, { passive: true });
-onScroll();
 const navToggle = $("#nav-toggle");
 const navLinks = $("#nav-links");
-navToggle.addEventListener("click", () => {
-  const open = navLinks.classList.toggle("is-open");
-  navToggle.setAttribute("aria-expanded", String(open));
-});
-navLinks.addEventListener("click", (e) => {
-  if (e.target.closest("a")) { navLinks.classList.remove("is-open"); navToggle.setAttribute("aria-expanded", "false"); }
-});
-const sections = ["features", "download", "quickstart", "beginner"].map((id) => document.getElementById(id));
-if ("IntersectionObserver" in window) {
-  const spy = new IntersectionObserver((entries) => {
-    for (const en of entries) {
-      if (!en.isIntersecting) continue;
-      $$(".nav-links a").forEach((a) => a.classList.toggle("is-active", a.getAttribute("href") === "#" + en.target.id));
-    }
-  }, { rootMargin: "-40% 0px -55% 0px" });
-  sections.forEach((s) => s && spy.observe(s));
-  const reveal = new IntersectionObserver((entries) => {
-    for (const en of entries) if (en.isIntersecting) { en.target.classList.add("is-in"); reveal.unobserve(en.target); }
-  }, { rootMargin: "0px 0px -8% 0px" });
-  $$(".reveal").forEach((el) => reveal.observe(el));
-} else {
-  $$(".reveal").forEach((el) => el.classList.add("is-in"));
+if (navToggle && navLinks) {
+  navToggle.addEventListener("click", () => {
+    const open = navLinks.classList.toggle("is-open");
+    navToggle.setAttribute("aria-expanded", String(open));
+  });
+  navLinks.addEventListener("click", (e) => {
+    if (e.target.closest("a")) { navLinks.classList.remove("is-open"); navToggle.setAttribute("aria-expanded", "false"); }
+  });
 }
 
 /* ---------------- download: OS detect + latest release ---------------- */
@@ -131,7 +113,7 @@ async function loadLatest() {
       date = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(d).replace(/\//g, "-");
     }
     applyRelease({ tag: j.tag_name, version: String(j.tag_name).replace(/^v/, ""), date, assets, sizes });
-  } catch { /* 离线或触发 API 限额时保留内置的 v1.2.0 链接 */ }
+  } catch { /* 离线或触发 API 限额时保留内置的 v1.2.1 链接 */ }
 }
 
 let osInfo = { os: "other", arch: "" };
@@ -145,20 +127,24 @@ function renderHeroDownload() {
   let html = "";
   let cardOs = "";
   let heroLabel = "下载 " + tag;
-  if (os === "windows") { html = mk("下载 Windows 安装程序 (.exe)", "win-setup", true) + mk("MSI 安装包", "win-msi", false); cardOs = "windows"; heroLabel = "下载 Windows 版 " + tag; detected.textContent = "已识别：Windows"; sub.textContent = "推荐下载 NSIS 安装程序，也可选 MSI"; }
+  if (os === "windows") { html = mk("下载 Windows 安装程序 (.exe)", "win-setup", true) + mk("MSI 安装包", "win-msi", false); cardOs = "windows"; heroLabel = "下载 Windows 版 " + tag; if (detected) detected.textContent = "已识别：Windows"; if (sub) sub.textContent = "推荐下载 NSIS 安装程序，也可选 MSI"; }
   else if (os === "mac") {
-    if (arch === "x86") { html = mk("下载 macOS 版 (.dmg, Intel)", "mac-intel", true) + mk("Apple Silicon 版", "mac-arm", false); cardOs = "mac-intel"; heroLabel = "下载 macOS (Intel) " + tag; detected.textContent = "已识别：macOS · Intel"; }
-    else { html = mk("下载 macOS 版 (.dmg, Apple Silicon)", "mac-arm", true) + mk("Intel 版", "mac-intel", false); cardOs = "mac-arm"; heroLabel = "下载 macOS (Apple Silicon) " + tag; detected.textContent = "已识别：macOS · Apple Silicon"; }
-    sub.textContent = "首次打开若提示未签名，见下方放行说明";
-  } else if (os === "linux") { html = mk("下载 Linux (.deb)", "linux-deb", true) + mk("AppImage（通用）", "linux-appimage", false); cardOs = "linux"; heroLabel = "下载 Linux (.deb) " + tag; detected.textContent = "已识别：Linux"; sub.textContent = "Debian / Ubuntu 选 .deb，其他发行版选 AppImage"; }
-  else { html = '<a class="btn btn-primary btn-lg" href="#dl-grid">查看全部安装包 ' + tag + "</a>"; detected.textContent = os === "android" || os === "ios" ? "Htmlcise 是桌面软件，请在电脑上下载" : "请在下方选择你的系统"; sub.textContent = "支持 Windows、macOS 与 Linux"; }
-  actions.innerHTML = html;
+    if (arch === "x86") { html = mk("下载 macOS 版 (.dmg, Intel)", "mac-intel", true) + mk("Apple Silicon 版", "mac-arm", false); cardOs = "mac-intel"; heroLabel = "下载 macOS (Intel) " + tag; if (detected) detected.textContent = "已识别：macOS · Intel"; }
+    else { html = mk("下载 macOS 版 (.dmg, Apple Silicon)", "mac-arm", true) + mk("Intel 版", "mac-intel", false); cardOs = "mac-arm"; heroLabel = "下载 macOS (Apple Silicon) " + tag; if (detected) detected.textContent = "已识别：macOS · Apple Silicon"; }
+    if (sub) sub.textContent = "首次打开若提示未签名，见下方放行说明";
+  } else if (os === "linux") { html = mk("下载 Linux (.deb)", "linux-deb", true) + mk("AppImage（通用）", "linux-appimage", false); cardOs = "linux"; heroLabel = "下载 Linux (.deb) " + tag; if (detected) detected.textContent = "已识别：Linux"; if (sub) sub.textContent = "Debian / Ubuntu 选 .deb，其他发行版选 AppImage"; }
+  else { html = '<a class="btn btn-primary btn-lg" href="#dl-grid">查看全部安装包 ' + tag + "</a>"; if (detected) detected.textContent = os === "android" || os === "ios" ? "Htmlcise 是桌面软件，请在电脑上下载" : "请在下方选择你的系统"; if (sub) sub.textContent = "支持 Windows、macOS 与 Linux"; }
+  if (actions) actions.innerHTML = html;
   $$("[data-download-label]").forEach((el) => { el.textContent = heroLabel; });
   const heroBtn = $("#hero-download");
+  if (!heroBtn) return highlightCards(cardOs);
   if (os === "windows") heroBtn.href = release.assets["win-setup"];
   else if (os === "mac") heroBtn.href = release.assets[arch === "x86" ? "mac-intel" : "mac-arm"];
   else if (os === "linux") heroBtn.href = release.assets["linux-deb"];
-  else heroBtn.href = "#download";
+  else heroBtn.href = "docs.html#download";
+  highlightCards(cardOs);
+}
+function highlightCards(cardOs) {
   $$(".dl-card").forEach((c) => {
     const on = c.dataset.os === cardOs;
     c.classList.toggle("is-detected", on);
@@ -178,6 +164,7 @@ function renderHeroDownload() {
 const toast = $("#toast");
 let toastTimer = 0;
 function showToast(msg) {
+  if (!toast) return;
   toast.textContent = msg;
   toast.classList.add("is-show");
   clearTimeout(toastTimer);
@@ -201,48 +188,78 @@ $$(".copy-btn").forEach((btn) => btn.addEventListener("click", async () => {
   setTimeout(() => { btn.textContent = "复制"; btn.classList.remove("is-done"); }, 1600);
 }));
 
-/* quickstart */
-/* 快速上手为纵向 01–05 步骤列表，无需切换 */
-
-/* beginner guide */
-const guideKeys = ["html", "key", "tts", "search"];
-const guideTabs = $$(".guide-tab");
-const guidePanels = $$(".guide-panel");
-function activateGuide(key) {
-  guideTabs.forEach((t) => { const on = t.dataset.guide === key; t.classList.toggle("is-active", on); t.setAttribute("aria-selected", String(on)); });
-  guidePanels.forEach((p) => { const on = p.dataset.guide === key; p.hidden = !on; p.classList.toggle("is-active", on); });
-}
-guideTabs.forEach((t) => t.addEventListener("click", () => activateGuide(t.dataset.guide)));
-$$("[data-guide]").filter((el) => el.tagName === "A").forEach((a) => a.addEventListener("click", () => activateGuide(a.dataset.guide)));
-activateGuide(guideKeys[0]);
-
 /* ---------------- lightbox ---------------- */
 const lightbox = $("#lightbox");
-const lightboxImg = $("#lightbox-img");
-let lastFocus = null;
-function openLightbox(src, caption, alt) {
-  lastFocus = document.activeElement;
-  lightboxImg.src = src;
-  lightboxImg.alt = alt || caption || "";
-  $("#lightbox-caption").textContent = caption || "";
-  lightbox.hidden = false;
-  document.body.style.overflow = "hidden";
-  $("#lightbox-close").focus();
+if (lightbox) {
+  const lightboxImg = $("#lightbox-img");
+  let lastFocus = null;
+  function openLightbox(src, caption, alt) {
+    lastFocus = document.activeElement;
+    lightboxImg.src = src;
+    lightboxImg.alt = alt || caption || "";
+    $("#lightbox-caption").textContent = caption || "";
+    lightbox.hidden = false;
+    document.body.style.overflow = "hidden";
+    $("#lightbox-close").focus();
+  }
+  function closeLightbox() {
+    if (lightbox.hidden) return;
+    lightbox.hidden = true;
+    lightboxImg.removeAttribute("src");
+    document.body.style.overflow = "";
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+  $$("[data-lightbox]").forEach((btn) => btn.addEventListener("click", () => {
+    const img = $("img", btn);
+    openLightbox(btn.dataset.lightbox, btn.dataset.caption, img ? img.alt : "");
+  }));
+  $("#lightbox-close").addEventListener("click", closeLightbox);
+  lightbox.addEventListener("click", (e) => { if (e.target === lightbox || e.target.tagName === "FIGURE") closeLightbox(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLightbox(); });
 }
-function closeLightbox() {
-  if (lightbox.hidden) return;
-  lightbox.hidden = true;
-  lightboxImg.removeAttribute("src");
-  document.body.style.overflow = "";
-  if (lastFocus && lastFocus.focus) lastFocus.focus();
-}
-$$("[data-lightbox]").forEach((btn) => btn.addEventListener("click", () => {
-  const img = $("img", btn);
-  openLightbox(btn.dataset.lightbox, btn.dataset.caption, img ? img.alt : "");
-}));
-$("#lightbox-close").addEventListener("click", closeLightbox);
-lightbox.addEventListener("click", (e) => { if (e.target === lightbox || e.target.tagName === "FIGURE") closeLightbox(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLightbox(); });
+
+/* ---------------- docs sidebar: scrollspy + mobile toggle ---------------- */
+(() => {
+  const sidebar = $("#docs-sidebar");
+  if (!sidebar) return;
+  const links = $$("a[href^='#']", sidebar);
+  const targets = links.map((a) => document.getElementById(a.getAttribute("href").slice(1))).filter(Boolean);
+  function setActive(id) {
+    links.forEach((a) => {
+      const on = a.getAttribute("href") === "#" + id;
+      a.classList.toggle("is-active", on);
+      if (on) a.setAttribute("aria-current", "location"); else a.removeAttribute("aria-current");
+    });
+  }
+  function update() {
+    const y = window.scrollY + 200;
+    let cur = targets[0];
+    for (const t of targets) if (t.getBoundingClientRect().top + window.scrollY <= y) cur = t;
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) cur = targets[targets.length - 1];
+    if (cur) setActive(cur.id);
+  }
+  let ticking = false;
+  window.addEventListener("scroll", () => {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => { update(); ticking = false; });
+  }, { passive: true });
+  window.addEventListener("resize", update);
+  window.addEventListener("load", update);
+  $$("img").forEach((img) => img.addEventListener("load", update));
+  update();
+
+  const toggle = $("#docs-menu-toggle");
+  function closeMenu() { sidebar.classList.remove("is-open"); if (toggle) toggle.setAttribute("aria-expanded", "false"); }
+  if (toggle) {
+    toggle.addEventListener("click", () => {
+      const open = sidebar.classList.toggle("is-open");
+      toggle.setAttribute("aria-expanded", String(open));
+    });
+    links.forEach((a) => a.addEventListener("click", closeMenu));
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+  }
+})();
 
 /* ---------------- hero stage: Fourier square-wave synthesis (anime.js 4 timeline) ---------------- */
 (() => {
