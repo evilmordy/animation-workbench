@@ -876,19 +876,23 @@ async function runTool(
       };
     }
     if (!draft && multi.scriptPlan && multi.committedScenes.size > 0) {
-      const orderedScenes: ProjectScene[] = multi.scriptPlan.scenes.map((s) =>
-        multi.committedScenes.get(s.id) ?? { id: s.id, title: s.title, durationMs: s.durationMs, code: "" },
-      );
+      const assembled = assembleCommittedScenes(multi.scriptPlan, multi.committedScenes);
+      if (!assembled.ok) {
+        return fail(
+          [`还有未定稿或代码为空的分幕：${assembled.missingIds.join("、")}，请先为每幕调用 run_draft 并 commit_draft({ sceneId })。`],
+          `分幕未全部定稿（缺 ${assembled.missingIds.join("、")}）`,
+        );
+      }
       return {
-        text: JSON.stringify({ ok: true, committed: true, sceneCount: orderedScenes.length }),
+        text: JSON.stringify({ ok: true, committed: true, sceneCount: assembled.scenes.length }),
         images: [],
-        entry: { name: call.name, status: "ok", summary: `已定稿多幕项目（${multi.committedScenes.size}/${orderedScenes.length} 幕有代码）` },
+        entry: { name: call.name, status: "ok", summary: `已定稿多幕项目（${assembled.scenes.length}/${assembled.scenes.length} 幕有代码）` },
         commit: {
           ok: true,
           code: "",
           cues: multi.scriptPlan.cues,
           durationMs: multi.scriptPlan.totalDurationMs,
-          scenes: orderedScenes,
+          scenes: assembled.scenes,
           subtitles: multi.scriptPlan.subtitles,
           steps: 0,
           mode: input.mode,
@@ -1032,8 +1036,15 @@ export async function runAgent(
 
   const currentToolCap = (): number => toolRoundsCapForScenes(multi.scriptPlan?.scenes.length ?? 0);
 
-  const hasMultiFallback = (): boolean =>
-    Boolean(multi.scriptPlan && (multi.committedScenes.size > 0 || lastPassingSceneDrafts.size > 0));
+  const hasMultiFallback = (): boolean => {
+    if (!multi.scriptPlan || multi.scriptPlan.scenes.length === 0) return false;
+    return multi.scriptPlan.scenes.every((planned) => {
+      const committed = multi.committedScenes.get(planned.id);
+      if (committed && committed.code.trim().length > 0) return true;
+      const passing = lastPassingSceneDrafts.get(planned.id);
+      return Boolean(passing && passing.code.trim().length > 0);
+    });
+  };
 
   const tryPassingDraft = async (step: number, why: string): Promise<HarnessResult | null> => {
     if (lastPassingDraft) {
@@ -1068,7 +1079,7 @@ export async function runAgent(
         // skip invalid scene draft
       }
     }
-    if (multi.committedScenes.size === 0) return null;
+    if (!assembleCommittedScenes(multi.scriptPlan, multi.committedScenes).ok) return null;
     const outcome = await runTool(
       { id: "host_commit", name: "commit_draft", arguments: "{}" },
       input,
@@ -1266,4 +1277,28 @@ export async function runAgent(
     steps: MAX_HARNESS_STEPS,
     mode: input.mode,
   };
+}
+
+/**
+ * 按 scriptPlan 顺序组装已定稿的多幕列表；
+ * 只要有任何一幕缺失或代码为空，就拒绝定稿，避免把 code: "" 的未完成幕静默放进预览与配音。
+ */
+export function assembleCommittedScenes(
+  plan: { scenes: ReadonlyArray<{ id: string }> },
+  committed: ReadonlyMap<string, ProjectScene>,
+): { ok: true; scenes: ProjectScene[] } | { ok: false; missingIds: string[] } {
+  const missingIds: string[] = [];
+  const scenes: ProjectScene[] = [];
+  for (const planned of plan.scenes) {
+    const item = committed.get(planned.id);
+    if (!item || item.code.trim().length === 0) {
+      missingIds.push(planned.id);
+    } else {
+      scenes.push(item);
+    }
+  }
+  if (missingIds.length > 0 || scenes.length === 0) {
+    return { ok: false, missingIds };
+  }
+  return { ok: true, scenes };
 }

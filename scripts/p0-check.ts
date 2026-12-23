@@ -439,4 +439,67 @@ const provider: TtsProviderInfo = {
   assert(commandsRs.includes("acquire_dialog"), "commands.rs must guard native dialogs against re-entrancy");
 }
 
+// ---- 跨平台回归：CSP media-src 放行 data: / blob: 音频（macOS WKWebView & Windows WebView2） ----
+{
+  const conf = JSON.parse(readFileSync(path.join(process.cwd(), "src-tauri/tauri.conf.json"), "utf8")) as {
+    app: { security: { csp: string } };
+  };
+  const csp = conf.app.security.csp;
+  const mediaDirective = csp.split(";").map((d) => d.trim()).find((d) => d.split(/\s+/)[0] === "media-src") ?? "";
+  const tokens = mediaDirective.split(/\s+/);
+  assert(tokens.includes("'self'") && tokens.includes("data:") && tokens.includes("blob:"), "CSP media-src must allow 'self', data:, and blob:: " + csp);
+}
+
+// ---- 跨平台回归：mp4.rs 不使用 ffmpeg 9.x 移除的 -filter_complex_script ----
+{
+  const mp4Rs = readFileSync(path.join(process.cwd(), "src-tauri/src/mp4.rs"), "utf8");
+  assert(!mp4Rs.includes("-filter_complex_script"), "mp4.rs must not emit -filter_complex_script");
+  assert(mp4Rs.includes("\"-filter_complex\""), "mp4.rs must use standard -filter_complex");
+}
+
+// ---- 跨平台回归：桌面端原生剪贴板与原生 SRT 导出命令 + 启动恢复刷新侧栏 ----
+{
+  const commandsRs = readFileSync(path.join(process.cwd(), "src-tauri/src/commands.rs"), "utf8");
+  assert(commandsRs.includes("pub async fn export_subtitles_srt("), "commands.rs must define export_subtitles_srt");
+  assert(commandsRs.includes("pub fn write_clipboard("), "commands.rs must define write_clipboard");
+  const mainSrc = readFileSync(path.join(process.cwd(), "src/main.ts"), "utf8");
+  const bootIdx = mainSrc.indexOf("const restored = await restoreLastWorkspace();");
+  assert(bootIdx !== -1, "main.ts must restore last workspace on boot");
+  const bootSlice = mainSrc.slice(bootIdx, bootIdx + 1200);
+  assert(bootSlice.includes("workspace.refreshBrowser()"), "startup workspace restore must refresh file sidebar");
+}
+
+// ---- 跨平台回归：多幕定稿兜底不允许把未完成幕写成 code: "" ----
+{
+  const { assembleCommittedScenes } = await import("../src/agent");
+  const plan = {
+    totalDurationMs: 6000,
+    scenes: [
+      { id: "s1", title: "第一幕", durationMs: 3000, summary: "a" },
+      { id: "s2", title: "第二幕", durationMs: 3000, summary: "b" },
+    ],
+    cues: [],
+    subtitles: [],
+  };
+  const partial = new Map([
+    ["s1", { id: "s1", title: "第一幕", durationMs: 3000, code: "return { render() {} };" }],
+  ]);
+  const resPartial = assembleCommittedScenes(plan, partial);
+  assert(!resPartial.ok && resPartial.missingIds.join(",") === "s2", "incomplete multi-scene commit must reject missing s2");
+
+  const emptyCode = new Map([
+    ["s1", { id: "s1", title: "第一幕", durationMs: 3000, code: "return { render() {} };" }],
+    ["s2", { id: "s2", title: "第二幕", durationMs: 3000, code: "   " }],
+  ]);
+  const resEmpty = assembleCommittedScenes(plan, emptyCode);
+  assert(!resEmpty.ok && resEmpty.missingIds.join(",") === "s2", "multi-scene commit must reject blank scene code");
+
+  const full = new Map([
+    ["s1", { id: "s1", title: "第一幕", durationMs: 3000, code: "return { render() {} };" }],
+    ["s2", { id: "s2", title: "第二幕", durationMs: 3000, code: "return { render() {} };" }],
+  ]);
+  const resFull = assembleCommittedScenes(plan, full);
+  assert(resFull.ok && resFull.scenes.length === 2, "complete multi-scene commit succeeds");
+}
+
 console.log("p0-check ok");

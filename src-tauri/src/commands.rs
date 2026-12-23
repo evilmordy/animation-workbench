@@ -18,6 +18,7 @@ use crate::skills::{self, SkillCatalog, SkillsDir};
 const PROJECT_FILE: &str = "project.json";
 const EXPORT_FILE: &str = "film.html";
 const EXPORT_MP4_FILE: &str = "film.mp4";
+const EXPORT_SRT_FILE: &str = "subtitles.srt";
 const MAX_ASSET_BYTES: u64 = 4_194_304;
 const EMPTY_PROJECT: &str = r#"{"version":2,"durationMs":12000,"prompt":"","code":"","cues":[],"breakpoints":[],"clips":[],"skills":[]}"#;
 
@@ -788,6 +789,23 @@ async fn pick_save_mp4(app: &tauri::AppHandle, session: &Session) -> Option<File
     rx.await.ok().flatten()
 }
 
+async fn pick_save_srt(app: &tauri::AppHandle, session: &Session) -> Option<FilePath> {
+    let _guard = acquire_dialog(session)?;
+    let builder = with_parent(
+        app,
+        app.dialog()
+            .file()
+            .add_filter("SRT", &["srt"])
+            .set_file_name(EXPORT_SRT_FILE)
+            .set_title("导出字幕"),
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    rx.await.ok().flatten()
+}
+
 fn project_path_in(dir: &Path) -> PathBuf {
     dir.join(PROJECT_FILE)
 }
@@ -1310,6 +1328,38 @@ pub async fn export_film_html(
 #[serde(rename_all = "camelCase")]
 pub struct Mp4SessionStart {
     pub session_id: String,
+}
+
+#[tauri::command]
+pub async fn export_subtitles_srt(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    content: String,
+) -> Result<Option<String>, CommandError> {
+    if content.trim().is_empty() {
+        return Err(CommandError::new("当前没有可导出的字幕。", "bad_request"));
+    }
+    if content.len() > project_store::MAX_PROJECT_BYTES {
+        return Err(CommandError::new("导出字幕文件过大。", "too_large"));
+    }
+    if let Some(dir) = lock(&session.workspace_dir).clone() {
+        let path = dir.join(EXPORT_SRT_FILE);
+        project_store::write_bytes_atomic(&path, content.as_bytes())
+            .map_err(|_| CommandError::new("无法导出字幕", "io"))?;
+        return Ok(Some(path.display().to_string()));
+    }
+    let Some(file) = pick_save_srt(&app, &session).await else {
+        return Ok(None);
+    };
+    let path = file_path(file, "无法导出字幕")?;
+    project_store::write_bytes_atomic(&path, content.as_bytes())
+        .map_err(|_| CommandError::new("无法导出字幕", "io"))?;
+    Ok(Some(path.display().to_string()))
+}
+
+#[tauri::command]
+pub fn write_clipboard(text: String) -> Result<(), CommandError> {
+    crate::clipboard::write_text(&text)
 }
 
 #[tauri::command]

@@ -58,6 +58,8 @@ import {
   clearDesktopProject,
   clearStoredProject,
   exportDesktopFilm,
+  exportDesktopSrt,
+  writeDesktopClipboard,
   listWorkspaceFilesRecursive,
   loadDesktopProject,
   loadProject,
@@ -1132,7 +1134,15 @@ function paintUndoButton() {
   redoButton.disabled = pending || !codeHistory.canRedo();
 }
 
-/** 复制成片代码到剪贴板：clipboard API 失败时降级 textarea 选中 copy。 */
+async function writeAppClipboard(text: string): Promise<boolean> {
+  if (desktop) {
+    const ok = await writeDesktopClipboard(text);
+    if (ok) return true;
+  }
+  return writeClipboardText(text);
+}
+
+/** 复制成片代码到剪贴板：桌面端优先走 Rust 原生剪贴板（避免 WebView2 弹窗），失败再降级网页 API。 */
 async function copyFilmCode() {
   const scenes = project.scenes ?? [];
   if (scenes.length > 0) {
@@ -1140,7 +1150,7 @@ async function copyFilmCode() {
       setStatus(NO_FILM_CODE_MESSAGE, "error");
       return;
     }
-    const copied = await writeClipboardText(formatMultiSceneCode(scenes));
+    const copied = await writeAppClipboard(formatMultiSceneCode(scenes));
     if (copied) setStatus("已复制全部 " + scenes.length + " 幕代码", "ok");
     else setStatus(copyCodeStatus(false).message, "error");
     return;
@@ -1149,7 +1159,7 @@ async function copyFilmCode() {
     setStatus(NO_FILM_CODE_MESSAGE, "error");
     return;
   }
-  const copied = await writeClipboardText(project.code);
+  const copied = await writeAppClipboard(project.code);
   const status = copyCodeStatus(copied);
   setStatus(status.message, status.tone);
 }
@@ -1630,6 +1640,7 @@ async function onSaveProject(saveAs: boolean) {
       saveState.confirm(version);
       paintSaveState();
       await workspace.refreshPath();
+      await workspace.refreshBrowser();
       setStatus(workspace.path() ? `已保存：${workspace.path()}` : "已保存", "ok");
     }
   } catch (error) {
@@ -1692,13 +1703,33 @@ async function onExportMp4() {
   }
 }
 
-function onExportSrt() {
+async function onExportSrt() {
   const subs = project.subtitles ?? [];
   if (subs.length === 0) {
     setStatus("当前没有可导出的字幕", "error");
     return;
   }
   const srt = formatSrt(subs);
+  if (desktop) {
+    if (desktopDialogBusy) return;
+    desktopDialogBusy = true;
+    try {
+      const saved = await exportDesktopSrt(srt);
+      if (!saved) {
+        setStatus("已取消字幕导出。", "info");
+        return;
+      }
+      await workspace.refreshPath();
+      await workspace.refreshBrowser();
+      setStatus(`已导出字幕（${subs.length} 句）：${saved}`, "ok");
+      workspace.note(`已导出字幕：${saved}`, "ok");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "导出字幕失败", "error");
+    } finally {
+      desktopDialogBusy = false;
+    }
+    return;
+  }
   const blob = new Blob([srt], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -1738,7 +1769,7 @@ ttsMuteButton.addEventListener("click", () => {
   ttsPlayer.sync(playheadMs, playing);
 });
 
-exportSrtButton.addEventListener("click", onExportSrt);
+exportSrtButton.addEventListener("click", () => { void onExportSrt(); });
 
 lfAddSceneButton.addEventListener("click", () => {
   project = addScene(project);
@@ -2158,6 +2189,7 @@ if (desktop) {
       enableFileButtons();
     }
     await workspace.refreshPath();
+    await workspace.refreshBrowser();
     syncProject();
     // 启动读取覆盖了内存项目；之前若有改动标记，一并清掉。
     saveState.reset();

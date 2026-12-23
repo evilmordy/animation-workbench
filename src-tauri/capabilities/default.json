@@ -44,6 +44,8 @@
     "allow-save-project",
     "allow-save-project-as",
     "allow-export-film-html",
+    "allow-export-subtitles-srt",
+    "allow-write-clipboard",
     "allow-export-mp4-start",
     "allow-export-mp4-frames",
     "allow-export-mp4-finish",

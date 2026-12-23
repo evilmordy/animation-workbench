@@ -281,6 +281,7 @@ export function mountDesktopWorkspace(host: DesktopWorkspaceHost): DesktopWorksp
       workspaceName = name;
       workspaceRelDir = "";
       paintChip();
+      renderSidebar();
     },
     clear: () => {
       workspacePath = null;

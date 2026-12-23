@@ -218,6 +218,23 @@ export async function exportDesktopFilm(html: string): Promise<string | null> {
   }
 }
 
+export async function exportDesktopSrt(srt: string): Promise<string | null> {
+  try {
+    return await invokeCommand<string | null>("export_subtitles_srt", { content: srt });
+  } catch (error) {
+    throw commandError(error, "无法导出字幕");
+  }
+}
+
+export async function writeDesktopClipboard(text: string): Promise<boolean> {
+  try {
+    await invokeCommand("write_clipboard", { text });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function readWorkspaceFile(relativePath: string): Promise<WorkspaceFile> {
   try {
     return await invokeCommand<WorkspaceFile>("read_workspace_file", { relativePath });

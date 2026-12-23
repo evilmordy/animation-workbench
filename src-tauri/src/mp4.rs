@@ -419,12 +419,16 @@ impl Mp4Manager {
             }
         } else {
             let muxed = session.temp_dir.join("muxed.mp4");
+            let video_duration_ms = (session.total_frames as u64)
+                .saturating_mul(1000)
+                .div_ceil(session.fps.max(1) as u64);
             let res = if completed_paths.len() == 1 {
                 mux_audio_into_mp4(
                     &session.bin,
                     &session.temp_dir,
                     &completed_paths[0],
                     false,
+                    video_duration_ms,
                     &clips,
                     &muxed,
                 )
@@ -435,6 +439,7 @@ impl Mp4Manager {
                         &session.temp_dir,
                         &list_path,
                         true,
+                        video_duration_ms,
                         &clips,
                         &muxed,
                     ),
@@ -656,30 +661,93 @@ fn concat_segments(
     Ok(())
 }
 
-pub(crate) fn build_audio_filter_script(start_ms_list: &[u64]) -> String {
-    let mut lines = Vec::with_capacity(start_ms_list.len() + 1);
+const AUDIO_MIX_CHUNK_SIZE: usize = 32;
+
+pub(crate) fn build_audio_filter_graph(
+    start_ms_list: &[u64],
+    input_offset: usize,
+    pad: bool,
+) -> String {
+    let mut parts = Vec::with_capacity(start_ms_list.len() + 1);
     for (idx, start_ms) in start_ms_list.iter().enumerate() {
-        let input_idx = idx + 1;
+        let input_idx = idx + input_offset;
         if *start_ms > 0 {
-            lines.push(format!(
+            parts.push(format!(
                 "[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,adelay={start_ms}|{start_ms}[a{idx}]"
             ));
         } else {
-            lines.push(format!(
+            parts.push(format!(
                 "[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a{idx}]"
             ));
         }
     }
     if start_ms_list.len() == 1 {
-        lines.push("[a0]apad[aout]".to_string());
+        if pad {
+            parts.push("[a0]apad[aout]".to_string());
+        } else {
+            parts.push("[a0]anull[aout]".to_string());
+        }
     } else {
         let inputs: String = (0..start_ms_list.len()).map(|i| format!("[a{i}]")).collect();
-        lines.push(format!(
-            "{inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,apad[aout]",
+        let tail = if pad { ",apad" } else { "" };
+        parts.push(format!(
+            "{inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0{tail}[aout]",
             start_ms_list.len()
         ));
     }
-    lines.join(";\n")
+    parts.join(";")
+}
+
+#[cfg(test)]
+pub(crate) fn build_audio_filter_script(start_ms_list: &[u64]) -> String {
+    build_audio_filter_graph(start_ms_list, 1, true)
+}
+
+fn mix_audio_chunk_to_wav(
+    bin: &str,
+    clip_paths: &[PathBuf],
+    start_ms_list: &[u64],
+    pad_to_ms: Option<u64>,
+    out_wav: &Path,
+) -> Result<(), CommandError> {
+    let filter_graph = build_audio_filter_graph(start_ms_list, 0, pad_to_ms.is_some());
+    let mut cmd = ffmpeg_command(bin);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    for clip_path in clip_paths {
+        cmd.arg("-i").arg(clip_path);
+    }
+    cmd.arg("-filter_complex")
+        .arg(&filter_graph)
+        .args(["-map", "[aout]"]);
+    if let Some(dur_ms) = pad_to_ms {
+        let secs = format!("{:.3}", (dur_ms.max(100) as f64) / 1000.0);
+        cmd.args(["-t", &secs]);
+    }
+    cmd.args(["-c:a", "pcm_f32le", "-ar", "44100", "-ac", "2"])
+        .arg(out_wav)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let output = cmd.output().map_err(|err| {
+        if err.kind() == ErrorKind::NotFound {
+            CommandError::new(MISSING_FFMPEG_MESSAGE, "missing_ffmpeg")
+        } else {
+            CommandError::new(format!("无法启动 ffmpeg 分批混音：{err}"), "ffmpeg_error")
+        }
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(CommandError::new(
+            if stderr.is_empty() {
+                format!("ffmpeg 分批混音退出异常（{}）", output.status)
+            } else {
+                format!("MP4 音频分批混音失败：{stderr}")
+            },
+            "ffmpeg_error",
+        ));
+    }
+    Ok(())
 }
 
 fn mux_audio_into_mp4(
@@ -687,8 +755,31 @@ fn mux_audio_into_mp4(
     temp_dir: &Path,
     video_input: &Path,
     is_concat_list: bool,
+    video_duration_ms: u64,
     clips: &[AudioClipInput],
     out_path: &Path,
+) -> Result<(), CommandError> {
+    mux_audio_into_mp4_with_chunk_size(
+        bin,
+        temp_dir,
+        video_input,
+        is_concat_list,
+        video_duration_ms,
+        clips,
+        out_path,
+        AUDIO_MIX_CHUNK_SIZE,
+    )
+}
+
+fn mux_audio_into_mp4_with_chunk_size(
+    bin: &str,
+    temp_dir: &Path,
+    video_input: &Path,
+    is_concat_list: bool,
+    video_duration_ms: u64,
+    clips: &[AudioClipInput],
+    out_path: &Path,
+    chunk_size: usize,
 ) -> Result<(), CommandError> {
     if clips.len() > MAX_AUDIO_CLIPS {
         return Err(CommandError::new(
@@ -696,11 +787,12 @@ fn mux_audio_into_mp4(
             "bad_request",
         ));
     }
+    let chunk_size = chunk_size.max(2);
     let mut sorted: Vec<&AudioClipInput> = clips.iter().collect();
     sorted.sort_by_key(|c| c.start_ms);
 
-    let mut clip_paths = Vec::with_capacity(sorted.len());
-    let mut start_ms_list = Vec::with_capacity(sorted.len());
+    let mut current_paths = Vec::with_capacity(sorted.len());
+    let mut current_starts = Vec::with_capacity(sorted.len());
     for (idx, clip) in sorted.iter().enumerate() {
         let b64 = match clip.audio_base64.find(',') {
             Some(pos) => &clip.audio_base64[pos + 1..],
@@ -718,14 +810,47 @@ fn mux_audio_into_mp4(
         let clip_path = temp_dir.join(format!("tts-{idx:04}.{ext}"));
         std::fs::write(&clip_path, &bytes)
             .map_err(|err| CommandError::new(format!("写入临时配音失败：{err}"), "io_error"))?;
-        clip_paths.push(clip_path);
-        start_ms_list.push(clip.start_ms);
+        current_paths.push(clip_path);
+        current_starts.push(clip.start_ms);
     }
 
-    let filter_script = build_audio_filter_script(&start_ms_list);
-    let filter_path = temp_dir.join("audio-filter.txt");
-    std::fs::write(&filter_path, filter_script)
-        .map_err(|err| CommandError::new(format!("写入混音脚本失败：{err}"), "io_error"))?;
+    // 片段多时分批混成中间 WAV，保证每次 -filter_complex 命令行远低于 Windows 32KB 上限，
+    // 兼容 ffmpeg 4.x–9.x 全版本（不依赖旧版外部脚本参数）。
+    let mut pass = 0usize;
+    while current_paths.len() > chunk_size {
+        let mut next_paths = Vec::new();
+        let mut next_starts = Vec::new();
+        for (batch_idx, (paths_chunk, starts_chunk)) in current_paths
+            .chunks(chunk_size)
+            .zip(current_starts.chunks(chunk_size))
+            .enumerate()
+        {
+            if paths_chunk.len() == 1 && starts_chunk[0] == 0 {
+                next_paths.push(paths_chunk[0].clone());
+                next_starts.push(0);
+                continue;
+            }
+            let out_wav = temp_dir.join(format!("mix-p{pass:02}-b{batch_idx:03}.wav"));
+            mix_audio_chunk_to_wav(bin, paths_chunk, starts_chunk, None, &out_wav)?;
+            next_paths.push(out_wav);
+            next_starts.push(0);
+        }
+        current_paths = next_paths;
+        current_starts = next_starts;
+        pass += 1;
+    }
+
+    // 先把多段配音混成与成片等长的单条 WAV，再与视频流封装；
+    // 既规避 ffmpeg 7.x+ 在 -f concat 与 apad 同进程运行时的 fc#0 ENOSPC 队列溢出，
+    // 也确保音频时长与视频严格对齐。
+    let mixed_wav = temp_dir.join("mixed-audio.wav");
+    mix_audio_chunk_to_wav(
+        bin,
+        &current_paths,
+        &current_starts,
+        Some(video_duration_ms.max(100)),
+        &mixed_wav,
+    )?;
 
     let mut cmd = ffmpeg_command(bin);
     cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
@@ -734,16 +859,13 @@ fn mux_audio_into_mp4(
     } else {
         cmd.arg("-i").arg(video_input);
     }
-    for clip_path in &clip_paths {
-        cmd.arg("-i").arg(clip_path);
-    }
-    cmd.arg("-filter_complex_script")
-        .arg(&filter_path)
+    cmd.arg("-i")
+        .arg(&mixed_wav)
         .args([
             "-map",
             "0:v:0",
             "-map",
-            "[aout]",
+            "1:a:0",
             "-c:v",
             "copy",
             "-c:a",
@@ -1085,5 +1207,79 @@ mod tests {
         assert!(multi.contains("adelay=2400|2400[a1]"));
         assert!(multi.contains("adelay=5100|5100[a2]"));
         assert!(multi.contains("[a0][a1][a2]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,apad[aout]"));
+        assert!(!multi.contains('\n'), "filter graph should be single-line for -filter_complex");
+
+        let chunk = build_audio_filter_graph(&[0, 500], 0, false);
+        assert!(chunk.contains("[0:a]aformat="));
+        assert!(chunk.contains("[1:a]aformat="));
+        assert!(chunk.contains("adelay=500|500[a1]"));
+        assert!(!chunk.contains("apad"), "intermediate chunk mix must not apad");
+    }
+
+    #[test]
+    fn muxes_audio_with_filter_complex_including_chunked_batches() {
+        if check_ffmpeg_available("ffmpeg").is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("awb-mp4-audio-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let video = dir.join("video.mp4");
+        let v_status = ffmpeg_command("ffmpeg")
+            .args([
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=black:s=160x90:r=30:d=1.2",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            ])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(v_status.success());
+
+        let wav = dir.join("beep.wav");
+        let a_status = ffmpeg_command("ffmpeg")
+            .args([
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=0.15",
+                "-ar", "44100", "-ac", "1",
+            ])
+            .arg(&wav)
+            .status()
+            .unwrap();
+        assert!(a_status.success());
+        let wav_b64 = base64_encode(&std::fs::read(&wav).unwrap());
+
+        let clips: Vec<AudioClipInput> = [0u64, 200, 400, 600, 800]
+            .into_iter()
+            .map(|start_ms| AudioClipInput {
+                start_ms,
+                format: "wav".to_string(),
+                audio_base64: wav_b64.clone(),
+            })
+            .collect();
+
+        // Direct single-pass -filter_complex
+        let out_direct = dir.join("out-direct.mp4");
+        mux_audio_into_mp4_with_chunk_size("ffmpeg", &dir, &video, false, 1200, &clips, &out_direct, 32)
+            .expect("direct -filter_complex mux should succeed");
+        assert!(std::fs::metadata(&out_direct).unwrap().len() > 1000);
+
+        // Multi-pass chunked -filter_complex (chunk_size=2 forces 2 reduction passes on 5 clips)
+        let out_chunked = dir.join("out-chunked.mp4");
+        let chunk_tmp = dir.join("chunk-tmp");
+        std::fs::create_dir_all(&chunk_tmp).unwrap();
+        mux_audio_into_mp4_with_chunk_size("ffmpeg", &chunk_tmp, &video, false, 1200, &clips, &out_chunked, 2)
+            .expect("chunked -filter_complex mux should succeed");
+        assert!(std::fs::metadata(&out_chunked).unwrap().len() > 1000);
+
+        // Concat list + audio mux (regression for ffmpeg 7.x+ -f concat + apad fc#0 ENOSPC)
+        let list_path = write_concat_list(&dir, &[video.clone(), video.clone()]).unwrap();
+        let out_concat = dir.join("out-concat.mp4");
+        mux_audio_into_mp4_with_chunk_size("ffmpeg", &dir, &list_path, true, 2400, &clips, &out_concat, 32)
+            .expect("concat list + audio mux should succeed");
+        assert!(std::fs::metadata(&out_concat).unwrap().len() > 1000);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

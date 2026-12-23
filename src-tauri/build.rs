@@ -41,6 +41,8 @@ fn main() {
             "save_project",
             "save_project_as",
             "export_film_html",
+            "export_subtitles_srt",
+            "write_clipboard",
             "export_mp4_start",
             "export_mp4_frames",
             "export_mp4_finish",

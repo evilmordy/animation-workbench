@@ -1,4 +1,5 @@
 mod check;
+mod clipboard;
 mod commands;
 mod deepseek;
 mod error;
@@ -63,6 +64,8 @@ pub fn run() {
             commands::save_project,
             commands::save_project_as,
             commands::export_film_html,
+            commands::export_subtitles_srt,
+            commands::write_clipboard,
             commands::export_mp4_start,
             commands::export_mp4_frames,
             commands::export_mp4_finish,
@@ -121,6 +124,8 @@ mod tests {
         assert!(names.contains(&"allow-open-recent-workspace"));
         assert!(names.contains(&"allow-cancel-generate"));
         assert!(names.contains(&"allow-export-film-html"));
+        assert!(names.contains(&"allow-export-subtitles-srt"));
+        assert!(names.contains(&"allow-write-clipboard"));
         assert!(names.contains(&"allow-export-mp4-start"));
         assert!(names.contains(&"allow-export-mp4-frames"));
         assert!(names.contains(&"allow-export-mp4-finish"));
