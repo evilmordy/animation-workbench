@@ -107,6 +107,35 @@ export function clearDesktopProject(): Promise<void> {
   return task;
 }
 
+export type WorkspaceOutputSyncStatus = {
+  outputDir: string;
+  hasHtml: boolean;
+  hasSrt: boolean;
+};
+
+export function syncWorkspaceOutputs(
+  html: string | null,
+  srt: string | null,
+): Promise<WorkspaceOutputSyncStatus | null> {
+  if (!isDesktop()) return Promise.resolve(null);
+  const task = desktopWrites.then(() =>
+    invokeCommand<WorkspaceOutputSyncStatus | null>("sync_workspace_outputs", { html, srt }),
+  );
+  desktopWrites = task.then(
+    () => undefined,
+    () => undefined,
+  );
+  return task;
+}
+
+export async function openOutputDir(): Promise<string> {
+  try {
+    return await invokeCommand<string>("open_output_dir");
+  } catch (error) {
+    throw commandError(error, "无法打开 output 文件夹");
+  }
+}
+
 
 export async function getWorkspaceInfo(): Promise<{ path: string | null; name: string | null }> {
   try {

@@ -3,6 +3,7 @@ import { STAGE_WIDTH } from "./shared";
 import { mountModelPanel } from "./model-panel";
 import { createModelPicker } from "./model-picker";
 import { mountEffortPicker } from "./effort-picker";
+import { mountPanelResizers, type PanelResizers } from "./resizers";
 import { createSkillModal } from "./skill-modal";
 import {
   addBreakpoint,
@@ -32,6 +33,7 @@ import {
   isMultiScene,
   parseMarkedScript,
   parseSrt,
+  promptWantsSubtitles,
   resolveSceneAt,
   sceneTimeOffsets,
 } from "./subtitles";
@@ -64,12 +66,15 @@ import {
   loadDesktopProject,
   loadProject,
   openDesktopFile,
+  openOutputDir,
   openRecentWorkspace,
   readWorkspaceFileUnified,
   restoreLastWorkspace,
   saveDesktopFile,
   saveDesktopProject,
   saveProject,
+  syncWorkspaceOutputs,
+  type WorkspaceOutputSyncStatus,
 } from "./storage";
 import { mountDesktopWorkspace, type DesktopWorkspace } from "./desktop-workspace";
 import { createFilmRun, type FilmRun } from "./film-run";
@@ -153,7 +158,13 @@ const loopButton = byId<HTMLButtonElement>("loop-clip");
 const deleteButton = byId<HTMLButtonElement>("delete-breakpoint");
 const durationInput = byId<HTMLInputElement>("duration");
 const durationModeSelect = byId<HTMLSelectElement>("duration-mode");
+const durationAutoButton = byId<HTMLButtonElement>("duration-auto-btn");
+const durationManualButton = byId<HTMLButtonElement>("duration-manual-btn");
 const durationUnit = byId<HTMLSpanElement>("duration-unit");
+const stageEmpty = byId<HTMLDivElement>("stage-empty");
+const emptyOpenProjectButton = byId<HTMLButtonElement>("empty-open-project");
+const emptyImportSubtitleButton = byId<HTMLButtonElement>("empty-import-subtitle");
+const subtitleTrackEl = byId<HTMLDivElement>("subtitle-track");
 const resetButton = byId<HTMLButtonElement>("reset");
 const helpToggleButton = byId<HTMLButtonElement>("help-toggle");
 const statusEl = byId<HTMLParagraphElement>("status");
@@ -166,8 +177,52 @@ const saveButton = byId<HTMLButtonElement>("save-project");
 const saveAsButton = byId<HTMLButtonElement>("save-project-as");
 const exportMp4Button = byId<HTMLButtonElement>("export-mp4");
 const cancelExportButton = byId<HTMLButtonElement>("cancel-export");
+const exportMenuSlot = byId<HTMLElement>("export-menu-slot");
+const exportMenuBtn = byId<HTMLButtonElement>("export-menu-btn");
+const exportMenuDot = byId<HTMLElement>("export-menu-dot");
+const exportMenu = byId<HTMLElement>("export-menu");
+const exportMenuStatus = byId<HTMLElement>("export-menu-status");
+const exportMenuStatusText = byId<HTMLElement>("export-menu-status-text");
+const exportMenuStatusPills = byId<HTMLElement>("export-menu-status-pills");
+const exportOpenOutputButton = byId<HTMLButtonElement>("export-open-output");
 const exportButton = byId<HTMLButtonElement>("export-film");
 const exportSrtButton = byId<HTMLButtonElement>("export-srt");
+const exportSrtBadge = byId<HTMLElement>("export-srt-badge");
+const wsSyncFooter = byId<HTMLElement>("ws-sync-footer");
+const wsSyncOpenButton = byId<HTMLButtonElement>("ws-sync-open");
+const wsSyncLabel = byId<HTMLElement>("ws-sync-label");
+const wsSyncPills = byId<HTMLElement>("ws-sync-pills");
+const wantSubtitlesInput = byId<HTMLInputElement>("want-subtitles");
+const subtitleIntentHint = byId<HTMLElement>("subtitle-intent-hint");
+const WANT_SUBTITLES_KEY = "htmlcise.wantSubtitles";
+let wantSubtitlesToggle = (() => {
+  try {
+    return localStorage.getItem(WANT_SUBTITLES_KEY) !== "0";
+  } catch {
+    return true;
+  }
+})();
+
+function paintSubtitleIntent() {
+  const detected = promptWantsSubtitles(promptInput.value);
+  wantSubtitlesInput.checked = wantSubtitlesToggle;
+  wantSubtitlesInput.title = detected && !wantSubtitlesToggle
+    ? "提示词已要求字幕，本次生成会附带同步字幕，可导出 .srt"
+    : "同时生成同步旁白字幕，可导出 .srt";
+  subtitleIntentHint.hidden = !(detected && !wantSubtitlesToggle);
+}
+
+wantSubtitlesInput.addEventListener("change", () => {
+  wantSubtitlesToggle = wantSubtitlesInput.checked;
+  try {
+    localStorage.setItem(WANT_SUBTITLES_KEY, wantSubtitlesToggle ? "1" : "0");
+  } catch {
+    // 存储不可用时只在本次会话生效
+  }
+  paintSubtitleIntent();
+});
+promptInput.addEventListener("input", paintSubtitleIntent);
+paintSubtitleIntent();
 const subtitleToggleButton = byId<HTMLButtonElement>("subtitle-toggle");
 const ttsSynthButton = byId<HTMLButtonElement>("tts-synth");
 const ttsMuteButton = byId<HTMLButtonElement>("tts-mute");
@@ -383,13 +438,134 @@ function paintSaveState() {
   saveStateEl.dataset.state = label === "未保存" ? "dirty" : "saved";
 }
 
+type OutputSyncState = {
+  synced: boolean;
+  hasHtml: boolean;
+  hasSrt: boolean;
+  outputDir: string | null;
+};
+
+let outputSyncState: OutputSyncState = {
+  synced: false,
+  hasHtml: false,
+  hasSrt: false,
+  outputDir: null,
+};
+
+function buildWorkspaceOutputPayloads(snapshot: Project): { html: string | null; srt: string | null } {
+  const html = hasRenderableFilm(snapshot) ? buildFilmHtml(snapshot) : null;
+  const subs = (snapshot.subtitles ?? []).filter((line) => line.text.trim().length > 0);
+  const srt = subs.length > 0 ? formatSrt(subs) : null;
+  return { html, srt };
+}
+
+function renderOutputPills(container: HTMLElement, hasHtml: boolean, hasSrt: boolean) {
+  container.replaceChildren();
+  const labels: string[] = [];
+  if (hasHtml) labels.push("HTML");
+  if (hasSrt) labels.push("SRT");
+  container.hidden = labels.length === 0;
+  for (const label of labels) {
+    const pill = document.createElement("span");
+    pill.className = "export-pill";
+    pill.textContent = label;
+    container.append(pill);
+  }
+}
+
+function applyOutputSyncStatus(status: WorkspaceOutputSyncStatus | null) {
+  if (!status) {
+    outputSyncState = { synced: false, hasHtml: false, hasSrt: false, outputDir: null };
+  } else {
+    outputSyncState = {
+      synced: status.hasHtml || status.hasSrt,
+      hasHtml: status.hasHtml,
+      hasSrt: status.hasSrt,
+      outputDir: status.outputDir,
+    };
+  }
+  paintExportOutputsUi();
+}
+
+function paintExportOutputsUi() {
+  const wsOpen = desktop && Boolean(workspace?.path?.());
+  const synced = wsOpen && outputSyncState.synced;
+
+  exportMenuDot.hidden = !synced;
+  exportOpenOutputButton.disabled = !wsOpen;
+  exportOpenOutputButton.title = wsOpen
+    ? (outputSyncState.outputDir ? `打开 ${outputSyncState.outputDir}` : "打开工作区 output 文件夹")
+    : "请先打开工作区文件夹";
+
+  if (synced) {
+    exportMenuStatus.dataset.state = "synced";
+    exportMenuStatusText.textContent = "已自动同步至 output/";
+    renderOutputPills(exportMenuStatusPills, outputSyncState.hasHtml, outputSyncState.hasSrt);
+  } else if (wsOpen) {
+    exportMenuStatus.dataset.state = "connected";
+    exportMenuStatusText.textContent = "工作区已连接 · 生成后自动同步至 output/";
+    renderOutputPills(exportMenuStatusPills, false, false);
+  } else {
+    exportMenuStatus.dataset.state = "idle";
+    exportMenuStatusText.textContent = "未打开工作区 · 可手动另存";
+    renderOutputPills(exportMenuStatusPills, false, false);
+  }
+
+  wsSyncFooter.hidden = !wsOpen;
+  if (wsOpen) {
+    wsSyncOpenButton.dataset.state = synced ? "synced" : "connected";
+    wsSyncLabel.textContent = synced ? "output/ 已同步" : "output/ 待生成";
+    wsSyncOpenButton.title = outputSyncState.outputDir
+      ? `点击打开 ${outputSyncState.outputDir}`
+      : "点击打开工作区 output 文件夹";
+    renderOutputPills(wsSyncPills, synced && outputSyncState.hasHtml, synced && outputSyncState.hasSrt);
+  }
+}
+
+function isExportMenuOpen(): boolean {
+  return !exportMenu.hidden;
+}
+
+function openExportMenu() {
+  paintExportOutputsUi();
+  exportMenu.hidden = false;
+  exportMenuBtn.setAttribute("aria-expanded", "true");
+}
+
+function closeExportMenu() {
+  if (exportMenu.hidden) return;
+  exportMenu.hidden = true;
+  exportMenuBtn.setAttribute("aria-expanded", "false");
+}
+
+async function onOpenOutputDir() {
+  closeExportMenu();
+  if (!desktop || !workspace.path()) {
+    setStatus("请先打开工作区文件夹", "info");
+    return;
+  }
+  try {
+    const opened = await openOutputDir();
+    setStatus(`已打开：${opened}`, "ok");
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "无法打开 output 文件夹", "error");
+  }
+}
+
 function queueDesktopSave(snapshot: Project): Promise<void> {
   const version = saveState.version();
+  const outputs = buildWorkspaceOutputPayloads(snapshot);
   desktopChain = desktopChain
     .then(() => saveDesktopProject(snapshot))
-    .then(() => {
+    .then(async () => {
       saveState.confirm(version);
       paintSaveState();
+      try {
+        const status = await syncWorkspaceOutputs(outputs.html, outputs.srt);
+        applyOutputSyncStatus(status);
+      } catch {
+        // 同步 output 失败不阻断项目保存状态
+      }
     })
     .catch(() => {
       setStatus("无法保存", "error");
@@ -656,12 +832,54 @@ async function runTtsNarration(options: { auto?: boolean } = {}) {
   }
 }
 
+function paintSubtitleTrack(subs: readonly { id: string; startMs: number; endMs: number; text: string }[]) {
+  subtitleTrackEl.replaceChildren();
+  const nonEmpty = subs.filter((line) => line.text.trim().length > 0);
+  if (nonEmpty.length === 0 || project.durationMs <= 0) {
+    const emptyClip = document.createElement("div");
+    emptyClip.className = "sub-clip-empty";
+    emptyClip.textContent = "生成后自动填充同步字幕轨";
+    subtitleTrackEl.append(emptyClip);
+    return;
+  }
+  for (const line of nonEmpty) {
+    const startPct = Math.max(0, Math.min(100, (line.startMs / project.durationMs) * 100));
+    const endPct = Math.max(startPct, Math.min(100, (line.endMs / project.durationMs) * 100));
+    const block = document.createElement("div");
+    block.className = "sub-clip";
+    block.style.left = `${startPct}%`;
+    block.style.width = `${Math.max(0.8, endPct - startPct)}%`;
+    block.title = `${formatTime(line.startMs)} – ${formatTime(line.endMs)} · ${line.text}`;
+    block.textContent = line.text;
+    subtitleTrackEl.append(block);
+  }
+}
+
+function paintStageEmpty() {
+  const hasCode =
+    project.code.trim().length > 0 ||
+    (project.scenes?.some((s) => s.code.trim().length > 0) ?? false);
+  stageEmpty.hidden = hasCode;
+}
+
 function paintLongFilmControls() {
+  paintSubtitleIntent();
+  paintStageEmpty();
   const scenes = project.scenes ?? [];
   const subs = project.subtitles ?? [];
   const showSubs = project.showSubtitles !== false;
+  paintSubtitleTrack(subs);
 
-  exportSrtButton.hidden = subs.length === 0;
+  const exportableSubs = subs.filter((line) => line.text.trim().length > 0);
+  exportSrtButton.hidden = false;
+  exportSrtButton.disabled = exportableSubs.length === 0;
+  exportSrtBadge.textContent = exportableSubs.length === 0 ? "暂无字幕" : `${exportableSubs.length} 句`;
+  exportSrtBadge.dataset.hasSubs = exportableSubs.length > 0 ? "true" : "false";
+  exportSrtButton.title =
+    exportableSubs.length === 0
+      ? "暂无字幕：开启「附带字幕」生成，或在分幕面板导入字幕/口播稿"
+      : `另存标准 .srt 字幕文件（共 ${exportableSubs.length} 句）`;
+  paintExportOutputsUi();
   subtitleToggleButton.hidden = subs.length === 0;
   subtitleToggleButton.setAttribute("aria-pressed", showSubs ? "true" : "false");
   paintTtsControls();
@@ -775,6 +993,12 @@ function syncDurationControls() {
   const multi = isMultiScene(project);
   durationModeSelect.value = project.durationAuto ? "auto" : "manual";
   durationModeSelect.disabled = multi;
+  durationAutoButton.disabled = multi;
+  durationManualButton.disabled = multi;
+  durationAutoButton.classList.toggle("is-active", project.durationAuto);
+  durationManualButton.classList.toggle("is-active", !project.durationAuto);
+  durationAutoButton.setAttribute("aria-pressed", project.durationAuto ? "true" : "false");
+  durationManualButton.setAttribute("aria-pressed", !project.durationAuto ? "true" : "false");
   durationInput.max = multi ? "3600" : "180";
   durationInput.disabled = multi || project.durationAuto;
   durationUnit.textContent = multi ? "秒（分幕汇总）" : project.durationAuto ? "Auto" : "秒";
@@ -1215,6 +1439,7 @@ let fileMentions: FileMentionsController;
 
 filmRun = createFilmRun({
   getProject: () => project,
+  wantsSubtitles: () => wantSubtitlesToggle,
   setProject: (next) => {
     project = next;
   },
@@ -1509,8 +1734,9 @@ track.addEventListener("dblclick", (event) => {
   applyAdd(timeline.timeFromClientX(event.clientX));
 });
 
-durationModeSelect.addEventListener("change", () => {
-  const auto = durationModeSelect.value === "auto";
+function applyDurationAuto(auto: boolean) {
+  if (isMultiScene(project)) return;
+  durationModeSelect.value = auto ? "auto" : "manual";
   project = setDurationAuto(project, auto);
   if (!auto) {
     // 切回手填：用当前时长填入并启用输入。
@@ -1518,7 +1744,13 @@ durationModeSelect.addEventListener("change", () => {
   }
   persist();
   syncProject();
+}
+
+durationModeSelect.addEventListener("change", () => {
+  applyDurationAuto(durationModeSelect.value === "auto");
 });
+durationAutoButton.addEventListener("click", () => applyDurationAuto(true));
+durationManualButton.addEventListener("click", () => applyDurationAuto(false));
 
 durationInput.addEventListener("change", () => {
   const result = setDuration(project, Number(durationInput.value) * 1000);
@@ -1549,11 +1781,17 @@ resetButton.addEventListener("click", () => {
       if (desktop) {
         try {
           await desktopChain;
+          try {
+            await syncWorkspaceOutputs(null, null);
+          } catch {
+            // 清理旧 output 文件失败不阻断清空项目
+          }
           await clearDesktopProject();
         } catch {
           setStatus("无法保存", "error");
           return;
         }
+        applyOutputSyncStatus(null);
         workspace.clear();
         adoptProject(createDefaultProject());
         return;
@@ -1573,6 +1811,7 @@ function activePromptField(): HTMLTextAreaElement {
   return promptInput;
 }
 
+let resizers: PanelResizers | null = null;
 workspace = mountDesktopWorkspace({
   desktop,
   onOpenRecent: (path) => {
@@ -1581,6 +1820,34 @@ workspace = mountDesktopWorkspace({
   onStatus: setStatus,
   onOpenWorkspace: () => void onOpenProject(),
   onPickFile: (path) => fileMentions.insertMention(path),
+  onSidebarToggle: () => resizers?.sync(),
+});
+resizers = mountPanelResizers({
+  workspace: document.querySelector<HTMLElement>(".workspace")!,
+  leftResizer: byId<HTMLElement>("left-resizer"),
+  rightResizer: byId<HTMLElement>("right-resizer"),
+  isLeftOpen: () => workspace.isSidebarOpen(),
+  onLayoutChange: () => {
+    fitFrame();
+    timeline.paintRuler();
+  },
+});
+
+emptyOpenProjectButton.addEventListener("click", () => {
+  if (desktop) {
+    void onOpenProject();
+    return;
+  }
+  workspace.setSidebarOpen(true);
+  setSidebarTab("files");
+  setStatus("浏览器预览模式下请在桌面客户端打开本地工作区，或直接输入 Prompt 生成动画", "info");
+});
+
+emptyImportSubtitleButton.addEventListener("click", () => {
+  workspace.setSidebarOpen(true);
+  setSidebarTab("chapters");
+  lfImportBox.hidden = false;
+  lfImportText.focus();
 });
 
 fileMentions = createFileMentionsController({
@@ -1769,7 +2036,27 @@ ttsMuteButton.addEventListener("click", () => {
   ttsPlayer.sync(playheadMs, playing);
 });
 
-exportSrtButton.addEventListener("click", () => { void onExportSrt(); });
+exportMenuBtn.addEventListener("click", (event) => {
+  event.stopPropagation();
+  if (isExportMenuOpen()) closeExportMenu();
+  else openExportMenu();
+});
+exportOpenOutputButton.addEventListener("click", () => {
+  void onOpenOutputDir();
+});
+wsSyncOpenButton.addEventListener("click", () => {
+  void onOpenOutputDir();
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!isExportMenuOpen()) return;
+  const target = event.target as Node | null;
+  if (target && exportMenuSlot.contains(target)) return;
+  closeExportMenu();
+});
+exportSrtButton.addEventListener("click", () => {
+  closeExportMenu();
+  void onExportSrt();
+});
 
 lfAddSceneButton.addEventListener("click", () => {
   project = addScene(project);
@@ -1885,6 +2172,7 @@ cancelExportButton.addEventListener("click", () => {
   mp4Abort.abort();
 });
 exportButton.addEventListener("click", () => {
+  closeExportMenu();
   void onExportFilm();
 });
 workspace.bind();
@@ -1999,6 +2287,12 @@ window.addEventListener("keydown", (event) => {
     if (!(mod && (key === "s" || key === "o"))) return;
   }
   if (event.key === "Escape") {
+    if (isExportMenuOpen()) {
+      event.preventDefault();
+      closeExportMenu();
+      exportMenuBtn.focus();
+      return;
+    }
     const settingsOpen = !document.getElementById("settings-layer")?.hasAttribute("hidden");
     closeApiPop();
     if (settingsOpen) return;

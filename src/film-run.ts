@@ -30,6 +30,8 @@ export type FilmRunTone = "info" | "ok" | "error";
 
 export type FilmRunHost = {
   getProject: () => Project;
+  /** 界面「附带字幕」开关是否打开（提示词里的字幕要求由 Agent 侧自行识别）。 */
+  wantsSubtitles?: () => boolean;
   setProject: (project: Project) => void;
   getBreakpointId: () => string | null;
   getClipId: () => string | null;
@@ -119,7 +121,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       }));
       host.pushCodeHistory();
       let nextProject = setScenes(host.getProject(), checkedScenes, true);
-      if (multiScene.subtitles) {
+      if (multiScene.subtitles && multiScene.subtitles.length > 0) {
         nextProject = setSubtitles(nextProject, multiScene.subtitles);
       }
       if (cues && cues.length > 0) nextProject = replaceCues(nextProject, cues);
@@ -138,7 +140,8 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       const next = setDuration(host.getProject(), durationMs);
       if (next.ok) host.setProject(next.project);
     }
-    if (multiScene?.subtitles) {
+    // 单幕结果带字幕时写入；没带字幕（局部修改、未要求字幕）时保留工程原有字幕。
+    if (multiScene?.subtitles && multiScene.subtitles.length > 0) {
       host.setProject(setSubtitles(host.getProject(), multiScene.subtitles));
     }
     if (cues) host.setProject(replaceCues(host.getProject(), cues));
@@ -325,6 +328,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
         prompt: project.prompt.trim(),
         durationMs: project.durationMs,
         ...(project.durationAuto ? { durationAuto: true as const } : {}),
+        ...(host.wantsSubtitles?.() ? { wantSubtitles: true as const } : {}),
         skills: project.skills,
         ...(await referencesOf(project.prompt.trim())),
       ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),

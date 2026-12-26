@@ -364,3 +364,100 @@ export function hasRenderableFilm(project: Pick<Project, "code" | "scenes">): bo
   }
   return project.code.trim().length > 0;
 }
+
+const SUBTITLE_KEYWORD = /\.srt|\bsrt\b|字幕|旁白|口播|解说词|\bsubtitles?\b|\bcaptions?\b/gi;
+const NEGATION_BEFORE = /(不要|不用|不需要|无需|不需|不必|别|勿|没有|不带|不加|不附带|不生成|不导出|不配|去掉|去除|取消|关闭|无|没)\s*(再|要|需要|加|附带|生成|导出|带|配|显示|任何|the|any)?\s*$/;
+const NEGATION_BEFORE_EN = /\b(no|without|not|don't|dont|do not|skip)\s+(need\s+|want\s+|any\s+|the\s+)?$/i;
+const NEGATION_AFTER = /^\s*(文件)?\s*(不要|不用|不需要|无需|不必|免了|就不用)/;
+
+/**
+ * 判断提示词是否明确要求字幕 / .srt（.srt、srt、字幕、旁白、口播、解说词、subtitle、caption）。
+ * 被否定的说法（如「不要字幕」「无字幕」「不需要旁白」「without subtitles」）不算。
+ */
+export function promptWantsSubtitles(prompt: string): boolean {
+  const text = String(prompt ?? "");
+  for (const match of text.matchAll(SUBTITLE_KEYWORD)) {
+    const index = match.index ?? 0;
+    const before = text.slice(Math.max(0, index - 12), index);
+    const after = text.slice(index + match[0].length, index + match[0].length + 8);
+    if (NEGATION_BEFORE.test(before) || NEGATION_BEFORE_EN.test(before) || NEGATION_AFTER.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
+export type DraftSubtitlesResult =
+  | { ok: true; subtitles: SubtitleLine[] }
+  | { ok: false; problem: string };
+
+function readMs(value: unknown): number | null {
+  const n = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return typeof n === "number" && Number.isFinite(n) ? Math.round(n) : null;
+}
+
+/**
+ * 校验并规整单幕 commit_draft 传入的 subtitles：
+ * 丢弃空文本与无效区间，裁剪到 [0, durationMs]，文本截到 MAX_SUBTITLE_TEXT，按 startMs 排序，最多 MAX_SUBTITLES 句。
+ * 传了内容却一句都不可用时返回错误，让模型按格式重传。
+ */
+export function normalizeDraftSubtitles(value: unknown, durationMs: number): DraftSubtitlesResult {
+  if (value === undefined || value === null) return { ok: true, subtitles: [] };
+  if (!Array.isArray(value)) {
+    return { ok: false, problem: 'subtitles 必须是数组，例如 [{"startMs":0,"endMs":3000,"text":"第一句旁白"}]。' };
+  }
+  const limit = Math.max(0, Math.round(durationMs));
+  const out: SubtitleLine[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as { startMs?: unknown; endMs?: unknown; text?: unknown };
+    const text = typeof rec.text === "string" ? codePointSlice(rec.text.trim(), MAX_SUBTITLE_TEXT) : "";
+    const start = readMs(rec.startMs);
+    const end = readMs(rec.endMs);
+    if (!text || start === null || end === null || end <= start) continue;
+    const startMs = Math.max(0, Math.min(start, limit));
+    const endMs = Math.max(0, Math.min(end, limit));
+    if (endMs - startMs < 100) continue;
+    out.push({ id: "", startMs, endMs, text });
+    if (out.length >= MAX_SUBTITLES) break;
+  }
+  if (value.length > 0 && out.length === 0) {
+    return {
+      ok: false,
+      problem: `subtitles 里没有可用的字幕：每句需要 text 非空、0 <= startMs < endMs <= ${limit}（毫秒）。`,
+    };
+  }
+  out.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+  return { ok: true, subtitles: out.map((line, idx) => ({ ...line, id: `sub-${String(idx + 1).padStart(4, "0")}` })) };
+}
+
+/**
+ * 宿主兜底：模型始终没给字幕时，按参考分割标题（不够则用提示词分句）在整片时长上均分生成字幕，保证用户要的 .srt 不为空。
+ */
+export function fallbackSubtitles(
+  prompt: string,
+  cues: readonly CueDraft[] | null,
+  durationMs: number,
+): SubtitleLine[] {
+  const limit = Math.max(MIN_DURATION_MS, Math.round(durationMs));
+  let texts = (cues ?? [])
+    .slice()
+    .sort((a, b) => a.timeMs - b.timeMs)
+    .map((cue) => cue.title.trim())
+    .filter(Boolean);
+  if (texts.length < 2) {
+    texts = String(prompt ?? "")
+      .replace(/(请|帮我|给我)?\s*(附带|生成|导出|加上|带上|输出)?\s*(\.srt|srt)\s*(字幕|文件)?/gi, " ")
+      .split(/[。！？!?；;\n]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+  }
+  if (texts.length === 0) texts = ["旁白"];
+  texts = texts.slice(0, 40);
+  const slot = limit / texts.length;
+  return texts.map((text, idx) => ({
+    id: `sub-${String(idx + 1).padStart(4, "0")}`,
+    startMs: Math.round(idx * slot),
+    endMs: Math.round(idx === texts.length - 1 ? limit : (idx + 1) * slot - 100),
+    text: codePointSlice(text, MAX_SUBTITLE_TEXT),
+  }));
+}

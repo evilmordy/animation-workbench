@@ -25,9 +25,16 @@ import { applyPatches, parsePatches, scopeProblem, shellProblem } from "./patch"
 import { MAX_CUE_TITLE, MAX_CUES, MAX_DURATION_MS, MIN_DURATION_MS, STAGE_HEIGHT, STAGE_WIDTH, codePointSlice } from "./shared";
 import type { SkillCatalog, SkillText } from "./skills";
 import { alignCuesWithStoryboard, summarizeLayoutFrames, validateStoryboard, type StoryboardPlan } from "./storyboard";
-import { buildScriptTimetable, type ScriptSceneInput, type ScriptTimetable } from "./subtitles";
+import {
+  buildScriptTimetable,
+  fallbackSubtitles,
+  normalizeDraftSubtitles,
+  promptWantsSubtitles,
+  type ScriptSceneInput,
+  type ScriptTimetable,
+} from "./subtitles";
 import { outsideWindowTimelineProblem, timelineCoverageProblem } from "./timeline";
-import type { CueDraft, GenerateRequest, ProjectScene } from "./types";
+import type { CueDraft, GenerateRequest, ProjectScene, SubtitleLine } from "./types";
 
 export type { CapturedFrame, DraftTrialResult, LayoutFrameReport };
 
@@ -332,6 +339,8 @@ type ToolOutcome = {
   nextSceneDraft?: { sceneId: string; draft: SessionDraft };
   nextScriptPlan?: ScriptTimetable;
   committedScene?: ProjectScene;
+  /** commit_draft 被拒前模型已给出的合法单幕字幕，供之后的定稿沿用。 */
+  offeredSubtitles?: SubtitleLine[];
   nextStoryboard?: SessionStoryboard;
   commit?: Extract<HarnessResult, { ok: true }>;
   /** run_draft 的结果状态，供无进展检测使用。problems 越小越好。 */
@@ -343,6 +352,44 @@ type ToolOutcome = {
   capturedSceneId?: string;
 };
 
+type SubtitleState = {
+  /** 本次生成要求产出字幕。 */
+  wanted: boolean;
+  /** 模型此前在 commit_draft 里给出、但因其它校验被拒而未写入的字幕。 */
+  offered: SubtitleLine[] | null;
+};
+
+const SUBTITLE_SCHEMA_EXAMPLE =
+  '"subtitles": [{"startMs": 0, "endMs": 3200, "text": "第一句旁白"}, {"startMs": 3400, "endMs": 7000, "text": "第二句旁白"}]';
+
+export const SUBTITLE_REQUEST_NOTE =
+  "【字幕要求】用户要求生成同步字幕（可导出 .srt）。定稿时必须产出字幕，二选一：" +
+  "① 单文件短片：调用 commit_draft 时附带 " + SUBTITLE_SCHEMA_EXAMPLE +
+  "，按动画节奏为每句旁白/讲解给出整片绝对毫秒的起止时间，句子覆盖主要内容；" +
+  "② 多幕长片：先调用 set_script_plan 提交各幕讲稿句，字幕时间表由宿主生成。" +
+  "若 commit_draft 没带字幕会被拒绝，请补上 subtitles 后重新调用 commit_draft。不要把字幕文字画进画面代替字幕数据。";
+
+/** 多幕定稿的字幕：讲稿字幕优先；要求字幕但讲稿没有字幕句时，宿主兜底才补生成，模型自己定稿则原样返回（由调用处决定是否拒绝）。 */
+function multiPlanSubtitles(
+  plan: ScriptTimetable,
+  state: SubtitleState,
+  hostCommit: boolean,
+  prompt: string,
+): SubtitleLine[] {
+  if (plan.subtitles.length > 0 || !state.wanted) return plan.subtitles;
+  if (state.offered && state.offered.length > 0) return state.offered;
+  if (!hostCommit) return plan.subtitles;
+  return fallbackSubtitles(prompt, plan.cues, plan.totalDurationMs);
+}
+
+function missingSubtitlesMessage(): string {
+  return (
+    "用户要求生成字幕（.srt），但本次定稿没有字幕。请重新调用 commit_draft 并附带 " +
+    SUBTITLE_SCHEMA_EXAMPLE +
+    "；或者（多幕长片）先调用 set_script_plan 提交讲稿再逐幕定稿。"
+  );
+}
+
 async function runTool(
   call: ToolCall,
   input: GenerateRequest,
@@ -351,6 +398,7 @@ async function runTool(
   storyboard: SessionStoryboard | null,
   multi: MultiSceneSession,
   imagesAllowed: boolean,
+  subtitleState: SubtitleState = { wanted: false, offered: null },
 ): Promise<ToolOutcome> {
   const record = parseJsonArgs(call.arguments);
 
@@ -841,6 +889,10 @@ async function runTool(
         : [];
       if (multi.scriptPlan && remaining.length === 0) {
         const orderedScenes = multi.scriptPlan.scenes.map((s) => nextCommitted.get(s.id)!);
+        const planSubs = multiPlanSubtitles(multi.scriptPlan, subtitleState, call.id === "host_commit", input.prompt);
+        if (subtitleState.wanted && planSubs.length === 0) {
+          return fail([missingSubtitlesMessage()], "缺少用户要求的字幕");
+        }
         return {
           text: JSON.stringify({ ok: true, committed: true, sceneId, allScenesCommitted: true, sceneCount: orderedScenes.length }),
           images: [],
@@ -852,7 +904,7 @@ async function runTool(
             cues: multi.scriptPlan.cues,
             durationMs: multi.scriptPlan.totalDurationMs,
             scenes: orderedScenes,
-            subtitles: multi.scriptPlan.subtitles,
+            subtitles: planSubs,
             steps: 0,
             mode: input.mode,
           },
@@ -883,6 +935,8 @@ async function runTool(
           `分幕未全部定稿（缺 ${assembled.missingIds.join("、")}）`,
         );
       }
+      const assembledSubs = multiPlanSubtitles(multi.scriptPlan, subtitleState, call.id === "host_commit", input.prompt);
+      if (subtitleState.wanted && assembledSubs.length === 0) return fail([missingSubtitlesMessage()], "缺少用户要求的字幕");
       return {
         text: JSON.stringify({ ok: true, committed: true, sceneCount: assembled.scenes.length }),
         images: [],
@@ -893,7 +947,7 @@ async function runTool(
           cues: multi.scriptPlan.cues,
           durationMs: multi.scriptPlan.totalDurationMs,
           scenes: assembled.scenes,
-          subtitles: multi.scriptPlan.subtitles,
+          subtitles: assembledSubs,
           steps: 0,
           mode: input.mode,
         },
@@ -923,13 +977,36 @@ async function runTool(
     const finalCues = storyboard ? alignCuesWithStoryboard(chosenCues, storyboard.plan, draft.durationMs) : chosenCues;
     const coverage = timelineCoverageProblem(draft.durationMs, finalized, finalCues);
     if (coverage) errors.push(coverage);
-    if (errors.length > 0) return fail(errors, `定稿未通过（${errors.length} 项校验问题）`);
+    const parsedSubs = normalizeDraftSubtitles(record.subtitles, draft.durationMs);
+    if (!parsedSubs.ok) errors.push(parsedSubs.problem);
+    let singleSubtitles = parsedSubs.ok ? parsedSubs.subtitles : [];
+    if (singleSubtitles.length === 0 && subtitleState.offered) singleSubtitles = subtitleState.offered;
+    const planSubtitles = multi.scriptPlan?.subtitles ?? [];
+    if (errors.length > 0) {
+      return {
+        ...fail(errors, `定稿未通过（${errors.length} 项校验问题）`),
+        ...(parsedSubs.ok && parsedSubs.subtitles.length > 0 ? { offeredSubtitles: parsedSubs.subtitles } : {}),
+      };
+    }
+    const hostCommit = call.id === "host_commit";
+    let subtitleFallback = false;
+    if (subtitleState.wanted && singleSubtitles.length === 0 && planSubtitles.length === 0) {
+      if (!hostCommit) return fail([missingSubtitlesMessage()], "缺少用户要求的字幕");
+      singleSubtitles = fallbackSubtitles(input.prompt, finalCues, draft.durationMs);
+      subtitleFallback = true;
+    }
     const autoDuration = input.mode === "create" && input.durationAuto === true;
     const note = typeof record.summary === "string" && record.summary.trim() ? "：" + record.summary.trim().slice(0, 120) : "";
     return {
       text: JSON.stringify({ ok: true, committed: true }),
       images: [],
-      entry: { name: call.name, status: "ok", summary: `已采用 draft 定稿（${Math.round(draft.durationMs / 1000)}s）${note}` },
+      entry: {
+        name: call.name,
+        status: "ok",
+        summary:
+          `已采用 draft 定稿（${Math.round(draft.durationMs / 1000)}s）${note}` +
+          (singleSubtitles.length > 0 ? ` · ${singleSubtitles.length} 句字幕${subtitleFallback ? "（宿主按参考分割兜底生成）" : ""}` : ""),
+      },
       commit: {
         ok: true,
         code: finalized,
@@ -937,6 +1014,7 @@ async function runTool(
         steps: 0,
         mode: input.mode,
         ...(autoDuration ? { durationMs: draft.durationMs } : {}),
+        ...(singleSubtitles.length > 0 ? { subtitles: singleSubtitles } : planSubtitles.length > 0 ? { subtitles: planSubtitles } : {}),
       },
     };
   }
@@ -989,6 +1067,23 @@ export async function runAgent(
   opening?: ChatMessage[],
 ): Promise<HarnessResult> {
   const messages: ChatMessage[] = opening ? opening.map((message) => ({ ...message })) : openingChatMessages(input, skills);
+  const subtitleState: SubtitleState = {
+    // 只在新建整片时强制字幕；局部修改不重新产出字幕，也不覆盖工程里已有的字幕。
+    wanted: input.mode === "create" && (input.wantSubtitles === true || promptWantsSubtitles(input.prompt)),
+    offered: null,
+  };
+  if (subtitleState.wanted) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i]!;
+      if (message.role !== "user") continue;
+      if (typeof message.content === "string") {
+        messages[i] = { ...message, content: message.content + "\n\n" + SUBTITLE_REQUEST_NOTE };
+      } else if (Array.isArray(message.content)) {
+        messages[i] = { ...message, content: [...message.content, { type: "text", text: SUBTITLE_REQUEST_NOTE }] };
+      }
+      break;
+    }
+  }
   let toolsEnabled = true;
   let imagesAllowed = true;
   let toolRounds = 0;
@@ -1056,6 +1151,7 @@ export async function runAgent(
         storyboard,
         multi,
         imagesAllowed,
+        subtitleState,
       );
       if (!outcome.commit) return null;
       sink.note(why + "，已自动采用最近一份通过校验的 draft 定稿。");
@@ -1088,6 +1184,7 @@ export async function runAgent(
       storyboard,
       multi,
       imagesAllowed,
+      subtitleState,
     );
     if (!outcome.commit) return null;
     sink.note(why + "，已自动采用已通过校验的多幕草稿定稿。");
@@ -1145,7 +1242,7 @@ export async function runAgent(
           if (isWeb) webCalls += 1;
           const outcome: ToolOutcome = isWeb
             ? await runWebTool(call, tools, webEnabled ? webCalls : MAX_WEB_TOOL_CALLS + 1)
-            : await runTool(call, input, tools, draft, storyboard, multi, imagesAllowed);
+            : await runTool(call, input, tools, draft, storyboard, multi, imagesAllowed, subtitleState);
           if (outcome.nextDraft) {
             draft = outcome.nextDraft;
             draftClean = Boolean(outcome.draftClean);
@@ -1168,6 +1265,7 @@ export async function runAgent(
             }
           }
           if (outcome.nextStoryboard) storyboard = outcome.nextStoryboard;
+          if (outcome.offeredSubtitles) subtitleState.offered = outcome.offeredSubtitles;
           if (call.name === "run_draft" && outcome.draftStatus) {
             const status = outcome.draftStatus;
             if (status.passed && outcome.nextDraft) lastPassingDraft = outcome.nextDraft;
@@ -1245,6 +1343,14 @@ export async function runAgent(
       const finalCues = storyboard
         ? alignCuesWithStoryboard(outcome.cues, storyboard.plan, finalDuration)
         : outcome.cues;
+      // 正文直接输出代码的路径不经过 commit_draft：要求字幕时依次沿用模型给过的字幕、分幕讲稿字幕，否则宿主兜底生成。
+      const textSubtitles = !subtitleState.wanted
+        ? null
+        : subtitleState.offered ??
+          (multi.scriptPlan && multi.scriptPlan.subtitles.length > 0
+            ? multi.scriptPlan.subtitles
+            : fallbackSubtitles(input.prompt, finalCues, finalDuration));
+      if (textSubtitles) sink.note(`已附带 ${textSubtitles.length} 句字幕，可在顶栏「导出 SRT」保存 .srt。`);
       return {
         ok: true,
         code: outcome.code,
@@ -1252,6 +1358,7 @@ export async function runAgent(
         steps: step,
         mode: input.mode,
         durationMs: outcome.durationMs,
+        ...(textSubtitles ? { subtitles: textSubtitles } : {}),
       };
     }
     lastProblem = outcome.problem;

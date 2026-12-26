@@ -1061,6 +1061,23 @@ pub fn autosave_project(
 }
 
 #[tauri::command]
+pub fn sync_workspace_outputs(
+    session: tauri::State<'_, Session>,
+    html: Option<String>,
+    srt: Option<String>,
+) -> Result<Option<project_store::WorkspaceOutputSyncStatus>, CommandError> {
+    let Some(dir) = lock(&session.workspace_dir).clone() else {
+        return Ok(None);
+    };
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    project_store::sync_workspace_outputs_in_dir(&dir, html.as_deref(), srt.as_deref())
+        .map(Some)
+        .map_err(|_| CommandError::new("无法同步工作区输出", "io"))
+}
+
+#[tauri::command]
 pub fn clear_autosave(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
@@ -1489,7 +1506,9 @@ fn collect_workspace_files_recursive(
             format!("{rel_prefix}/{name}")
         };
         if file_type.is_dir() {
-            if is_ignored_workspace_dir(&name) {
+            if is_ignored_workspace_dir(&name)
+                || (depth == 0 && name == project_store::WORKSPACE_OUTPUT_DIR)
+            {
                 continue;
             }
             if depth < MAX_WORKSPACE_RECURSIVE_DEPTH {
@@ -1652,6 +1671,9 @@ pub fn list_workspace_files(
             format!("{rel}/{name}")
         };
         if file_type.is_dir() {
+            if rel.is_empty() && name == project_store::WORKSPACE_OUTPUT_DIR {
+                continue;
+            }
             entries.push(WorkspaceEntry {
                 path: child_rel,
                 name: name.to_string(),
@@ -1713,6 +1735,20 @@ pub fn open_workspace_root(session: tauri::State<'_, Session>) -> Result<String,
     }
     spawn_open(&root)?;
     Ok(root.display().to_string())
+}
+
+#[tauri::command]
+pub fn open_output_dir(session: tauri::State<'_, Session>) -> Result<String, CommandError> {
+    let root = lock(&session.workspace_dir)
+        .clone()
+        .ok_or_else(|| CommandError::new("未打开工作区", "no_workspace"))?;
+    if !root.is_dir() {
+        return Err(CommandError::new("工作区已失效", "missing_workspace"));
+    }
+    let output_dir = root.join(project_store::WORKSPACE_OUTPUT_DIR);
+    let target = if output_dir.is_dir() { output_dir } else { root };
+    spawn_open(&target)?;
+    Ok(target.display().to_string())
 }
 
 #[tauri::command]
@@ -1873,9 +1909,12 @@ mod workspace_agent_tests {
         std::fs::create_dir_all(base.join("docs")).unwrap();
         std::fs::create_dir_all(base.join("node_modules/pkg")).unwrap();
         std::fs::create_dir_all(base.join(".git")).unwrap();
+        std::fs::create_dir_all(base.join("output")).unwrap();
         std::fs::write(base.join("project.json"), "{}").unwrap();
         std::fs::write(base.join("node_modules/pkg/a.txt"), "skip").unwrap();
         std::fs::write(base.join(".git/HEAD"), "skip").unwrap();
+        std::fs::write(base.join("output/animation.html"), "<html>skip</html>").unwrap();
+        std::fs::write(base.join("output/subtitles.srt"), "1\n00:00:00,000 --> 00:00:01,000\nskip\n").unwrap();
         std::fs::write(base.join("docs/notes.md"), "# Hello\nΔv = 3.12 km/s").unwrap();
 
         let mut out = Vec::new();

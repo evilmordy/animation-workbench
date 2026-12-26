@@ -554,4 +554,131 @@ const provider: TtsProviderInfo = {
   assert(!html.includes("item.seek(time, true)"), "exported HTML must not mute anime.js callbacks on seek");
 }
 
+// 回归：字幕 / .srt 生成 UX —— 提示词意图识别、单幕 commit_draft 字幕、要求字幕时的定稿强制
+{
+  const { promptWantsSubtitles, normalizeDraftSubtitles } = await import("../src/subtitles");
+  const { runAgent } = await import("../src/agent");
+  for (const p of ["做一个动画，最后导出.srt", "需要 SRT 文件", "请配上字幕", "加旁白", "口播讲解", "写一段解说词", "with subtitles", "add captions"]) {
+    assert(promptWantsSubtitles(p), `promptWantsSubtitles should detect: ${p}`);
+  }
+  for (const p of ["不要字幕", "无字幕", "不需要字幕", "不用旁白", "字幕不要", "without subtitles", "no srt", "做一个动画", "describe the scene"]) {
+    assert(!promptWantsSubtitles(p), `promptWantsSubtitles should ignore: ${p}`);
+  }
+  const norm = normalizeDraftSubtitles(
+    [
+      { startMs: 5000, endMs: 7000, text: "第二句" },
+      { startMs: -50, endMs: 2000, text: "第一句" },
+      { startMs: 3000, endMs: 3000, text: "无效区间" },
+      { startMs: 11000, endMs: 15000, text: "第三句" },
+    ],
+    12000,
+  );
+  assert(norm.ok && norm.subtitles.length === 3, "normalizeDraftSubtitles keeps valid lines");
+  assert(norm.ok && norm.subtitles.map((s) => s.text).join("|") === "第一句|第二句|第三句", "normalizeDraftSubtitles sorts by startMs");
+  assert(norm.ok && norm.subtitles[0]!.startMs === 0 && norm.subtitles[2]!.endMs === 12000, "normalizeDraftSubtitles clamps to duration");
+
+  type TR = import("../src/agent-protocol").TurnResult;
+  const turn = (toolCalls: TR["toolCalls"], content = ""): TR => ({
+    content, reasoning: "", notes: [], toolsDisabled: false, imagesDisabled: false, toolCalls,
+  });
+  const film = [
+    'const box = document.createElement("div");',
+    'box.style.cssText = "position:absolute;left:80px;top:180px;width:120px;height:120px;background:#d7dbe2;";',
+    "root.appendChild(box);",
+    "const tl = createTimeline({ autoplay: false });",
+    'tl.add(box, { x: 460, duration: 900, ease: "outCubic" }, 400);',
+    'tl.add(box, { opacity: 0.6, duration: 400 }, 10500);',
+    "return tl;",
+  ].join("\n");
+  const tools: import("../src/agent").AgentTools = {
+    captureFrames: async (_c, _d, times) => times.map((timeMs) => ({ timeMs, png: "data:image/png;base64,CAP" })),
+    trialDraft: async () => ({ ok: true, runtimeErrors: [] }),
+    inspectLayout: async (_c, _d, times) => times.map((timeMs) => ({ timeMs, emptyStage: false, visibleCount: 3, overflows: [], overlaps: [], zeroSizeSvgs: [] })),
+    previewErrors: () => [],
+    listSkills: async () => ({ skills: [], errors: [] }),
+    readSkill: async () => "",
+    currentCode: () => film,
+    durationMs: () => 12_000,
+  };
+  const sink = { note: () => {}, round: () => {} };
+  const subs = [
+    { startMs: 6000, endMs: 11000, text: "方块向右移动" },
+    { startMs: 0, endMs: 5000, text: "开场" },
+  ];
+
+  // 单幕 commit_draft 带 subtitles：接受并规整
+  {
+    const turns = [
+      turn([{ id: "d1", name: "run_draft", arguments: JSON.stringify({ code: film }) }]),
+      turn([{ id: "k1", name: "commit_draft", arguments: JSON.stringify({ subtitles: subs }) }]),
+    ];
+    let i = 0;
+    const res = await runAgent({ mode: "create", prompt: "方块向右移动", durationMs: 12_000 }, async () => turns[i++]!, [], tools, sink);
+    assert(res.ok && res.subtitles?.length === 2, "single-scene commit_draft accepts subtitles");
+    assert(res.ok && res.subtitles![0]!.text === "开场" && res.subtitles![0]!.id === "sub-0001", "single-scene subtitles normalized and sorted");
+  }
+
+  // 提示词要求 .srt，commit_draft 没带字幕：拒绝并给出格式；补上后通过
+  {
+    const turns = [
+      turn([{ id: "d1", name: "run_draft", arguments: JSON.stringify({ code: film }) }]),
+      turn([{ id: "k1", name: "commit_draft", arguments: "{}" }]),
+      turn([{ id: "k2", name: "commit_draft", arguments: JSON.stringify({ subtitles: subs }) }]),
+    ];
+    let i = 0;
+    const seen: string[] = [];
+    let openingUser = "";
+    const res = await runAgent(
+      { mode: "create", prompt: "方块向右移动，并导出 .srt", durationMs: 12_000 },
+      async (req) => {
+        if (i === 0) {
+          const u = req.messages.find((m) => m.role === "user");
+          openingUser = typeof u?.content === "string" ? u.content : "";
+        }
+        for (const m of req.messages) if (m.role === "tool" && m.tool_call_id === "k1") seen.push(typeof m.content === "string" ? m.content : JSON.stringify(m.content));
+        return turns[i++]!;
+      },
+      [],
+      tools,
+      sink,
+    );
+    assert(openingUser.includes("【字幕要求】"), "subtitle request note appended to user turn");
+    assert(seen.some((t) => t.includes("没有字幕") && t.includes("startMs")), "commit_draft without subtitles rejected with actionable message");
+    assert(res.ok && res.subtitles?.length === 2, "commit_draft with subtitles accepted after rejection");
+  }
+
+  // 界面开关 wantSubtitles: true，提示词没提字幕：同样强制
+  {
+    const turns = [
+      turn([{ id: "d1", name: "run_draft", arguments: JSON.stringify({ code: film }) }]),
+      turn([{ id: "k1", name: "commit_draft", arguments: "{}" }]),
+      turn([{ id: "k2", name: "commit_draft", arguments: JSON.stringify({ subtitles: subs }) }]),
+    ];
+    let i = 0;
+    let rejected = false;
+    const res = await runAgent(
+      { mode: "create", prompt: "方块向右移动", durationMs: 12_000, wantSubtitles: true },
+      async (req) => {
+        for (const m of req.messages) if (m.role === "tool" && m.tool_call_id === "k1") rejected = true;
+        return turns[i++]!;
+      },
+      [],
+      tools,
+      sink,
+    );
+    assert(rejected && res.ok && res.subtitles?.length === 2, "wantSubtitles toggle enforces subtitles on commit_draft");
+  }
+
+  // 未要求字幕：commit_draft 不带字幕照常定稿，结果不带 subtitles
+  {
+    const turns = [
+      turn([{ id: "d1", name: "run_draft", arguments: JSON.stringify({ code: film }) }]),
+      turn([{ id: "k1", name: "commit_draft", arguments: "{}" }]),
+    ];
+    let i = 0;
+    const res = await runAgent({ mode: "create", prompt: "方块向右移动", durationMs: 12_000 }, async () => turns[i++]!, [], tools, sink);
+    assert(res.ok && !res.subtitles, "no subtitle requirement keeps previous commit behavior");
+  }
+}
+
 console.log("p0-check ok");

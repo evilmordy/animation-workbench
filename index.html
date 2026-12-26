@@ -14,15 +14,15 @@
         <div class="brand">Htmlcise</div>
         <button id="app-version" type="button" class="app-version" title="检查更新"></button>
         <a id="update-badge" class="update-badge" href="https://github.com/evilmordy/animation-workbench/releases" target="_blank" rel="noopener noreferrer" hidden></a>
-        <span id="workspace-chip" class="workspace-chip" hidden title=""></span>
-        <button id="workspace-sidebar-toggle" type="button" class="ws-toggle" title="工作区文件栏（Ctrl+B）" aria-label="工作区文件栏" aria-controls="workspace-sidebar" aria-expanded="false">
+        <button id="workspace-sidebar-toggle" type="button" class="ws-toggle" title="工作区 / 分幕（Ctrl+B）" aria-label="工作区 / 分幕" aria-controls="workspace-sidebar" aria-expanded="false">
           <svg class="ws-toggle-icon" viewBox="0 0 16 16" aria-hidden="true">
-            <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3" />
-            <path d="M6 2.75v10.5" stroke="currentColor" stroke-width="1.3" />
-            <path d="M3.4 5.6h1.2M3.4 7.6h1.2M3.4 9.6h1.2" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" />
+            <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.35" />
+            <path d="M5.8 2.75v10.5" stroke="currentColor" stroke-width="1.35" />
           </svg>
+          <span class="ws-toggle-label">工作区 / 分幕</span>
           <span id="workspace-sidebar-count" class="ws-toggle-count" hidden></span>
         </button>
+        <span id="workspace-chip" class="workspace-chip" hidden title=""></span>
         <span id="save-state" class="save-state" role="status" hidden></span>
         <div class="api-slot" id="api-slot">
           <button id="api-chip" type="button" class="api-chip" hidden title="快速切换模型（Ctrl+K）" aria-expanded="false" aria-controls="model-picker" aria-label="快速切换模型">
@@ -40,18 +40,63 @@
         </div>
         <div class="spacer"></div>
         <div id="file-slot" class="file-slot" hidden>
-          <button id="open-project" type="button" class="btn btn-ghost" disabled title="打开本地文件夹作为工作区（Ctrl+O）">打开工作区</button>
-          <button id="save-project" type="button" class="btn btn-ghost" disabled title="保存到当前工作区（Ctrl+S）">保存</button>
-          <button id="save-project-as" type="button" class="btn btn-ghost" disabled>另存为</button>
+          <button id="open-project" type="button" class="btn btn-bordered" disabled title="打开本地文件夹作为工作区（Ctrl+O）">打开工作区</button>
+          <button id="save-project" type="button" class="btn btn-bordered" disabled title="保存到当前工作区（Ctrl+S）">保存</button>
+          <button id="save-project-as" type="button" class="btn btn-bordered" disabled>另存为</button>
         </div>
         <div class="export-slot">
-          <button id="export-mp4" type="button" class="btn btn-export" title="导出 H.264 MP4 视频（1920×1080 · 30fps）">导出 MP4</button>
-          <button id="cancel-export" type="button" class="btn btn-ghost" hidden title="取消正在进行的 MP4 导出">取消</button>
-          <button id="export-film" type="button" class="btn btn-ghost" title="导出可离线打开的成片 HTML">导出 HTML</button>
-          <button id="export-srt" type="button" class="btn btn-ghost" hidden title="导出标准 .srt 字幕文件">导出 SRT</button>
+          <button id="export-mp4" type="button" class="btn btn-export" title="导出 H.264 MP4 视频（1920×1080 · 30fps）">
+            <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2.5v7.5M5 7.2 8 10.2l3-3M3 12.8h10" />
+            </svg>
+            <span>导出 MP4</span>
+          </button>
+          <button id="cancel-export" type="button" class="btn btn-bordered" hidden title="取消正在进行的 MP4 导出">取消</button>
+          <div class="export-menu-slot" id="export-menu-slot">
+            <button id="export-menu-btn" type="button" class="btn btn-bordered export-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu" title="打开 output 文件夹或手动另存 HTML / SRT">
+              <span id="export-menu-dot" class="export-sync-dot" hidden aria-hidden="true"></span>
+              <span>更多导出</span>
+              <span class="export-caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="export-menu" class="export-menu" role="menu" aria-label="更多导出" hidden>
+              <div id="export-menu-status" class="export-menu-status" data-state="idle">
+                <span class="export-status-dot" aria-hidden="true"></span>
+                <span id="export-menu-status-text" class="export-status-text">未打开工作区 · 可手动另存</span>
+                <span id="export-menu-status-pills" class="export-status-pills" hidden></span>
+              </div>
+              <button id="export-open-output" type="button" class="export-menu-item" role="menuitem" disabled>
+                <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M1.8 4.2c0-.6.4-1 1-1h3l1.3 1.4h6.1c.6 0 1 .4 1 1v6.2c0 .6-.4 1-1 1H2.8c-.6 0-1-.4-1-1V4.2Z" />
+                </svg>
+                <span class="export-menu-label">打开 output 文件夹</span>
+              </button>
+              <div class="export-menu-sep" role="separator"></div>
+              <button id="export-film" type="button" class="export-menu-item" role="menuitem" title="另存可离线打开的成片 HTML">
+                <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4.2 2.2h4.6L12 5.4v8.4H4.2z" />
+                  <path d="M8.8 2.2v3.2H12" />
+                </svg>
+                <span class="export-menu-label">另存 HTML…</span>
+              </button>
+              <button id="export-srt" type="button" class="export-menu-item" role="menuitem" disabled title="暂无字幕：开启「附带字幕」生成，或在分幕面板导入字幕/口播稿">
+                <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="3.2" width="12" height="9.6" rx="1.6" />
+                  <path d="M4.6 9.5h3.2M9.2 9.5h2.2M4.6 7h5" />
+                </svg>
+                <span class="export-menu-label">另存 SRT 字幕…</span>
+                <span id="export-srt-badge" class="export-menu-badge">暂无字幕</span>
+              </button>
+            </div>
+          </div>
         </div>
-        <button id="reset" type="button" class="btn btn-ghost" data-tip="清空项目">清空</button>
-        <button id="help-toggle" type="button" class="btn btn-ghost help-btn" title="快捷键帮助（?）" aria-label="快捷键帮助" aria-haspopup="dialog" aria-controls="help-layer" aria-expanded="false">?</button>
+        <span class="top-vdiv" aria-hidden="true"></span>
+        <button id="reset" type="button" class="btn btn-reset" title="清空当前项目" data-tip="清空项目">
+          <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.2 4.5h9.6M6.2 4.5V3.2h3.6v1.3M4.6 4.5l.6 8.3h5.6l.6-8.3" />
+          </svg>
+          <span>清空</span>
+        </button>
+        <button id="help-toggle" type="button" class="btn-help" title="快捷键（?）" data-tip="快捷键（?）" aria-label="快捷键" aria-haspopup="dialog" aria-expanded="false">?</button>
       </header>
 
       <div class="workspace">
@@ -74,54 +119,101 @@
             <div id="ws-sidebar-folder" class="ws-sidebar-folder" hidden>
               <svg class="ws-folder-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.2c0-.6.4-1 1-1h3l1.3 1.4h6.1c.6 0 1 .4 1 1v6.2c0 .6-.4 1-1 1H2.8c-.6 0-1-.4-1-1V4.2Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" /></svg>
               <span id="ws-sidebar-name" class="ws-sidebar-name"></span>
-              <button id="ws-sidebar-switch" type="button" class="btn btn-ghost btn-sm" hidden title="切换到其它文件夹（Ctrl+O）">切换</button>
+              <button id="ws-sidebar-switch" type="button" class="btn btn-bordered btn-sm" hidden title="切换到其它文件夹（Ctrl+O）">切换</button>
             </div>
             <div id="ws-sidebar-list" class="ws-sidebar-list" role="tree" aria-label="工作区可读文件"></div>
             <div id="ws-sidebar-empty" class="ws-sidebar-empty" hidden>
               <p id="ws-sidebar-empty-text">未打开工作区</p>
-              <button id="ws-sidebar-open" type="button" class="btn btn-ghost btn-sm" hidden>打开工作区</button>
+              <p class="ws-sidebar-hint">输入 @ 可引用工作区里的参考文件</p>
+              <button id="ws-sidebar-open" type="button" class="btn btn-bordered btn-sm" hidden>打开工作区</button>
             </div>
           </div>
           <div id="ws-chapters-pane" class="ws-pane lf-pane" hidden>
             <div class="lf-section">
               <div class="lf-head">
                 <span class="lf-title">分幕 <span id="lf-scene-count" class="ws-count">0</span></span>
-                <button id="lf-add-scene" type="button" class="btn btn-ghost btn-sm">+ 添加幕</button>
+                <button id="lf-add-scene" type="button" class="btn btn-bordered btn-sm">+ 添加幕</button>
               </div>
               <div id="lf-scene-list" class="lf-list"></div>
             </div>
             <div class="lf-section">
               <div class="lf-head">
                 <span class="lf-title">字幕 <span id="lf-sub-count" class="ws-count">0</span></span>
-                <button id="lf-import-toggle" type="button" class="btn btn-ghost btn-sm">导入讲稿/SRT</button>
               </div>
+              <button id="lf-import-toggle" type="button" class="btn btn-bordered lf-import-btn">
+                <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 10.5V3.5M5.2 6.2 8 3.4l2.8 2.8M3 12.6h10" />
+                </svg>
+                <span>导入字幕 / 口播稿</span>
+              </button>
               <div id="lf-import-box" class="lf-import-box" hidden>
                 <textarea id="lf-import-text" class="lf-import-text" rows="5" spellcheck="false" placeholder="粘贴带 <!-- step:1 标题 --> 标记的讲稿，或标准 .srt 字幕…"></textarea>
                 <div class="lf-import-actions">
                   <button id="lf-import-apply" type="button" class="btn btn-primary btn-sm">生成时间表</button>
-                  <button id="lf-import-cancel" type="button" class="btn btn-ghost btn-sm">取消</button>
+                  <button id="lf-import-cancel" type="button" class="btn btn-bordered btn-sm">取消</button>
                 </div>
               </div>
               <div id="lf-sub-list" class="lf-list lf-sub-list"></div>
             </div>
           </div>
+          <div id="ws-sync-footer" class="ws-sync-footer" hidden>
+            <button id="ws-sync-open" type="button" class="ws-sync-chip" data-state="idle" title="打开工作区 output 文件夹">
+              <span class="ws-sync-dot" aria-hidden="true"></span>
+              <span id="ws-sync-label" class="ws-sync-label">output/ 待生成</span>
+              <span id="ws-sync-pills" class="ws-sync-pills" hidden></span>
+            </button>
+          </div>
         </aside>
+
+        <div id="left-resizer" class="splitter" role="separator" aria-orientation="vertical" aria-label="拖拽调整左侧栏宽度（双击复位）" title="拖拽调整左侧栏宽度（双击复位）" tabindex="0" hidden>
+          <span class="splitter-grip" aria-hidden="true"></span>
+        </div>
+
         <section class="monitor" aria-label="预览">
-          <div class="chrome-bar">
-            <span>预览</span>
+          <div class="chrome-bar monitor-head">
+            <span class="monitor-title">预览</span>
+            <span class="stage-meta-badge mono">1920×1080 · 30fps</span>
             <span id="scene-indicator" class="scene-indicator" hidden></span>
             <span class="spacer"></span>
-            <button id="tts-synth" type="button" class="btn btn-ghost btn-sm tts-btn" hidden title="使用当前 TTS 为旁白配音并对齐时间轴">配音</button>
-            <button id="tts-mute" type="button" class="btn btn-ghost btn-sm tts-mute" hidden aria-pressed="false" title="切换预览配音静音">声音</button>
-            <button id="subtitle-toggle" type="button" class="btn btn-ghost btn-sm subtitle-toggle" hidden aria-pressed="true" title="切换底部字幕显示">字幕</button>
+            <button id="tts-synth" type="button" class="btn btn-bordered btn-sm tts-btn" hidden title="使用当前 TTS 为旁白配音并对齐时间轴">配音</button>
+            <button id="tts-mute" type="button" class="btn btn-bordered btn-sm tts-mute" hidden aria-pressed="false" title="切换预览配音静音">声音</button>
+            <button id="subtitle-toggle" type="button" class="btn btn-bordered btn-sm subtitle-toggle" hidden aria-pressed="true" title="切换底部字幕显示">字幕</button>
             <span class="time-jump"><span id="monitor-time" class="mono time-jump-label" title="点击输入精确位置" aria-label="当前时间，点击输入精确位置">0:00.0</span><input class="time-jump-input mono" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="跳转到时间（秒或 分:秒）" hidden /></span>
           </div>
           <div class="stage-view">
             <div id="frame" class="frame">
               <iframe id="preview" title="动画预览" src="/preview.html" sandbox="allow-scripts" tabindex="-1"></iframe>
+              <div id="stage-empty" class="stage-empty">
+                <div class="stage-empty-ico" aria-hidden="true">
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
+                    <path d="M7 4.5v15M17 4.5v15M2.5 9.5h4.5M2.5 14.5h4.5M17 9.5h4.5M17 14.5h4.5" />
+                  </svg>
+                </div>
+                <h2 class="stage-empty-title">开始你的第一部动画</h2>
+                <p class="stage-empty-sub">在右侧输入科普或教学主题点击生成，或直接打开已有工程</p>
+                <div class="stage-empty-acts">
+                  <button id="empty-open-project" type="button" class="btn btn-bordered">
+                    <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M2 4.4c0-.6.5-1.1 1.1-1.1h3l1.3 1.5h5.5c.6 0 1.1.5 1.1 1.1v6c0 .6-.5 1.1-1.1 1.1H3.1c-.6 0-1.1-.5-1.1-1.1V4.4Z" />
+                    </svg>
+                    <span>打开项目</span>
+                  </button>
+                  <button id="empty-import-subtitle" type="button" class="btn btn-bordered">
+                    <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M8 10.5V3.5M5.2 6.2 8 3.4l2.8 2.8M3 12.6h10" />
+                    </svg>
+                    <span>导入字幕 / 口播稿</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </section>
+
+        <div id="right-resizer" class="splitter" role="separator" aria-orientation="vertical" aria-label="拖拽调整右侧栏宽度（双击复位）" title="拖拽调整右侧栏宽度（双击复位）" tabindex="0">
+          <span class="splitter-grip" aria-hidden="true"></span>
+        </div>
 
         <aside class="inspector" aria-label="编辑">
           <div class="mode-switch" role="tablist" aria-label="编辑对象">
@@ -130,28 +222,36 @@
             <button id="mode-clip" type="button" role="tab" aria-selected="false">片段</button>
           </div>
           <div id="film-panel" class="panel">
-            <div class="chrome-bar">
-              <span>整片</span>
-              <label class="dur">
-                <select id="duration-mode" aria-label="时长模式">
+            <div class="insp-row duration-row">
+              <span class="insp-label">时长</span>
+              <div class="dur">
+                <div class="seg-toggle" role="group" aria-label="时长模式">
+                  <button id="duration-auto-btn" type="button" class="seg-toggle-btn" aria-pressed="false">自动</button>
+                  <button id="duration-manual-btn" type="button" class="seg-toggle-btn is-active" aria-pressed="true">手动</button>
+                </div>
+                <select id="duration-mode" aria-label="时长模式" hidden>
                   <option value="manual">手填</option>
                   <option value="auto">Auto</option>
                 </select>
-                <input id="duration" type="number" min="2" max="180" step="1" value="12" aria-label="总时长（秒）" />
-                <span id="duration-unit">秒</span>
-              </label>
+                <label class="dur-input-wrap">
+                  <input id="duration" type="number" min="2" max="180" step="1" value="12" aria-label="总时长（秒）" />
+                  <span id="duration-unit" class="dur-unit">秒</span>
+                </label>
+              </div>
             </div>
             <div class="skills-entry" id="skills-entry" role="button" tabindex="0" title="打开独立 Skill 管理窗口">
-              <span class="skills-entry-label">Skills</span>
-              <div id="skills-entry-chips" class="skills-entry-chips"></div>
-              <button id="open-skills" type="button" class="btn btn-ghost btn-sm">管理</button>
+              <div class="skills-entry-left">
+                <span class="skills-entry-label">创作风格（Skills）</span>
+                <div id="skills-entry-chips" class="skills-entry-chips"></div>
+              </div>
+              <button id="open-skills" type="button" class="btn btn-bordered btn-sm">管理</button>
             </div>
             <label class="field-label" for="prompt">Prompt</label>
-            <textarea id="prompt" spellcheck="false"></textarea>
+            <textarea id="prompt" spellcheck="false" placeholder="描述你想做的动画主题、讲解节奏或视觉风格…&#10;输入 @ 可直接引用工作区参考文件"></textarea>
           </div>
           <div id="point-panel" class="panel" hidden>
-            <div class="chrome-bar">
-              <span>断点</span>
+            <div class="insp-row">
+              <span class="insp-label">断点</span>
               <span class="bar-end">
                 <label class="queue-toggle" title="把这个断点加入一并发">
                   <input id="point-queue" type="checkbox" />
@@ -161,11 +261,11 @@
               </span>
             </div>
             <label class="field-label" for="point-prompt">Prompt</label>
-            <textarea id="point-prompt" spellcheck="false"></textarea>
+            <textarea id="point-prompt" spellcheck="false" placeholder="描述希望在这个时间点修改的画面或动作…"></textarea>
           </div>
           <div id="clip-panel" class="panel" hidden>
-            <div class="chrome-bar">
-              <span>片段</span>
+            <div class="insp-row">
+              <span class="insp-label">片段</span>
               <span class="bar-end">
                 <label class="queue-toggle" title="把这个片段加入一并发">
                   <input id="clip-queue" type="checkbox" />
@@ -179,43 +279,72 @@
               </span>
             </div>
             <label class="field-label" for="clip-prompt">Prompt</label>
-            <textarea id="clip-prompt" spellcheck="false"></textarea>
+            <textarea id="clip-prompt" spellcheck="false" placeholder="描述希望在这段时间内修改的动画效果…"></textarea>
           </div>
           <div id="job-panel" class="job-panel" hidden>
             <div class="chrome-bar">
               <span>Prompt 队列</span>
               <span class="bar-end">
-                <button id="job-select-ready" type="button" class="btn btn-ghost btn-sm" title="勾选所有有 Prompt 的断点和片段">全选</button>
-                <button id="job-clear-select" type="button" class="btn btn-ghost btn-sm" title="取消所有勾选">清空</button>
+                <button id="job-select-ready" type="button" class="btn btn-bordered btn-sm" title="勾选所有有 Prompt 的断点和片段">全选</button>
+                <button id="job-clear-select" type="button" class="btn btn-bordered btn-sm" title="取消所有勾选">清空</button>
               </span>
             </div>
             <div id="job-list" class="job-list" role="list"></div>
             <div class="queue-row">
               <span id="queue-summary" class="queue-summary">未勾选</span>
               <span class="spacer"></span>
-              <button id="cancel-queue" type="button" class="btn btn-ghost" hidden title="取消当前队列">取消</button>
+              <button id="cancel-queue" type="button" class="btn btn-bordered" hidden title="取消当前队列">取消</button>
               <button id="run-queue" type="button" class="btn btn-primary" title="按时间顺序依次修改勾选项">一并发</button>
             </div>
           </div>
           <div id="ref-files-bar" class="ref-files-bar">
             <div class="ref-files-head">
-              <button id="mention-file" type="button" class="btn btn-ghost btn-sm">@ 重要文件</button>
-              <span class="ref-files-hint" title="在 Prompt 中输入 @ 也可选择工作区文件">输入 @ 选择工作区文件</span>
+              <label class="sub-check-wrap" for="want-subtitles" title="同时生成同步旁白字幕，可导出 .srt">
+                <input id="want-subtitles" type="checkbox" class="sub-check-input" checked />
+                <span class="sub-check-box" aria-hidden="true">
+                  <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 6.2 4.8 8.8 9.8 3.2" /></svg>
+                </span>
+                <span class="sub-check-text">附带字幕 (.srt)</span>
+              </label>
+              <span id="subtitle-intent-hint" class="subtitle-intent-hint" hidden>提示词已要求字幕</span>
+              <span class="spacer"></span>
+              <button id="mention-file" type="button" class="btn btn-pill-mention" title="在 Prompt 中输入 @ 也可选择工作区参考文件"><b>@</b> 引用文件</button>
             </div>
             <div id="ref-files-list" class="ref-files-list" hidden></div>
           </div>
           <div class="action-row">
-            <div class="action-group">
-              <button id="generate" type="button" class="btn btn-primary">生成</button>
-              <button id="revise" type="button" class="btn btn-primary" hidden>修改</button>
-              <button id="cancel-run" type="button" class="btn btn-ghost" hidden title="取消当前生成或修改">取消</button>
-              <button id="delete-breakpoint" type="button" class="btn btn-ghost" hidden>删除</button>
+            <div class="action-primary-row">
+              <button id="generate" type="button" class="btn btn-primary btn-generate">
+                <svg class="btn-ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" />
+                </svg>
+                <span class="btn-label">生成动画</span>
+                <kbd class="gen-kbd" aria-hidden="true">Ctrl+↵</kbd>
+              </button>
+              <button id="revise" type="button" class="btn btn-primary btn-generate" hidden>修改</button>
+              <button id="cancel-run" type="button" class="btn btn-bordered" hidden title="取消当前生成或修改">取消</button>
+              <button id="delete-breakpoint" type="button" class="btn btn-reset" hidden>删除</button>
             </div>
-            <span class="spacer"></span>
-            <div class="action-group">
-              <button id="undo-code" type="button" class="btn btn-ghost" disabled title="撤销上一次生成或修改，最多 10 步（Ctrl+Z）">撤销</button>
-              <button id="redo-code" type="button" class="btn btn-ghost" disabled title="重做刚撤销的一步（Ctrl+Shift+Z / Ctrl+Y）">重做</button>
-              <button id="copy-code" type="button" class="btn btn-ghost" title="复制成片代码到剪贴板">复制代码</button>
+            <div class="action-secondary-row">
+              <button id="undo-code" type="button" class="btn btn-bordered" disabled title="撤销上一次生成或修改，最多 10 步（Ctrl+Z）">
+                <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4.5 6.2H10a3 3 0 1 1 0 6H7.2M6.8 3.8 4.2 6.2l2.6 2.4" />
+                </svg>
+                <span>撤销</span>
+              </button>
+              <button id="redo-code" type="button" class="btn btn-bordered" disabled title="重做刚撤销的一步（Ctrl+Shift+Z / Ctrl+Y）">
+                <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M11.5 6.2H6a3 3 0 1 0 0 6h2.8M9.2 3.8l2.6 2.4-2.6 2.4" />
+                </svg>
+                <span>重做</span>
+              </button>
+              <button id="copy-code" type="button" class="btn btn-bordered" title="复制成片代码到剪贴板">
+                <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="5.2" y="5.2" width="7.8" height="8.2" rx="1.4" />
+                  <path d="M10.5 5.2V3.6A1.1 1.1 0 0 0 9.4 2.5H3.9a1.1 1.1 0 0 0-1.1 1.1v6.2a1.1 1.1 0 0 0 1.1 1.1h1.3" />
+                </svg>
+                <span>复制代码</span>
+              </button>
             </div>
             <p id="status" class="status" role="status"></p>
             <span id="usage-stats" class="usage-stats" hidden></span>
@@ -229,8 +358,8 @@
           <div class="tl-transport" role="group" aria-label="播放控制">
             <button id="jump-start" type="button" class="icon-btn" title="跳到片头（Home）" data-tip="跳到片头（Home）" aria-label="片头">
               <svg class="icon icon-fill" viewBox="0 0 16 16" aria-hidden="true">
-                <rect x="2.5" y="3" width="1.7" height="10" rx="0.5" />
-                <path d="M13 3.4 6 8l7 4.6Z" />
+                <rect x="2.5" y="3.2" width="1.7" height="9.6" rx="0.5" />
+                <path d="M13 3.6 6.2 8l6.8 4.4Z" />
               </svg>
             </button>
             <button id="prev-breakpoint" type="button" class="icon-btn" title="跳到上一个断点" data-tip="跳到上一个断点" aria-label="上一个断点">
@@ -264,49 +393,52 @@
             </button>
             <button id="jump-end" type="button" class="icon-btn" title="跳到片尾（End）" data-tip="跳到片尾（End）" aria-label="片尾">
               <svg class="icon icon-fill" viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M3 3.4 10 8l-7 4.6Z" />
-                <rect x="11.8" y="3" width="1.7" height="10" rx="0.5" />
+                <path d="M3 3.6 9.8 8 3 12.4Z" />
+                <rect x="11.8" y="3.2" width="1.7" height="9.6" rx="0.5" />
               </svg>
             </button>
           </div>
-          <span class="tl-sep" aria-hidden="true"></span>
-          <button id="preview-rate" type="button" class="icon-btn rate-btn" title="预览倍速 1×，点击或按 \ 切换 0.5× / 1× / 2×" data-tip="预览倍速 1×，点击或按 \ 切换 0.5× / 1× / 2×" aria-label="预览倍速 1×">1×</button>
+          <button id="preview-rate" type="button" class="btn btn-bordered rate-btn" title="预览倍速 1×，点击或按 \ 切换 0.5× / 1× / 2×" data-tip="预览倍速 1×，点击或按 \ 切换 0.5× / 1× / 2×" aria-label="预览倍速 1×">1×</button>
           <div class="counter">
             <span class="time-jump"><span id="now" class="time-jump-label" title="点击输入精确位置" aria-label="当前时间，点击输入精确位置">0:00.0</span><input class="time-jump-input" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="跳转到时间（秒或 分:秒）" hidden /></span><span class="counter-total"> / <span id="total">0:12.0</span></span>
           </div>
           <span class="tl-sep" aria-hidden="true"></span>
-          <button id="add-breakpoint" type="button" class="icon-btn" data-tip="在播放头添加断点" aria-label="添加断点">
-            <svg class="icon icon-stroke" viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M8 3.25v9.5M3.25 8h9.5" />
+          <button id="add-breakpoint" type="button" class="btn btn-bordered tl-act-btn" title="在播放头添加断点" data-tip="在播放头添加断点" aria-label="添加断点">
+            <svg class="btn-ico" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <path d="M7 2.5v9M2.5 7h9" />
             </svg>
+            <span>添加断点</span>
           </button>
-          <button id="add-clip" type="button" class="icon-btn" data-tip="在播放头添加片段" aria-label="添加片段">
-            <svg class="icon icon-stroke" viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M4.75 4.25v7.5M11.25 4.25v7.5M4.75 8h6.5" />
+          <button id="add-clip" type="button" class="btn btn-bordered tl-act-btn" title="在播放头标记片段" data-tip="在播放头标记片段" aria-label="标记片段">
+            <svg class="btn-ico" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M4.5 2.5H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h1.5M9.5 2.5H11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9.5" />
             </svg>
+            <span>标记片段</span>
           </button>
-          <button id="loop-clip" type="button" class="icon-btn" data-tip="循环片段" aria-label="循环片段" aria-pressed="false" hidden>
-            <svg class="icon icon-stroke" viewBox="0 0 16 16" aria-hidden="true">
+          <button id="loop-clip" type="button" class="btn btn-bordered tl-act-btn" title="循环片段" data-tip="循环片段" aria-label="循环片段" aria-pressed="false" hidden>
+            <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M5 6.25h5.25A2.25 2.25 0 0 1 12.5 8.5V9" />
               <path d="M11 4.75 12.5 6.25 11 7.75" />
               <path d="M11 9.75H5.75A2.25 2.25 0 0 1 3.5 7.5V7" />
               <path d="M5 11.25 3.5 9.75 5 8.25" />
             </svg>
+            <span>循环</span>
           </button>
           <div class="spacer"></div>
         </div>
         <div class="tl-body">
           <div class="gutter-ruler" aria-hidden="true"></div>
-          <div class="gutter-cues" aria-hidden="true"></div>
           <div class="gutter-track" aria-hidden="true">画面</div>
+          <div class="gutter-sub" aria-hidden="true">字幕</div>
           <div id="track" class="tl-main" title="双击添加断点">
             <div id="ruler" class="ruler" aria-hidden="true"></div>
+            <div id="cues" class="cues"></div>
             <div class="lane">
               <div class="film"></div>
               <div id="clips" class="clips"></div>
               <div id="range-draft" class="range-draft" hidden></div>
             </div>
-            <div id="cues" class="cues"></div>
+            <div id="subtitle-track" class="sub-lane" aria-label="字幕轨"></div>
             <div id="playhead" class="playhead" aria-hidden="true"></div>
             <div id="breakpoints" class="markers"></div>
             <input

@@ -4,6 +4,17 @@ use std::path::{Path, PathBuf};
 
 pub const MAX_PROJECT_BYTES: usize = 4_194_304;
 pub const MAX_RECENT_WORKSPACES: usize = 5;
+pub const WORKSPACE_OUTPUT_DIR: &str = "output";
+pub const OUTPUT_HTML_NAME: &str = "animation.html";
+pub const OUTPUT_SRT_NAME: &str = "subtitles.srt";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceOutputSyncStatus {
+    pub output_dir: String,
+    pub has_html: bool,
+    pub has_srt: bool,
+}
 const AUTOSAVE_NAME: &str = "project.json";
 const LAST_WORKSPACE_NAME: &str = "last_workspace.txt";
 const RECENT_WORKSPACES_NAME: &str = "recent_workspaces.json";
@@ -319,6 +330,48 @@ pub fn resolve_under_root(root: &Path, relative: &str) -> Result<PathBuf, &'stat
     Ok(joined)
 }
 
+/// 将当前项目的成片 HTML 与 SRT 字幕原子同步到 `<workspace>/output/`。
+/// 仅触碰 `output/animation.html` 与 `output/subtitles.srt`，并在某项为空时清理旧文件，避免残留脏数据。
+pub fn sync_workspace_outputs_in_dir(
+    workspace_dir: &Path,
+    html: Option<&str>,
+    srt: Option<&str>,
+) -> io::Result<WorkspaceOutputSyncStatus> {
+    let html = html.filter(|value| !value.trim().is_empty());
+    let srt = srt.filter(|value| !value.trim().is_empty());
+    let output_dir = workspace_dir.join(WORKSPACE_OUTPUT_DIR);
+    let html_path = output_dir.join(OUTPUT_HTML_NAME);
+    let srt_path = output_dir.join(OUTPUT_SRT_NAME);
+
+    if html.is_none() && srt.is_none() {
+        remove_file_if_exists(&html_path)?;
+        remove_file_if_exists(&srt_path)?;
+        return Ok(WorkspaceOutputSyncStatus {
+            output_dir: output_dir.display().to_string(),
+            has_html: false,
+            has_srt: false,
+        });
+    }
+
+    fs::create_dir_all(&output_dir)?;
+    if let Some(content) = html {
+        write_bytes_atomic(&html_path, content.as_bytes())?;
+    } else {
+        remove_file_if_exists(&html_path)?;
+    }
+    if let Some(content) = srt {
+        write_bytes_atomic(&srt_path, content.as_bytes())?;
+    } else {
+        remove_file_if_exists(&srt_path)?;
+    }
+
+    Ok(WorkspaceOutputSyncStatus {
+        output_dir: output_dir.display().to_string(),
+        has_html: html.is_some(),
+        has_srt: srt.is_some(),
+    })
+}
+
 /// 允许用系统打开器打开的工作区文件后缀（前端目前只开成片 HTML）。
 pub fn is_openable_workspace_file(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
@@ -496,5 +549,67 @@ mod tests {
         assert!(is_openable_workspace_file(Path::new("preview.HTM")));
         assert!(!is_openable_workspace_file(Path::new("payload.sh")));
         assert!(!is_openable_workspace_file(Path::new("note.txt")));
+    }
+
+    #[test]
+    fn sync_workspace_outputs_writes_overwrites_and_cleans_stale_files() {
+        use super::{sync_workspace_outputs_in_dir, OUTPUT_HTML_NAME, OUTPUT_SRT_NAME, WORKSPACE_OUTPUT_DIR};
+
+        let dir = scratch();
+        let out_dir = dir.join(WORKSPACE_OUTPUT_DIR);
+        let html_path = out_dir.join(OUTPUT_HTML_NAME);
+        let srt_path = out_dir.join(OUTPUT_SRT_NAME);
+
+        // 0. 两者都为空时，不新建 output/
+        let empty = sync_workspace_outputs_in_dir(&dir, None, Some("   ")).expect("empty sync");
+        assert!(!out_dir.exists());
+        assert!(!empty.has_html);
+        assert!(!empty.has_srt);
+
+        // 1. 首次写入 HTML + SRT，自动创建 output/
+        let first = sync_workspace_outputs_in_dir(
+            &dir,
+            Some("<!doctype html><html>v1</html>"),
+            Some("1\n00:00:00,000 --> 00:00:02,000\n第一句\n"),
+        )
+        .expect("first sync");
+        assert!(out_dir.is_dir());
+        assert!(first.has_html);
+        assert!(first.has_srt);
+        assert_eq!(fs::read_to_string(&html_path).unwrap(), "<!doctype html><html>v1</html>");
+        assert!(fs::read_to_string(&srt_path).unwrap().contains("第一句"));
+
+        // 2. 再次更新干净覆盖
+        let second = sync_workspace_outputs_in_dir(
+            &dir,
+            Some("<!doctype html><html>v2</html>"),
+            Some("1\n00:00:00,000 --> 00:00:03,000\n第二句\n"),
+        )
+        .expect("second sync");
+        assert!(second.has_html);
+        assert!(second.has_srt);
+        assert_eq!(fs::read_to_string(&html_path).unwrap(), "<!doctype html><html>v2</html>");
+        assert!(fs::read_to_string(&srt_path).unwrap().contains("第二句"));
+
+        // 3. 关闭字幕或撤销回无字幕状态时，自动删除旧 subtitles.srt，保留 animation.html
+        let html_only = sync_workspace_outputs_in_dir(
+            &dir,
+            Some("<!doctype html><html>v3</html>"),
+            None,
+        )
+        .expect("html only sync");
+        assert!(html_only.has_html);
+        assert!(!html_only.has_srt);
+        assert_eq!(fs::read_to_string(&html_path).unwrap(), "<!doctype html><html>v3</html>");
+        assert!(!srt_path.exists());
+
+        // 4. 清空项目时两者皆为空，删除残留 animation.html
+        let cleared = sync_workspace_outputs_in_dir(&dir, None, None).expect("clear sync");
+        assert!(!cleared.has_html);
+        assert!(!cleared.has_srt);
+        assert!(!html_path.exists());
+        assert!(!srt_path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

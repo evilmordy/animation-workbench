@@ -28,6 +28,8 @@ export type DesktopWorkspace = {
   paintChip(): void;
   refreshPath(): Promise<void>;
   refreshBrowser(): Promise<void>;
+  isSidebarOpen(): boolean;
+  setSidebarOpen(open: boolean): void;
   bind(): void;
 };
 
@@ -39,6 +41,7 @@ export type DesktopWorkspaceHost = {
   onOpenWorkspace: () => void;
   /** 点击侧栏文件时引用为 @重要文件。 */
   onPickFile: (path: string) => void;
+  onSidebarToggle?: (open: boolean) => void;
 };
 
 const SIDEBAR_OPEN_KEY = "awb.workspaceSidebarOpen";
@@ -118,6 +121,7 @@ export function mountDesktopWorkspace(host: DesktopWorkspaceHost): DesktopWorksp
     workspaceEl.classList.toggle("sidebar-open", sidebarOpen);
     toggle.setAttribute("aria-expanded", String(sidebarOpen));
     toggle.classList.toggle("is-active", sidebarOpen);
+    host.onSidebarToggle?.(sidebarOpen);
   }
 
   function setSidebarOpen(open: boolean) {
@@ -295,6 +299,8 @@ export function mountDesktopWorkspace(host: DesktopWorkspaceHost): DesktopWorksp
     paintChip,
     refreshPath,
     refreshBrowser,
+    isSidebarOpen: () => sidebarOpen,
+    setSidebarOpen,
     bind,
   };
 }

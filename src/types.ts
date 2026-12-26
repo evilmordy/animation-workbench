@@ -75,6 +75,8 @@ export type GenerateRequest =
       skills?: string[];
       references?: ReferenceAttachment[];
       workspaceFiles?: string[];
+      /** 用户要求附带字幕（界面「附带字幕」开关或提示词明确要求），定稿时必须产出 subtitles。 */
+      wantSubtitles?: boolean;
     }
   | {
       mode: "revise";
@@ -86,6 +88,7 @@ export type GenerateRequest =
       skills?: string[];
       references?: ReferenceAttachment[];
       workspaceFiles?: string[];
+      wantSubtitles?: boolean;
     }
   | {
       mode: "revise-clip";
@@ -98,6 +101,7 @@ export type GenerateRequest =
       skills?: string[];
       references?: ReferenceAttachment[];
       workspaceFiles?: string[];
+      wantSubtitles?: boolean;
     };
 
 export type HostToPreview =

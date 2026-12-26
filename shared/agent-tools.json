@@ -249,7 +249,7 @@
     "type": "function",
     "function": {
       "name": "commit_draft",
-      "description": "直接把当前已通过试跑的 draft 定稿为成片，宿主会按与最终输出相同的规则重新校验 draft 代码、时长与参考分割；通过后立即写入成片，无需再输出整份代码。run_draft 通过、布局 0 问题且 capture_frames 目视确认后优先调用它。",
+      "description": "直接把当前已通过试跑的 draft 定稿为成片，宿主会按与最终输出相同的规则重新校验 draft 代码、时长与参考分割；通过后立即写入成片，无需再输出整份代码。run_draft 通过、布局 0 问题且 capture_frames 目视确认后优先调用它。单文件短片需要字幕时，在 subtitles 里给出每句字幕的起止毫秒与文本。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -279,6 +279,32 @@
           "sceneId": {
             "type": "string",
             "description": "多幕长片模式下指定目标幕 ID（来自 set_script_plan）；单文件短片留空。"
+          },
+          "subtitles": {
+            "type": "array",
+            "description": "可选：单文件短片的同步字幕（用户要求字幕/.srt 时必填；多幕长片的字幕由 set_script_plan 生成，不必传）。时间为整片绝对毫秒。",
+            "items": {
+              "type": "object",
+              "properties": {
+                "startMs": {
+                  "type": "number",
+                  "description": "该句开始毫秒"
+                },
+                "endMs": {
+                  "type": "number",
+                  "description": "该句结束毫秒，须大于 startMs 且不超过整片时长"
+                },
+                "text": {
+                  "type": "string",
+                  "description": "该句字幕/旁白文本"
+                }
+              },
+              "required": [
+                "startMs",
+                "endMs",
+                "text"
+              ]
+            }
           }
         }
       }
