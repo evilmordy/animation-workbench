@@ -1,4 +1,5 @@
-import { ApiError, runFilmAgent, takeLastRunUsage } from "./api";
+import { ApiError, runFilmAgent, takeLastRunUsage, type OpeningBuilder } from "./api";
+import { buildChatContextMessages, estimateMessagesTokens, type ChatSession, type ContextChip } from "./chat-context";
 import { emptyRunUsage, mergeRunUsage, type RunUsage } from "./usage";
 import type { AgentTools } from "./agent";
 import { processSink, startProcessGroup } from "./process-panel";
@@ -68,6 +69,20 @@ export type FilmRunHost = {
   setSceneEditTarget?: (target: { code: string; durationMs: number } | null) => void;
   /** 多幕局部修改写回后，把播放头定位到全局时间并刷新预览。 */
   revealTime?: (timeMs: number) => void;
+  chatHooks?: {
+    getSession: () => ChatSession;
+    getValidChips: () => ContextChip[];
+    onTurnCompleted: (info: {
+      userText: string;
+      chips: ContextChip[];
+      mode: "create" | "revise" | "revise-clip";
+      durationMs?: number;
+      subtitleCount?: number;
+      steps: number;
+      runUsage: RunUsage | null;
+      estimatedPromptTokens: number;
+    }) => Promise<void>;
+  };
 };
 
 export type FilmRun = {
@@ -303,10 +318,11 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
   }
 
   async function onGenerate() {
+    const userPrompt = host.promptInput.value.trim();
     host.setProject(setPrompt(host.getProject(), host.promptInput.value));
     host.persist();
     const project = host.getProject();
-    if (!project.prompt.trim()) {
+    if (!userPrompt) {
       host.setStatus("需要 Prompt", "error");
       host.paintInspector();
       return;
@@ -317,24 +333,98 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       host.openApiPop();
       return;
     }
-    const token = host.runState.begin("create");
+
+    const validChips = host.chatHooks?.getValidChips() ?? [];
+    const bpChips = validChips.filter((c) => c.type === "breakpoint");
+    const segChips = validChips.filter((c) => c.type === "segment");
+    const hasExistingFilm = Boolean(project.code.trim() || (project.scenes && project.scenes.length > 0));
+
+    let reqMode: "create" | "revise" | "revise-clip" = "create";
+    if (hasExistingFilm && segChips.length === 1 && bpChips.length === 0) reqMode = "revise-clip";
+    else if (hasExistingFilm && bpChips.length === 1 && segChips.length === 0) reqMode = "revise";
+
+    const token = host.runState.begin(reqMode);
     beginUsage();
-    startProcessGroup("整片", false);
-    host.startPendingWatch("整片生成中");
+    startProcessGroup(reqMode === "create" ? "对话生成" : reqMode === "revise" ? "断点修改" : "片段修改", false);
+    host.startPendingWatch(reqMode === "create" ? "整片生成中" : "局部修改中");
     host.paintInspector();
+
+    let estimatedPromptTokens = 0;
+    const chatSession = host.chatHooks?.getSession();
+    const buildOpening: OpeningBuilder | undefined = chatSession
+      ? (preparedSystemPrompt) => {
+          const msgs = buildChatContextMessages({
+            systemPrompt: preparedSystemPrompt,
+            session: chatSession,
+            project,
+            userPrompt,
+            chips: validChips,
+          });
+          estimatedPromptTokens = estimateMessagesTokens(msgs);
+          return msgs;
+        }
+      : undefined;
+
     try {
-      const result = await runFilmAgent({
-        mode: "create",
-        prompt: project.prompt.trim(),
+      const refs = await referencesOf(userPrompt);
+      const wsFiles = host.getWorkspaceFiles?.() ?? [];
+      const common = {
+        prompt: userPrompt,
         durationMs: project.durationMs,
-        ...(project.durationAuto ? { durationAuto: true as const } : {}),
-        ...(host.wantsSubtitles?.() ? { wantSubtitles: true as const } : {}),
         skills: project.skills,
-        ...(await referencesOf(project.prompt.trim())),
-      ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
-      }, host.agentTools, processSink()).finally(collectUsage);
+        ...refs,
+        ...(wsFiles.length > 0 ? { workspaceFiles: wsFiles } : {}),
+      };
+
+      const request =
+        reqMode === "revise" && bpChips[0] && bpChips[0].type === "breakpoint"
+          ? {
+              mode: "revise" as const,
+              timeMs: bpChips[0].timeMs,
+              code: project.code || project.scenes?.[0]?.code || "",
+              cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
+              ...common,
+            }
+          : reqMode === "revise-clip" && segChips[0] && segChips[0].type === "segment"
+            ? {
+                mode: "revise-clip" as const,
+                startMs: segChips[0].startMs,
+                endMs: segChips[0].endMs,
+                code: project.code || project.scenes?.[0]?.code || "",
+                cues: project.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
+                ...common,
+              }
+            : {
+                mode: "create" as const,
+                ...(project.durationAuto ? { durationAuto: true as const } : {}),
+                ...(host.wantsSubtitles?.() ? { wantSubtitles: true as const } : {}),
+                ...common,
+              };
+
+      const result = await runFilmAgent(request, host.agentTools, processSink(), buildOpening).finally(collectUsage);
       if (!host.runState.isCurrent(token)) return;
-      applyFilmResult(result.code, result.cues, result.durationMs, { scenes: result.scenes, subtitles: result.subtitles });
+      applyFilmResult(result.code, result.cues, result.durationMs, {
+        scenes: result.scenes,
+        subtitles: result.subtitles,
+      });
+
+      const updatedProject = host.getProject();
+      host.promptInput.value = "";
+      host.setProject(setPrompt(updatedProject, ""));
+      host.persist();
+
+      if (host.chatHooks) {
+        await host.chatHooks.onTurnCompleted({
+          userText: userPrompt,
+          chips: validChips,
+          mode: result.mode,
+          durationMs: updatedProject.durationMs,
+          subtitleCount: updatedProject.subtitles?.length ?? 0,
+          steps: result.steps,
+          runUsage: actionUsage ? { ...actionUsage } : null,
+          estimatedPromptTokens,
+        });
+      }
       host.setStatus(finishedStatus(result.mode, result.steps), "ok");
     } catch (error) {
       if (!host.runState.isCurrent(token)) return;

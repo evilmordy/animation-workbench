@@ -215,90 +215,68 @@
           <span class="splitter-grip" aria-hidden="true"></span>
         </div>
 
-        <aside class="inspector" aria-label="编辑">
-          <div class="mode-switch" role="tablist" aria-label="编辑对象">
-            <button id="mode-film" type="button" role="tab" aria-selected="true">整片</button>
-            <button id="mode-point" type="button" role="tab" aria-selected="false">断点</button>
-            <button id="mode-clip" type="button" role="tab" aria-selected="false">片段</button>
-          </div>
-          <div id="film-panel" class="panel">
-            <div class="insp-row duration-row">
-              <span class="insp-label">时长</span>
-              <div class="dur">
-                <div class="seg-toggle" role="group" aria-label="时长模式">
-                  <button id="duration-auto-btn" type="button" class="seg-toggle-btn" aria-pressed="false">自动</button>
-                  <button id="duration-manual-btn" type="button" class="seg-toggle-btn is-active" aria-pressed="true">手动</button>
+        <aside class="inspector chat-inspector" aria-label="对话与编辑">
+          <!-- v1.3 顶部紧凑控制条 -->
+          <div class="chat-strip">
+            <div class="chat-strip-group">
+              <button id="chat-context-meter" type="button" class="chat-meter" title="上下文用量（点击可手动压缩）">
+                <span class="chat-meter-bar" aria-hidden="true"><i id="chat-meter-fill"></i></span>
+                <span class="chat-meter-lbl">上下文</span>
+                <b id="chat-meter-text" class="mono">0 / 64k</b>
+              </button>
+              <button id="chat-compact-btn" type="button" class="chat-sbtn" disabled title="压缩早期对话轮次">压缩</button>
+              <button id="chat-new-btn" type="button" class="chat-sbtn" title="开启新对话（不清空当前动画和 output/）">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.7"/><path d="M13.5 2.5v3.2h-3.2"/></svg>
+                <span>新对话</span>
+              </button>
+            </div>
+            <div class="chat-strip-group">
+              <div class="chat-dur-wrap">
+                <button id="duration-pill-btn" type="button" class="chat-sbtn" aria-haspopup="dialog" aria-expanded="false" title="设置动画总时长（自动 / 手动）">
+                  <span id="duration-pill-label">12 秒</span>
+                  <span class="chat-caret" aria-hidden="true">▾</span>
+                </button>
+                <div id="duration-popover" class="chat-dur-popover" role="dialog" aria-label="时长设置" hidden>
+                  <div class="chat-dur-pop-row">
+                    <span class="insp-label">时长模式</span>
+                    <div class="seg-toggle" role="group" aria-label="时长模式">
+                      <button id="duration-auto-btn" type="button" class="seg-toggle-btn" aria-pressed="false">自动</button>
+                      <button id="duration-manual-btn" type="button" class="seg-toggle-btn is-active" aria-pressed="true">手动</button>
+                    </div>
+                    <select id="duration-mode" aria-label="时长模式" hidden>
+                      <option value="manual">手填</option>
+                      <option value="auto">Auto</option>
+                    </select>
+                  </div>
+                  <div class="chat-dur-pop-row">
+                    <span class="insp-label">目标时长</span>
+                    <label class="dur-input-wrap">
+                      <input id="duration" type="number" min="2" max="180" step="1" value="12" aria-label="总时长（秒）" />
+                      <span id="duration-unit" class="dur-unit">秒</span>
+                    </label>
+                  </div>
                 </div>
-                <select id="duration-mode" aria-label="时长模式" hidden>
-                  <option value="manual">手填</option>
-                  <option value="auto">Auto</option>
-                </select>
-                <label class="dur-input-wrap">
-                  <input id="duration" type="number" min="2" max="180" step="1" value="12" aria-label="总时长（秒）" />
-                  <span id="duration-unit" class="dur-unit">秒</span>
-                </label>
               </div>
-            </div>
-            <div class="skills-entry" id="skills-entry" role="button" tabindex="0" title="打开独立 Skill 管理窗口">
-              <div class="skills-entry-left">
-                <span class="skills-entry-label">创作风格（Skills）</span>
+              <div class="chat-sbtn chat-skills-pill" id="skills-entry" role="button" tabindex="0" title="管理创作风格（Skills）">
+                <span class="chat-skills-k">风格:</span>
                 <div id="skills-entry-chips" class="skills-entry-chips"></div>
+                <button id="open-skills" type="button" hidden>管理</button>
               </div>
-              <button id="open-skills" type="button" class="btn btn-bordered btn-sm">管理</button>
-            </div>
-            <label class="field-label" for="prompt">Prompt</label>
-            <textarea id="prompt" spellcheck="false" placeholder="描述你想做的动画主题、讲解节奏或视觉风格…&#10;输入 @ 可直接引用工作区参考文件"></textarea>
-          </div>
-          <div id="point-panel" class="panel" hidden>
-            <div class="insp-row">
-              <span class="insp-label">断点</span>
-              <span class="bar-end">
-                <label class="queue-toggle" title="把这个断点加入一并发">
-                  <input id="point-queue" type="checkbox" />
-                  <span>加入队列</span>
-                </label>
-                <span id="point-time" class="mono">—</span>
-              </span>
-            </div>
-            <label class="field-label" for="point-prompt">Prompt</label>
-            <textarea id="point-prompt" spellcheck="false" placeholder="描述希望在这个时间点修改的画面或动作…"></textarea>
-          </div>
-          <div id="clip-panel" class="panel" hidden>
-            <div class="insp-row">
-              <span class="insp-label">片段</span>
-              <span class="bar-end">
-                <label class="queue-toggle" title="把这个片段加入一并发">
-                  <input id="clip-queue" type="checkbox" />
-                  <span>加入队列</span>
-                </label>
-                <span class="clip-bounds">
-                <input id="clip-start" type="number" min="0" max="180" step="0.1" aria-label="起点（秒）" />
-                <span aria-hidden="true">–</span>
-                <input id="clip-end" type="number" min="0" max="180" step="0.1" aria-label="终点（秒）" />
-                </span>
-              </span>
-            </div>
-            <label class="field-label" for="clip-prompt">Prompt</label>
-            <textarea id="clip-prompt" spellcheck="false" placeholder="描述希望在这段时间内修改的动画效果…"></textarea>
-          </div>
-          <div id="job-panel" class="job-panel" hidden>
-            <div class="chrome-bar">
-              <span>Prompt 队列</span>
-              <span class="bar-end">
-                <button id="job-select-ready" type="button" class="btn btn-bordered btn-sm" title="勾选所有有 Prompt 的断点和片段">全选</button>
-                <button id="job-clear-select" type="button" class="btn btn-bordered btn-sm" title="取消所有勾选">清空</button>
-              </span>
-            </div>
-            <div id="job-list" class="job-list" role="list"></div>
-            <div class="queue-row">
-              <span id="queue-summary" class="queue-summary">未勾选</span>
-              <span class="spacer"></span>
-              <button id="cancel-queue" type="button" class="btn btn-bordered" hidden title="取消当前队列">取消</button>
-              <button id="run-queue" type="button" class="btn btn-primary" title="按时间顺序依次修改勾选项">一并发</button>
             </div>
           </div>
-          <div id="ref-files-bar" class="ref-files-bar">
-            <div class="ref-files-head">
+
+          <!-- 可滚动多轮对话流 -->
+          <div id="chat-stream" class="chat-stream" role="log" aria-live="polite" aria-label="多轮对话记录"></div>
+
+          <div id="process-slot" class="process-slot"></div>
+
+          <!-- 底部统一输入框（Composer） -->
+          <div class="chat-composer">
+            <div id="chat-chips-row" class="chat-chips-row" hidden></div>
+            <textarea id="prompt" class="chat-textarea" spellcheck="false" placeholder="继续描述要改的画面或节奏… 输入 @ 引用文件"></textarea>
+            <div id="ref-files-list" class="ref-files-list" hidden></div>
+
+            <div class="chat-crow1">
               <label class="sub-check-wrap" for="want-subtitles" title="同时生成同步旁白字幕，可导出 .srt">
                 <input id="want-subtitles" type="checkbox" class="sub-check-input" checked />
                 <span class="sub-check-box" aria-hidden="true">
@@ -307,38 +285,34 @@
                 <span class="sub-check-text">附带字幕 (.srt)</span>
               </label>
               <span id="subtitle-intent-hint" class="subtitle-intent-hint" hidden>提示词已要求字幕</span>
-              <span class="spacer"></span>
-              <button id="mention-file" type="button" class="btn btn-pill-mention" title="在 Prompt 中输入 @ 也可选择工作区参考文件"><b>@</b> 引用文件</button>
+              <div class="chat-qa">
+                <button id="mention-file" type="button" class="btn btn-pill-mention" title="选择工作区文件加入上下文胶囊"><b>@</b> 文件</button>
+                <button id="chat-add-time-btn" type="button" class="btn btn-pill-mention" title="将当前播放头时间作为断点加入对话胶囊">+ 选当前时间</button>
+              </div>
             </div>
-            <div id="ref-files-list" class="ref-files-list" hidden></div>
-          </div>
-          <div class="action-row">
-            <div class="action-primary-row">
-              <button id="generate" type="button" class="btn btn-primary btn-generate">
-                <svg class="btn-ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" />
+
+            <div class="chat-crow2">
+              <button id="generate" type="button" class="btn btn-primary chat-send-btn">
+                <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 12.5V3.5M4 7.2 8 3.2l4 4" />
                 </svg>
-                <span class="btn-label">生成动画</span>
+                <span class="btn-label">发送</span>
                 <kbd class="gen-kbd" aria-hidden="true">Ctrl+↵</kbd>
               </button>
-              <button id="revise" type="button" class="btn btn-primary btn-generate" hidden>修改</button>
-              <button id="cancel-run" type="button" class="btn btn-bordered" hidden title="取消当前生成或修改">取消</button>
-              <button id="delete-breakpoint" type="button" class="btn btn-reset" hidden>删除</button>
-            </div>
-            <div class="action-secondary-row">
-              <button id="undo-code" type="button" class="btn btn-bordered" disabled title="撤销上一次生成或修改，最多 10 步（Ctrl+Z）">
+              <button id="cancel-run" type="button" class="btn btn-bordered" hidden title="停止当前生成或修改">停止</button>
+              <button id="undo-code" type="button" class="btn btn-bordered chat-act-btn" disabled title="撤销上一步（Ctrl+Z）">
                 <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M4.5 6.2H10a3 3 0 1 1 0 6H7.2M6.8 3.8 4.2 6.2l2.6 2.4" />
                 </svg>
                 <span>撤销</span>
               </button>
-              <button id="redo-code" type="button" class="btn btn-bordered" disabled title="重做刚撤销的一步（Ctrl+Shift+Z / Ctrl+Y）">
+              <button id="redo-code" type="button" class="btn btn-bordered chat-act-btn" disabled title="重做上一步（Ctrl+Shift+Z / Ctrl+Y）">
                 <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M11.5 6.2H6a3 3 0 1 0 0 6h2.8M9.2 3.8l2.6 2.4-2.6 2.4" />
                 </svg>
                 <span>重做</span>
               </button>
-              <button id="copy-code" type="button" class="btn btn-bordered" title="复制成片代码到剪贴板">
+              <button id="copy-code" type="button" class="btn btn-bordered chat-act-btn" title="复制成片代码到剪贴板">
                 <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="5.2" y="5.2" width="7.8" height="8.2" rx="1.4" />
                   <path d="M10.5 5.2V3.6A1.1 1.1 0 0 0 9.4 2.5H3.9a1.1 1.1 0 0 0-1.1 1.1v6.2a1.1 1.1 0 0 0 1.1 1.1h1.3" />
@@ -346,10 +320,25 @@
                 <span>复制代码</span>
               </button>
             </div>
-            <p id="status" class="status" role="status"></p>
-            <span id="usage-stats" class="usage-stats" hidden></span>
+            <div class="chat-status-line">
+              <p id="status" class="status" role="status"></p>
+              <span id="usage-stats" class="usage-stats" hidden></span>
+            </div>
           </div>
-          <div id="process-slot" class="process-slot"></div>
+
+          <!-- 兼容旧模块 DOM 引用的隐藏占位容器 -->
+          <div class="legacy-inspector-stubs" hidden aria-hidden="true">
+            <button id="mode-film" type="button"></button>
+            <button id="mode-point" type="button"></button>
+            <button id="mode-clip" type="button"></button>
+            <div id="film-panel"></div>
+            <div id="point-panel"><input id="point-queue" type="checkbox" /><span id="point-time"></span><textarea id="point-prompt"></textarea></div>
+            <div id="clip-panel"><input id="clip-queue" type="checkbox" /><input id="clip-start" type="number" /><input id="clip-end" type="number" /><textarea id="clip-prompt"></textarea></div>
+            <div id="job-panel"><button id="job-select-ready" type="button"></button><button id="job-clear-select" type="button"></button><div id="job-list"></div><span id="queue-summary"></span><button id="cancel-queue" type="button"></button><button id="run-queue" type="button"></button></div>
+            <div id="ref-files-bar"></div>
+            <button id="revise" type="button"></button>
+            <button id="delete-breakpoint" type="button"></button>
+          </div>
         </aside>
       </div>
 

@@ -4,6 +4,8 @@ import { mountModelPanel } from "./model-panel";
 import { createModelPicker } from "./model-picker";
 import { mountEffortPicker } from "./effort-picker";
 import { mountPanelResizers, type PanelResizers } from "./resizers";
+import { mountChatUi, type ChatUiController } from "./chat-ui";
+import { makeId } from "./chat-context";
 import { createSkillModal } from "./skill-modal";
 import {
   addBreakpoint,
@@ -262,6 +264,8 @@ let clearing = false;
 const selectedJobs = new Set<string>();
 const runState = createRunState();
 const codeHistory = createCodeHistory(10);
+let activeVersionId: string = makeId("ver");
+let chatUi: ChatUiController | null = null;
 const saveState = createSaveState();
 
 function startPendingWatch(label: string) {
@@ -685,6 +689,7 @@ function selectedClip(): Clip | null {
 
 function paintInspector() {
   inspector.paint();
+  chatUi?.paint();
   fileMentions?.refresh();
   paintUndoButton();
 }
@@ -1055,13 +1060,16 @@ function showClip() {
 }
 
 function selectBreakpoint(id: string) {
-  panel = "point";
+  panel = "film";
   breakpointId = id;
   clipId = null;
   looping = false;
   cueId = null;
   const point = project.breakpoints.find((item) => item.id === id);
-  if (point) playheadMs = point.timeMs;
+  if (point) {
+    playheadMs = point.timeMs;
+    chatUi?.addBreakpointChip(point.id, point.timeMs);
+  }
   playing = false;
   lastTick = 0;
   timeline.paintCues();
@@ -1082,10 +1090,12 @@ function selectCue(id: string) {
 }
 
 function focusClip(id: string, timeMs: number | null) {
-  panel = "clip";
+  panel = "film";
   clipId = id;
   breakpointId = null;
   cueId = null;
+  const clip = project.clips.find((item) => item.id === id);
+  if (clip) chatUi?.addSegmentChip(clip.id, clip.startMs, clip.endMs);
   if (timeMs !== null) playheadMs = timeMs;
   playing = false;
   lastTick = 0;
@@ -1103,18 +1113,21 @@ function applyAdd(timeMs: number) {
     return;
   }
   project = result.project;
-  panel = "point";
+  panel = "film";
   breakpointId = result.id;
   clipId = null;
   looping = false;
   cueId = null;
   const point = project.breakpoints.find((item) => item.id === result.id);
-  if (point) playheadMs = point.timeMs;
+  if (point) {
+    playheadMs = point.timeMs;
+    chatUi?.addBreakpointChip(point.id, point.timeMs);
+  }
   playing = false;
   lastTick = 0;
   persist();
   syncProject();
-  pointPrompt.focus();
+  promptInput.focus();
 }
 
 function applyAddClip(startMs: number, endMs: number) {
@@ -1128,7 +1141,7 @@ function applyAddClip(startMs: number, endMs: number) {
   focusClip(result.id, clip?.startMs ?? null);
   persist();
   syncProject();
-  clipPrompt.focus();
+  promptInput.focus();
 }
 
 function deleteBreakpoint(id: string) {
@@ -1389,7 +1402,7 @@ async function copyFilmCode() {
 }
 
 function currentCodeSnapshot(): CodeSnapshot {
-  return snapshotProject(project);
+  return snapshotProject(project, activeVersionId);
 }
 
 function restoreCodeSnapshot(snapshot: CodeSnapshot) {
@@ -1403,7 +1416,8 @@ function restoreCodeSnapshot(snapshot: CodeSnapshot) {
 }
 
 function pushCodeHistory() {
-  codeHistory.push(snapshotProject(project));
+  codeHistory.push(snapshotProject(project, activeVersionId));
+  activeVersionId = makeId("ver");
   paintUndoButton();
 }
 
@@ -1414,7 +1428,9 @@ function undoLastCode() {
     paintUndoButton();
     return;
   }
+  activeVersionId = snapshot.versionId ?? makeId("ver");
   restoreCodeSnapshot(snapshot);
+  chatUi?.syncActiveVersion(activeVersionId);
   void hydrateNarrationFromDisk();
   setStatus("已撤销上一步", "info");
   paintUndoButton();
@@ -1427,13 +1443,54 @@ function redoLastCode() {
     paintUndoButton();
     return;
   }
+  activeVersionId = snapshot.versionId ?? makeId("ver");
   restoreCodeSnapshot(snapshot);
+  chatUi?.syncActiveVersion(activeVersionId);
   void hydrateNarrationFromDisk();
   setStatus("已重做上一步", "info");
   paintUndoButton();
 }
 
+function revertToChatVersion(versionId: string) {
+  if (runState.kind()) return;
+  const snapshot = codeHistory.restoreVersion(versionId, currentCodeSnapshot());
+  if (!snapshot) {
+    setStatus("该版本快照已不在撤销栈中", "error");
+    return;
+  }
+  activeVersionId = snapshot.versionId ?? versionId;
+  restoreCodeSnapshot(snapshot);
+  chatUi?.syncActiveVersion(activeVersionId);
+  void hydrateNarrationFromDisk();
+  setStatus("已回退到所选版本并同步 output/", "ok");
+  paintUndoButton();
+}
+
 mountProcessPanel(byId<HTMLElement>("process-slot"));
+
+chatUi = mountChatUi({
+  getProject: () => project,
+  getModelLabel: () => modelLabel,
+  getPlayheadMs: () => playheadMs,
+  isPending: () => runState.kind() !== null,
+  hasVersionInHistory: (versionId) => versionId === activeVersionId || codeHistory.hasVersion(versionId),
+  onRevertToVersion: (versionId) => revertToChatVersion(versionId),
+  onAddCurrentTimeBreakpoint: () => {
+    const existing = project.breakpoints.find((bp) => Math.abs(bp.timeMs - playheadMs) <= 100);
+    if (existing) return { id: existing.id, timeMs: existing.timeMs };
+    const added = addBreakpoint(project, playheadMs);
+    if (!added.ok) {
+      setStatus(added.message, "error");
+      return null;
+    }
+    project = added.project;
+    persist();
+    syncProject();
+    const bp = project.breakpoints.find((item) => item.id === added.id);
+    return bp ? { id: bp.id, timeMs: bp.timeMs } : null;
+  },
+  onStatus: setStatus,
+});
 
 let fileMentions: FileMentionsController;
 
@@ -1468,6 +1525,27 @@ filmRun = createFilmRun({
   persist,
   syncProject,
   paintInspector,
+  chatHooks: {
+    getSession: () => chatUi!.getSession(),
+    getValidChips: () => chatUi!.getValidChips(),
+    onTurnCompleted: async (info) => {
+      const summary =
+        info.mode === "create"
+          ? `已按要求更新整片动画（${info.steps} 步），时长 ${((info.durationMs ?? project.durationMs) / 1000).toFixed(1)}s${info.subtitleCount ? `，含 ${info.subtitleCount} 条字幕` : ""}。`
+          : `已完成局部修改（${info.steps} 步），改动已同步至预览与 output/。`;
+      await chatUi!.recordTurnAndCalibrate({
+        userText: info.userText,
+        chips: info.chips,
+        assistantSummary: summary,
+        versionId: activeVersionId,
+        mode: info.mode,
+        durationMs: info.durationMs,
+        subtitleCount: info.subtitleCount,
+        runUsage: info.runUsage,
+        estimatedPromptTokens: info.estimatedPromptTokens,
+      });
+    },
+  },
   pushCodeHistory,
   setSceneEditTarget: (target) => {
     sceneEditTarget = target;
@@ -1793,10 +1871,12 @@ resetButton.addEventListener("click", () => {
         }
         applyOutputSyncStatus(null);
         workspace.clear();
+        await chatUi?.resetSession(true);
         adoptProject(createDefaultProject());
         return;
       }
       clearStoredProject();
+      await chatUi?.resetSession(true);
       adoptProject(loadProject());
     } finally {
       clearing = false;
@@ -1819,7 +1899,10 @@ workspace = mountDesktopWorkspace({
   },
   onStatus: setStatus,
   onOpenWorkspace: () => void onOpenProject(),
-  onPickFile: (path) => fileMentions.insertMention(path),
+  onPickFile: (path) => {
+    chatUi?.addFileChip(path);
+    fileMentions.insertMention(path);
+  },
   onSidebarToggle: () => resizers?.sync(),
 });
 resizers = mountPanelResizers({
@@ -1856,6 +1939,7 @@ fileMentions = createFileMentionsController({
   promptFields: [promptInput, pointPrompt, clipPrompt],
   activePromptField,
   onStatus: setStatus,
+  onPickPath: (path) => chatUi?.addFileChip(path),
 });
 
 async function onOpenRecentWorkspace(path: string) {
@@ -1867,6 +1951,7 @@ async function onOpenRecentWorkspace(path: string) {
     workspace.adopt(opened.path, opened.name);
     await flushDesktopSave();
     await workspace.refreshBrowser();
+    await chatUi?.loadFromDisk();
     setStatus(`已打开工作区：${opened.path}`, "ok");
   } catch (error) {
     setStatus(error instanceof Error ? error.message : "无法打开最近工作区", "error");
@@ -2484,6 +2569,7 @@ if (desktop) {
     }
     await workspace.refreshPath();
     await workspace.refreshBrowser();
+    await chatUi?.loadFromDisk();
     syncProject();
     // 启动读取覆盖了内存项目；之前若有改动标记，一并清掉。
     saveState.reset();
@@ -2495,6 +2581,7 @@ if (desktop) {
     await refreshSkills();
   })();
 } else {
+  void chatUi?.loadFromDisk();
   syncProject();
   void refreshKeyStatus();
   void refreshSkills();

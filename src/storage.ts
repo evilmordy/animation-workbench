@@ -382,3 +382,40 @@ export function saveReasoningEffort(effort: ReasoningEffort): void {
     // 存储不可用时只保留本次会话的选择
   }
 }
+
+const CHAT_STORAGE_KEY = "htmlcise.chat.v1";
+
+export async function loadChatSessionRaw(): Promise<string | null> {
+  if (isDesktop()) {
+    try {
+      const result = await invokeCommand<string | null>("load_chat_session");
+      return typeof result === "string" && result.trim() ? result : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return window.localStorage.getItem(CHAT_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveChatSessionRaw(content: string | null): Promise<boolean> {
+  if (isDesktop()) {
+    try {
+      return await invokeCommand<boolean>("save_chat_session", {
+        content: content && content.trim() ? content : null,
+      });
+    } catch {
+      return false;
+    }
+  }
+  try {
+    if (content && content.trim()) window.localStorage.setItem(CHAT_STORAGE_KEY, content);
+    else window.localStorage.removeItem(CHAT_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}

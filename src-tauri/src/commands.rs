@@ -1077,6 +1077,30 @@ pub fn sync_workspace_outputs(
         .map_err(|_| CommandError::new("无法同步工作区输出", "io"))
 }
 
+
+#[tauri::command]
+pub fn load_chat_session(session: tauri::State<'_, Session>) -> Result<Option<String>, CommandError> {
+    let dir = lock(&session.workspace_dir).clone();
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    project_store::load_chat_session_in_dir(&dir)
+        .map_err(|_| CommandError::new("无法读取对话记录", "io"))
+}
+
+#[tauri::command]
+pub fn save_chat_session(
+    session: tauri::State<'_, Session>,
+    content: Option<String>,
+) -> Result<bool, CommandError> {
+    let dir = lock(&session.workspace_dir).clone();
+    let Some(dir) = dir else {
+        return Ok(false);
+    };
+    project_store::save_chat_session_in_dir(&dir, content.as_deref())
+        .map_err(|_| CommandError::new("无法保存对话记录", "io"))
+}
+
 #[tauri::command]
 pub fn clear_autosave(
     app: tauri::AppHandle,
@@ -1507,7 +1531,7 @@ fn collect_workspace_files_recursive(
         };
         if file_type.is_dir() {
             if is_ignored_workspace_dir(&name)
-                || (depth == 0 && name == project_store::WORKSPACE_OUTPUT_DIR)
+                || (depth == 0 && (name == project_store::WORKSPACE_OUTPUT_DIR || name == project_store::WORKSPACE_CHAT_DIR))
             {
                 continue;
             }
@@ -1671,7 +1695,7 @@ pub fn list_workspace_files(
             format!("{rel}/{name}")
         };
         if file_type.is_dir() {
-            if rel.is_empty() && name == project_store::WORKSPACE_OUTPUT_DIR {
+            if rel.is_empty() && (name == project_store::WORKSPACE_OUTPUT_DIR || name == project_store::WORKSPACE_CHAT_DIR) {
                 continue;
             }
             entries.push(WorkspaceEntry {
@@ -1910,10 +1934,12 @@ mod workspace_agent_tests {
         std::fs::create_dir_all(base.join("node_modules/pkg")).unwrap();
         std::fs::create_dir_all(base.join(".git")).unwrap();
         std::fs::create_dir_all(base.join("output")).unwrap();
+        std::fs::create_dir_all(base.join(".htmlcise")).unwrap();
         std::fs::write(base.join("project.json"), "{}").unwrap();
         std::fs::write(base.join("node_modules/pkg/a.txt"), "skip").unwrap();
         std::fs::write(base.join(".git/HEAD"), "skip").unwrap();
         std::fs::write(base.join("output/animation.html"), "<html>skip</html>").unwrap();
+        std::fs::write(base.join(".htmlcise/chat.json"), "{\"turns\":[]}").unwrap();
         std::fs::write(base.join("output/subtitles.srt"), "1\n00:00:00,000 --> 00:00:01,000\nskip\n").unwrap();
         std::fs::write(base.join("docs/notes.md"), "# Hello\nΔv = 3.12 km/s").unwrap();
 

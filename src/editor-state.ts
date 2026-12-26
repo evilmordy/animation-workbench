@@ -41,6 +41,7 @@ export function shouldWarnBeforeLeave(label: SaveLabel): boolean {
 
 /** 撤销/重做快照：完整的成片编辑状态（多幕时 code 为空，真正的内容在 scenes / subtitles）。 */
 export type CodeSnapshot = {
+  versionId?: string;
   code: string;
   cues: Cue[];
   scenes?: ProjectScene[];
@@ -48,8 +49,9 @@ export type CodeSnapshot = {
   durationMs?: number;
 };
 
-export function snapshotProject(project: Project): CodeSnapshot {
+export function snapshotProject(project: Project, versionId?: string): CodeSnapshot {
   return {
+    ...(versionId ? { versionId } : {}),
     code: project.code,
     cues: project.cues,
     ...(project.scenes ? { scenes: project.scenes } : {}),
@@ -77,6 +79,8 @@ export type CodeHistory = {
   push: (snapshot: CodeSnapshot) => void;
   undo: (current?: CodeSnapshot) => CodeSnapshot | null;
   redo: (current?: CodeSnapshot) => CodeSnapshot | null;
+  restoreVersion: (versionId: string, current?: CodeSnapshot) => CodeSnapshot | null;
+  hasVersion: (versionId: string) => boolean;
   clear: () => void;
   canUndo: () => boolean;
   canRedo: () => boolean;
@@ -84,6 +88,7 @@ export type CodeHistory = {
 
 function cloneSnapshot(snapshot: CodeSnapshot): CodeSnapshot {
   return {
+    ...(snapshot.versionId ? { versionId: snapshot.versionId } : {}),
     code: snapshot.code,
     cues: snapshot.cues.map((cue) => ({ id: cue.id, timeMs: cue.timeMs, title: cue.title })),
     ...(snapshot.scenes ? { scenes: snapshot.scenes.map((scene) => ({ ...scene })) } : {}),
@@ -118,6 +123,35 @@ export function createCodeHistory(limit = 10): CodeHistory {
       if (!next) return null;
       if (current) pushUndo(current);
       return next;
+    },
+    restoreVersion(versionId, current) {
+      if (!versionId) return null;
+      const undoIdx = stack.findIndex((item) => item.versionId === versionId);
+      if (undoIdx >= 0) {
+        if (current) redoStack.push(cloneSnapshot(current));
+        const moved = stack.splice(undoIdx + 1);
+        for (let i = moved.length - 1; i >= 0; i -= 1) {
+          redoStack.push(moved[i]!);
+        }
+        return stack.pop() ?? null;
+      }
+      const redoIdx = redoStack.findIndex((item) => item.versionId === versionId);
+      if (redoIdx >= 0) {
+        if (current) pushUndo(current);
+        const moved = redoStack.splice(redoIdx + 1);
+        for (let i = moved.length - 1; i >= 0; i -= 1) {
+          pushUndo(moved[i]!);
+        }
+        return redoStack.pop() ?? null;
+      }
+      return null;
+    },
+    hasVersion(versionId) {
+      if (!versionId) return false;
+      return (
+        stack.some((item) => item.versionId === versionId) ||
+        redoStack.some((item) => item.versionId === versionId)
+      );
     },
     clear() {
       stack.length = 0;

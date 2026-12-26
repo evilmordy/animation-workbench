@@ -726,17 +726,20 @@ function readTurn(payload: unknown): TurnResult {
   };
 }
 
+export type OpeningBuilder = (preparedSystemPrompt: string) => ChatMessage[];
+
 export async function runFilmAgent(
   input: GenerateRequest,
   tools: AgentTools,
   sink: ProcessSink,
+  buildOpening?: OpeningBuilder,
 ): Promise<FilmResult> {
   agentCancelled = false;
   const startedAt = Date.now();
   const usage = emptyRunUsage();
   lastRunUsage = usage;
   try {
-    return await runFilmAgentInner(input, tools, sink, usage);
+    return await runFilmAgentInner(input, tools, sink, usage, buildOpening);
   } finally {
     usage.elapsedMs = Date.now() - startedAt;
   }
@@ -747,8 +750,14 @@ async function runFilmAgentInner(
   tools: AgentTools,
   sink: ProcessSink,
   usage: RunUsage,
+  buildOpening?: OpeningBuilder,
 ): Promise<FilmResult> {
-  const opening = readOpening(await agentCall({ phase: "prepare", request: input }));
+  const prepared = readOpening(await agentCall({ phase: "prepare", request: input }));
+  const sysMsg = prepared.find((m) => m.role === "system" && typeof m.content === "string");
+  const opening =
+    buildOpening && sysMsg && typeof sysMsg.content === "string"
+      ? buildOpening(sysMsg.content)
+      : prepared;
   const result = await runAgent(
     input,
     async (turn) => {

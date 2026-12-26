@@ -15,6 +15,8 @@ export type RunUsage = {
   totalTokens: number;
   cachedTokens: number;
   elapsedMs: number;
+  lastPromptTokens?: number;
+  lastCachedTokens?: number;
 };
 
 function count(value: unknown): number | null {
@@ -58,6 +60,8 @@ export function addCall(run: RunUsage, usage: TokenUsage | null): void {
   run.completionTokens += usage.completionTokens;
   run.totalTokens += usage.totalTokens;
   run.cachedTokens += usage.cachedTokens;
+  run.lastPromptTokens = usage.promptTokens;
+  run.lastCachedTokens = usage.cachedTokens;
 }
 
 export function mergeRunUsage(into: RunUsage, part: RunUsage): void {
@@ -68,6 +72,8 @@ export function mergeRunUsage(into: RunUsage, part: RunUsage): void {
   into.totalTokens += part.totalTokens;
   into.cachedTokens += part.cachedTokens;
   into.elapsedMs += part.elapsedMs;
+  if (typeof part.lastPromptTokens === "number") into.lastPromptTokens = part.lastPromptTokens;
+  if (typeof part.lastCachedTokens === "number") into.lastCachedTokens = part.lastCachedTokens;
 }
 
 export function formatTokens(value: number): string {

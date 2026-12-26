@@ -176,9 +176,9 @@ export function createInspector(host: InspectorHost): Inspector {
     };
     paintQueueToggle(host.pointQueueCheck, point ? `point:${point.id}` : null, point?.prompt ?? "");
     paintQueueToggle(host.clipQueueCheck, clip ? `clip:${clip.id}` : null, clip?.prompt ?? "");
-    host.generateButton.disabled = pending || project.prompt.trim().length === 0;
-    const genText =
-      pendingKind === "create" ? "生成中" : project.code.trim() ? "重新生成" : "生成动画";
+    host.generateButton.hidden = false;
+    host.generateButton.disabled = pending || host.promptInput.value.trim().length === 0;
+    const genText = pending ? "发送中" : "发送";
     const genLabel = host.generateButton.querySelector<HTMLElement>(".btn-label");
     if (genLabel) genLabel.textContent = genText;
     else host.generateButton.textContent = genText;

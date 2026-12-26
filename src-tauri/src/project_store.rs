@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 pub const MAX_PROJECT_BYTES: usize = 4_194_304;
 pub const MAX_RECENT_WORKSPACES: usize = 5;
 pub const WORKSPACE_OUTPUT_DIR: &str = "output";
+pub const WORKSPACE_CHAT_DIR: &str = ".htmlcise";
+pub const CHAT_SESSION_NAME: &str = "chat.json";
 pub const OUTPUT_HTML_NAME: &str = "animation.html";
 pub const OUTPUT_SRT_NAME: &str = "subtitles.srt";
 
@@ -372,6 +374,31 @@ pub fn sync_workspace_outputs_in_dir(
     })
 }
 
+
+/// 读取工作区对话历史 `<workspace>/.htmlcise/chat.json`；不存在时返回 Ok(None)。
+pub fn load_chat_session_in_dir(workspace_dir: &Path) -> io::Result<Option<String>> {
+    let path = workspace_dir.join(WORKSPACE_CHAT_DIR).join(CHAT_SESSION_NAME);
+    read_optional(&path)
+}
+
+/// 原子保存或清理工作区对话历史 `<workspace>/.htmlcise/chat.json`。
+/// content 为 None 或空白时删除既有文件（若存在），不主动创建目录。
+pub fn save_chat_session_in_dir(
+    workspace_dir: &Path,
+    content: Option<&str>,
+) -> io::Result<bool> {
+    let chat_dir = workspace_dir.join(WORKSPACE_CHAT_DIR);
+    let path = chat_dir.join(CHAT_SESSION_NAME);
+    let trimmed = content.filter(|value| !value.trim().is_empty());
+    let Some(body) = trimmed else {
+        remove_file_if_exists(&path)?;
+        return Ok(true);
+    };
+    fs::create_dir_all(&chat_dir)?;
+    write_bytes_atomic(&path, body.as_bytes())?;
+    Ok(true)
+}
+
 /// 允许用系统打开器打开的工作区文件后缀（前端目前只开成片 HTML）。
 pub fn is_openable_workspace_file(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
@@ -611,5 +638,39 @@ mod tests {
         assert!(!srt_path.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_session_saves_loads_overwrites_and_removes_atomically() {
+        use super::{
+            load_chat_session_in_dir, save_chat_session_in_dir, CHAT_SESSION_NAME,
+            WORKSPACE_CHAT_DIR,
+        };
+        let dir = scratch();
+        let chat_dir = dir.join(WORKSPACE_CHAT_DIR);
+        let chat_file = chat_dir.join(CHAT_SESSION_NAME);
+
+        // 0. 初始不存在
+        assert_eq!(load_chat_session_in_dir(&dir).expect("load empty"), None);
+        assert!(save_chat_session_in_dir(&dir, None).expect("clear empty"));
+        assert!(!chat_dir.exists());
+
+        // 1. 首次写入，自动创建 .htmlcise/
+        let v1 = r#"{"id":"s1","turns":[],"summary":"","summaryUntilTurnId":null,"pinnedConstraints":[]}"#;
+        assert!(save_chat_session_in_dir(&dir, Some(v1)).expect("save v1"));
+        assert!(chat_file.is_file());
+        assert_eq!(load_chat_session_in_dir(&dir).expect("load v1").as_deref(), Some(v1));
+
+        // 2. 原子覆盖
+        let v2 = r#"{"id":"s1","turns":[{"id":"t1","role":"user","text":"hello"}],"summary":"","summaryUntilTurnId":null,"pinnedConstraints":["字号 >= 28px"]}"#;
+        assert!(save_chat_session_in_dir(&dir, Some(v2)).expect("save v2"));
+        assert_eq!(load_chat_session_in_dir(&dir).expect("load v2").as_deref(), Some(v2));
+
+        // 3. 空白或 None 清理文件
+        assert!(save_chat_session_in_dir(&dir, Some("   ")).expect("clear blank"));
+        assert!(!chat_file.exists());
+        assert_eq!(load_chat_session_in_dir(&dir).expect("load cleared"), None);
+
+        let _ = fs::remove_dir_all(dir);
     }
 }

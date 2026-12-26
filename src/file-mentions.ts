@@ -112,6 +112,7 @@ export type FileMentionsHost = {
   promptFields: HTMLTextAreaElement[];
   activePromptField: () => HTMLTextAreaElement;
   onStatus: (message: string, tone: "info" | "ok" | "error") => void;
+  onPickPath?: (path: string) => void;
 };
 
 export type FileMentionsController = {
@@ -315,6 +316,7 @@ export function createFileMentionsController(host: FileMentionsHost): FileMentio
     } else {
       host.onStatus(`已标记重要文件：@${path}`, "ok");
     }
+    host.onPickPath?.(path);
     if (inserted && before && !/\s$/.test(before)) inserted = ` ${inserted}`;
     field.value = `${before}${inserted}${after}`;
     const caret = before.length + inserted.length;

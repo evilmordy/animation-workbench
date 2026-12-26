@@ -54,6 +54,8 @@ pub fn run() {
             commands::load_autosave,
             commands::autosave_project,
             commands::sync_workspace_outputs,
+            commands::load_chat_session,
+            commands::save_chat_session,
             commands::clear_autosave,
             commands::workspace_info,
             commands::restore_last_workspace,
