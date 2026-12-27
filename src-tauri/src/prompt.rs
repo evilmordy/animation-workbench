@@ -120,13 +120,13 @@ pub fn build_user_message(input: &GenerateInput) -> String {
             };
             if *duration_auto {
                 format!(
-                    "按时长内容自定整片时长，须在 2000–180000 毫秒之间。\n在 json 代码块里输出对象：{{\"durationMs\":90000,\"cues\":[{{\"timeMs\":0,\"title\":\"开场\"}}]}}（durationMs 为整片毫秒；cues 为参考分割）。\n时间轴与参考分割按该 durationMs 铺到至少约 80%、接近片尾；禁止单段 duration≈整片一次铺满。长片约每 30 秒一条参考分割，按推导步骤拆开，不要输出空 cues。\n{}\n{}\n\n整片 prompt：\n{prompt_with_refs}\n\n若宿主提供工具，先调 plan_storyboard 规划分镜并通过 run_draft 试跑校验；最终代码放在 js 代码块里，时长与参考分割放在后面的 json 对象代码块里。",
+                    "按时长内容自定整片时长，须在 2000–180000 毫秒之间。\n在 json 代码块里输出对象：{{\"durationMs\":90000,\"cues\":[{{\"timeMs\":0,\"title\":\"开场\"}}]}}（durationMs 为整片毫秒；cues 为参考分割）。\n时间轴与参考分割按该 durationMs 铺到至少约 80%、接近片尾；禁止单段 duration≈整片一次铺满。长片约每 30 秒一条参考分割，按推导步骤拆开，不要输出空 cues。\n{}\n{}\n\n整片 prompt：\n{prompt_with_refs}\n\n若宿主提供工具，30 秒以内短片可直接调 run_draft 试跑（长片可先 plan_storyboard），通过且布局 0 问题后直接 commit_draft 定稿；最终代码放在 js 代码块里，时长与参考分割放在后面的 json 对象代码块里。",
                     p.create_visual_guide, p.create_pacing_guide
                 )
             } else {
                 let floor = ((*duration_ms as f64) * 0.8).floor() as i64;
                 format!(
-                    "整片时长 {duration_ms} 毫秒。写一份连续动画。\n时间必须铺开到接近片尾：最后一处参考分割，以及 createTimeline / add 的最晚时刻（绝对毫秒或 \"+=\" 累加），都要到至少 {floor}ms（约时长的 80%），并尽量靠近 {duration_ms}ms。\n不要把步骤挤在前段、后半留空；不要用单段 duration≈{duration_ms}ms 一次铺满。长片必须带够参考分割（约每 30 秒一条），按推导步骤拆开，不要输出空数组。\n{}\n{}\n\n整片 prompt：\n{prompt_with_refs}\n\n若宿主提供工具，先调 plan_storyboard 规划分镜并通过 run_draft 试跑校验；最终代码放在 js 代码块里，参考分割放在后面的 json 代码块里。",
+                    "整片时长 {duration_ms} 毫秒。写一份连续动画。\n时间必须铺开到接近片尾：最后一处参考分割，以及 createTimeline / add 的最晚时刻（绝对毫秒或 \"+=\" 累加），都要到至少 {floor}ms（约时长的 80%），并尽量靠近 {duration_ms}ms。\n不要把步骤挤在前段、后半留空；不要用单段 duration≈{duration_ms}ms 一次铺满。长片必须带够参考分割（约每 30 秒一条），按推导步骤拆开，不要输出空数组。\n{}\n{}\n\n整片 prompt：\n{prompt_with_refs}\n\n若宿主提供工具，30 秒以内短片可直接调 run_draft 试跑（长片可先 plan_storyboard），通过且布局 0 问题后直接 commit_draft 定稿；最终代码放在 js 代码块里，参考分割放在后面的 json 代码块里。",
                     p.create_visual_guide, p.create_pacing_guide
                 )
             }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { parseStepPlanTable, runStage1StepPlanner, shouldRunStepPlanner } from "../src/step-planner";
 import fs from "node:fs";
 import {
   buildChatContextMessages,
@@ -344,7 +345,91 @@ async function main() {
   assert.equal(shouldAutoCompact(customBudgetSession), true, "4,500 promptTokens must trigger auto-compaction when workingBudget is 4k");
 
   console.log("[PASS 6/6] Stale Chip Guard + Real Usage Calibration + 128k Official Window & Custom 4k Budget: PASS");
-  console.log("ALL 6 CONTEXT ENGINEERING GUARANTEES PASSED.");
+  // ── Guarantee 7: v1.3 chat mode preserves prepared user message (@1.md expansion + custom duration + images) ──
+  const preparedUserMessage = [
+    "整片时长 24000 毫秒。写一份连续动画。",
+    "时间必须铺开到接近片尾：最晚时刻至少 19200ms。",
+    "",
+    "整片 prompt：",
+    "@1.md 按其中框架推导旋转参考系绝对速度与加速度",
+    "",
+    "参考文件：",
+    "### 1.md",
+    "\\vec Q = Q_x\\vec e_x + Q_y\\vec e_y + Q_z\\vec e_z",
+  ].join("\n");
+  const preparedMsgs = buildChatContextMessages({
+    systemPrompt: SYSTEM_PROMPT,
+    session: createEmptyChatSession(128_000),
+    project,
+    userPrompt: "@1.md 按其中框架推导旋转参考系绝对速度与加速度",
+    chips: [{ id: "f_1md", type: "file", path: "1.md", label: "1.md" }],
+    preparedUserMessage,
+    preparedUserParts: [{ type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }],
+  });
+  const preparedTail = preparedMsgs[preparedMsgs.length - 1]!;
+  assert.ok(Array.isArray(preparedTail.content), "Prepared image parts must be preserved as ContentPart[]");
+  const preparedTextPart = preparedTail.content.find((p) => p.type === "text");
+  const preparedImgPart = preparedTail.content.find((p) => p.type === "image_url");
+  assert.ok(preparedTextPart && preparedTextPart.type === "text", "Text part must exist");
+  assert.ok(preparedImgPart && preparedImgPart.type === "image_url", "Image part must be preserved");
+  assert.ok(preparedTextPart.text.includes("整片时长 24000 毫秒"), "Custom duration instruction from prepare must be preserved");
+  assert.ok(preparedTextPart.text.includes("Q_x\\vec e_x"), "Expanded @1.md content from prepare must be preserved");
+  assert.ok(!preparedTextPart.text.includes("可在需要时用 read_workspace_file 读取"), "Already-expanded @1.md chip should not prompt redundant read_workspace_file");
+  console.log("[PASS 7/7] Prepared User Message Preservation (@1.md expansion + custom duration + image parts): PASS");
+
+  // ── Guarantee 8: Route C Two-Stage Tool-Free Step Planning ──
+  assert.equal(
+    shouldRunStepPlanner({ mode: "create", prompt: "推导旋转参考系绝对速度与加速度", durationMs: 24_000, skills: ["blackboard-derivation"] }),
+    true,
+    "derivation create prompt must trigger Stage 1 planner",
+  );
+  assert.equal(
+    shouldRunStepPlanner({ mode: "revise", prompt: "把字体调大一点", timeMs: 3000, durationMs: 24_000, code: "", cues: [] }),
+    false,
+    "revise mode must NOT trigger Stage 1 planner",
+  );
+  assert.equal(parseStepPlanTable("<think>secret</think>\n| 步骤 | 变化 | 动作 | 停留 |\n|---|---|---|---|\n| 1 | Q展开 | 画基矢量 | 1800 |")?.includes("secret"), false, "parseStepPlanTable strips <think>");
+  assert.equal(parseStepPlanTable("too short"), null, "parseStepPlanTable rejects empty/short output");
+
+  let stage1ToolsFlag: unknown = "unset";
+  let stage1WebFlag: unknown = "unset";
+  const stage1Result = await runStage1StepPlanner(
+    { mode: "create", prompt: "推导旋转参考系科氏加速度", durationMs: 24_000, skills: ["blackboard-derivation"] },
+    preparedMsgs,
+    async (req) => {
+      stage1ToolsFlag = req.tools;
+      stage1WebFlag = req.webTools;
+      return {
+        content: "| 步骤 | 原式→结果 | 图形动作 | 停留(ms) |\n|---|---|---|---|\n| 1 | \\vec Q = Q_i \\vec e_i | 画出旋转基矢量 | 2000 |\n| 2 | d\\vec e_i/dt = \\vec\\Omega \\times \\vec e_i | 尖端小圆弧 | 2200 |",
+        reasoning: "STAGE1_LONG_REASONING_MUST_NEVER_LEAK_TO_STAGE2",
+        toolCalls: [],
+        notes: [],
+        toolsDisabled: true,
+        imagesDisabled: false,
+      };
+    },
+  );
+  assert.equal(stage1ToolsFlag, false, "Stage 1 MUST send tools: false");
+  assert.equal(stage1WebFlag, false, "Stage 1 MUST send webTools: false");
+  assert.equal(stage1Result.planned, true, "Stage 1 planned successfully");
+  assert.equal(stage1Result.opening[0]?.content, preparedMsgs[0]?.content, "Stage 1 keeps system prefix byte-identical for KV-Cache");
+  const stage2Serialized = JSON.stringify(stage1Result.opening);
+  assert.ok(!stage2Serialized.includes("STAGE1_LONG_REASONING_MUST_NEVER_LEAK_TO_STAGE2"), "Stage 1 reasoning_content must NEVER enter Stage 2 messages");
+  assert.ok(stage2Serialized.includes("尖端小圆弧"), "Stage 1 step table injected into Stage 2 opening user turn");
+
+  // Graceful fallback when Stage 1 throws
+  const fallbackResult = await runStage1StepPlanner(
+    { mode: "create", prompt: "演示 Dijkstra 算法步骤", durationMs: 20_000 },
+    preparedMsgs,
+    async () => {
+      throw new Error("simulated network blip");
+    },
+  );
+  assert.equal(fallbackResult.planned, false, "Stage 1 error falls back cleanly");
+  assert.equal(fallbackResult.opening, preparedMsgs, "Fallback preserves original opening");
+  console.log("[PASS 8/8] Route C Two-Stage Tool-Free Step Planner (tools:false, zero reasoning leak, graceful fallback): PASS");
+
+  console.log("ALL 8 CONTEXT ENGINEERING & PLANNER GUARANTEES PASSED.");
 }
 
 main().catch((err) => {

@@ -3,6 +3,8 @@ import type { ModelRef } from "./providers";
 import type { CueDraft, GenerateRequest, ProjectScene, SubtitleLine } from "./types";
 import { invokeCommand, isDesktop, readFailure } from "./tauri";
 import { runAgent, type AgentTools, type ProcessSink } from "./agent";
+import { runStage1StepPlanner } from "./step-planner";
+import type { ContentPart } from "./agent-protocol";
 import { loadReasoningEffort } from "./storage";
 import { addCall, emptyRunUsage, parseUsage, type RunUsage } from "./usage";
 import type { ChatMessage, TurnResult } from "./agent-protocol";
@@ -742,7 +744,10 @@ function readTurn(payload: unknown): TurnResult {
   };
 }
 
-export type OpeningBuilder = (preparedSystemPrompt: string) => ChatMessage[];
+export type OpeningBuilder = (
+  preparedSystemPrompt: string,
+  preparedUserContent?: ChatMessage["content"],
+) => ChatMessage[];
 
 export async function runFilmAgent(
   input: GenerateRequest,
@@ -770,10 +775,41 @@ async function runFilmAgentInner(
 ): Promise<FilmResult> {
   const prepared = readOpening(await agentCall({ phase: "prepare", request: input }));
   const sysMsg = prepared.find((m) => m.role === "system" && typeof m.content === "string");
-  const opening =
+  const userMsg = prepared.find((m) => m.role === "user");
+  const baseOpening =
     buildOpening && sysMsg && typeof sysMsg.content === "string"
-      ? buildOpening(sysMsg.content)
+      ? buildOpening(sysMsg.content, userMsg?.content)
       : prepared;
+  const preparedUserText =
+    userMsg && typeof userMsg.content === "string"
+      ? userMsg.content
+      : userMsg && Array.isArray(userMsg.content)
+        ? userMsg.content
+            .filter((part): part is Extract<ContentPart, { type: "text" }> => part.type === "text")
+            .map((part) => part.text)
+            .join("\n")
+        : undefined;
+  const stage1 = await runStage1StepPlanner(
+    input,
+    baseOpening,
+    async (req) => {
+      const reply = readTurn(
+        await agentCall({
+          phase: "turn",
+          messages: req.messages,
+          tools: false,
+          webTools: false,
+          reasoningEffort: loadReasoningEffort(),
+        }),
+      );
+      addCall(usage, parseUsage(reply.usage));
+      if (agentCancelled) throw new ApiError("已取消", "cancelled");
+      return reply;
+    },
+    preparedUserText,
+    (note) => sink.note(note),
+  );
+  const opening = stage1.opening;
   const result = await runAgent(
     input,
     async (turn) => {

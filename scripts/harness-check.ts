@@ -1,4 +1,4 @@
-import { runAgent, type AgentTools, type ProcessToolEntry } from "../src/agent";
+import { SUPERSEDED_DRAFT_CODE_PLACEHOLDER, compactSupersededDraftArgs, compactSupersededLayoutReports, runAgent, type AgentTools, type ProcessToolEntry } from "../src/agent";
 import { MAX_TOOL_ROUNDS, toolRoundsCapForScenes, type ChatMessage } from "../src/agent-protocol";
 import { alignCuesWithStoryboard, detectStagnantPairs, summarizeLayoutFrames, validateStoryboard } from "../src/storyboard";
 import { layoutCueLabels } from "../src/timeline-ui";
@@ -534,10 +534,9 @@ await check("create prompt asks to spread near the end", () => {
   const system = messages.find((message) => message.role === "system")?.content ?? "";
   assert(user.includes("接近片尾"), "user near end");
   assert(user.includes("96000"), "user floor number");
-  assert(system.includes("createElementNS"), "system dual-column example");
-  assert(system.includes("图文并茂") && system.includes("板面代谢"), "system visual unlock");
-  assert(system.includes("清场"), "system ending clear");
-  assert(user.includes("图文并茂") && user.includes("只有文字淡入的幻灯"), "user visual density");
+  assert(system.includes("保留推导链") && system.includes("window.AWB"), "system derivation first principles and AWB helper");
+  assert(system.includes("反 PPT") && system.includes("图式同步"), "system anti-PPT derivation continuity");
+  assert(user.includes("保留推导链") && user.includes("PPT"), "user derivation continuity");
   assert(!system.includes("方块向右"), "old short demo gone");
 });
 
@@ -1214,7 +1213,7 @@ await (async () => {
       if (last.role === "tool" && last.tool_call_id === "k1") results.push(textOf(last));
       return turns[idx++]!;
     }, [], makeTools(), { note: () => {}, round: () => {}, tool: (e) => entries.push(e) });
-    assert(results.length === 1 && results[0]!.includes('"ok": false') && results[0]!.includes("validationErrors"), "invalid coverage rejected with validationErrors");
+    assert(results.length === 1 && JSON.parse(results[0]!).ok === false && results[0]!.includes("validationErrors"), "invalid coverage rejected with validationErrors");
     assert(entries.some((e) => e.name === "commit_draft" && e.status === "error"), "rejected commit recorded as error");
     assert(res.ok && res.code.includes("DRAFT_COMMIT"), "cues override lets commit pass");
     assert(res.ok && res.cues?.some((c) => c.timeMs === 10000), "commit uses overridden cues");
@@ -1443,5 +1442,50 @@ await (async () => {
 
 }
 
+
+// --- Step 2: Superseded draft HTML compaction, layout report compaction, reasoning_content preservation & compact JSON ---
+await check("inner-loop compaction omits superseded run_draft HTML & layout reports while preserving reasoning_content and compact JSON", async () => {
+  const bigHtml1 = "const tl = createTimeline({ autoplay: false });\n" + "// v1 ".repeat(120) + "\nreturn tl;";
+  const bigHtml2 = "const tl = createTimeline({ autoplay: false });\n" + "// v2 ".repeat(120) + "\nreturn tl;";
+  const msgs: ChatMessage[] = [
+    { role: "system", content: "sys" },
+    { role: "user", content: "make film" },
+    {
+      role: "assistant",
+      content: "",
+      reasoning_content: "DEEPSEEK_REASONING_ROUND_1_MUST_SURVIVE",
+      tool_calls: [
+        { id: "d1", type: "function", function: { name: "run_draft", arguments: JSON.stringify({ code: bigHtml1, durationMs: 12000 }) } },
+      ],
+    },
+    { role: "tool", tool_call_id: "d1", content: JSON.stringify({ ok: true, savedAsDraft: true, layoutCheck: { issues: ["overlap"], frames: Array(6).fill({ timeMs: 1000, visibleCount: 12, coverageRatio: 0.5, details: "x".repeat(40) }) } }) },
+    {
+      role: "assistant",
+      content: "",
+      reasoning_content: "DEEPSEEK_REASONING_ROUND_2_MUST_SURVIVE",
+      tool_calls: [
+        { id: "d2", type: "function", function: { name: "run_draft", arguments: JSON.stringify({ code: bigHtml2, durationMs: 12000 }) } },
+      ],
+    },
+  ];
+  const draftCompacted = compactSupersededDraftArgs(msgs, "d2");
+  assert(draftCompacted === 1, "exactly 1 superseded draft code compacted");
+  const a1 = msgs[2]!;
+  const a2 = msgs[4]!;
+  assert(a1.reasoning_content === "DEEPSEEK_REASONING_ROUND_1_MUST_SURVIVE", "round 1 reasoning_content strictly preserved");
+  assert(a2.reasoning_content === "DEEPSEEK_REASONING_ROUND_2_MUST_SURVIVE", "round 2 reasoning_content strictly preserved");
+  const a1Args = JSON.parse(a1.tool_calls![0]!.function.arguments);
+  const a2Args = JSON.parse(a2.tool_calls![0]!.function.arguments);
+  assert(a1Args.code === SUPERSEDED_DRAFT_CODE_PLACEHOLDER, "old draft HTML replaced with stub");
+  assert(a2Args.code === bigHtml2, "latest draft HTML kept intact");
+
+  const layoutIds = new Set(["d1", "d2"]);
+  const layoutCompacted = compactSupersededLayoutReports(msgs, layoutIds, "d2");
+  assert(layoutCompacted === 1, "old layout report compacted");
+  const t1 = String(msgs[3]!.content);
+  assert(!t1.includes("\n  "), "compacted report is single-line JSON without pretty-print indentation");
+  const t1Parsed = JSON.parse(t1);
+  assert(t1Parsed.compacted === true && t1Parsed.layoutIssues === 1, "compacted layout report preserves issue count");
+});
 
 console.log("harness-check ok");

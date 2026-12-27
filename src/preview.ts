@@ -34,13 +34,12 @@ function showNote(root: HTMLElement, message: string) {
 function ensureMounted(key: string, code: string, durationMs: number, revision: number): MountedSlot {
   if (film && film.key === key) return film;
   film?.dispose();
-  const mounted = mountStageFilm(code, durationMs);
+  const mounted = mountStageFilm(code, durationMs, stage);
   if (mounted.error) {
     showNote(mounted.root, mounted.error);
     post({ type: "error", revision, message: mounted.error });
   }
   film = { ...mounted, key };
-  stage.append(film.host);
   return film;
 }
 

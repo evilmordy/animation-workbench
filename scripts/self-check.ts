@@ -117,11 +117,10 @@ assert(SYSTEM_PROMPT.includes("<<<<<<< SEARCH"), "prompt patch");
 const userMessage = buildUserMessage({ mode: "create", prompt: "方块向右移动", durationMs: 12_000 });
 assert(userMessage.includes("方块向右移动") && userMessage.includes("参考分割"), "user message");
 assert(userMessage.includes("接近片尾") && userMessage.includes("9600"), "user message near end");
-assert(SYSTEM_PROMPT.includes("createElementNS") && SYSTEM_PROMPT.includes("图文并茂"), "system dual-column example");
-assert(SYSTEM_PROMPT.includes("板面代谢") && SYSTEM_PROMPT.includes("清场"), "system board metabolism");
-assert(SYSTEM_PROMPT.includes("单段 duration"), "system bans blanket duration");
-assert(SYSTEM_PROMPT.includes("也可以是对象") && SYSTEM_PROMPT.includes("durationMs"), "system allows duration object json");
-assert(userMessage.includes("图文并茂") && userMessage.includes("只有文字淡入的幻灯"), "create asks for visual density");
+assert(SYSTEM_PROMPT.includes("保留推导链") && SYSTEM_PROMPT.includes("图式同步"), "system derivation first principles");
+assert(SYSTEM_PROMPT.includes("window.AWB") && SYSTEM_PROMPT.includes("morphTokens"), "system exposes Route B AWB helper");
+assert(SYSTEM_PROMPT.includes("durationMs"), "system allows duration object json");
+assert(userMessage.includes("保留推导链") && userMessage.includes("PPT"), "create asks for derivation continuity over PPT");
 assert(!userMessage.includes("segmentCode"), "user message has no code field");
 const reviseMessage = buildUserMessage({
   mode: "revise",

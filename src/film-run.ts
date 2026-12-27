@@ -1,3 +1,4 @@
+import type { ContentPart } from "./agent-protocol";
 import { ApiError, runFilmAgent, takeLastRunUsage, type OpeningBuilder } from "./api";
 import { buildChatContextMessages, estimateMessagesTokens, type ChatSession, type ContextChip } from "./chat-context";
 import { emptyRunUsage, mergeRunUsage, type RunUsage } from "./usage";
@@ -352,13 +353,27 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     let estimatedPromptTokens = 0;
     const chatSession = host.chatHooks?.getSession();
     const buildOpening: OpeningBuilder | undefined = chatSession
-      ? (preparedSystemPrompt) => {
+      ? (preparedSystemPrompt, preparedUserContent) => {
+          const preparedText =
+            typeof preparedUserContent === "string"
+              ? preparedUserContent
+              : Array.isArray(preparedUserContent)
+                ? preparedUserContent
+                    .filter((part): part is Extract<ContentPart, { type: "text" }> => part.type === "text")
+                    .map((part) => part.text)
+                    .join("\n")
+                : "";
+          const preparedParts = Array.isArray(preparedUserContent)
+            ? preparedUserContent.filter((part) => part.type !== "text")
+            : undefined;
           const msgs = buildChatContextMessages({
             systemPrompt: preparedSystemPrompt,
             session: chatSession,
             project,
             userPrompt,
             chips: validChips,
+            ...(preparedText ? { preparedUserMessage: preparedText } : {}),
+            ...(preparedParts && preparedParts.length > 0 ? { preparedUserParts: preparedParts } : {}),
           });
           estimatedPromptTokens = estimateMessagesTokens(msgs);
           return msgs;

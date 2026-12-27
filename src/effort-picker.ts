@@ -5,8 +5,8 @@ import { loadReasoningEffort, saveReasoningEffort } from "./storage";
 const LABELS: Record<ReasoningEffort, string> = { off: "关闭", low: "低", medium: "中", high: "高", max: "最高" };
 const HINTS: Record<ReasoningEffort, string> = {
   off: "不思考，最快最省",
-  low: "少量思考",
-  medium: "适中思考",
+  low: "少量思考，更省上下文",
+  medium: "适中思考（DeepSeek 按高思考处理）",
   high: "默认",
   max: "最深思考，最耗 token",
 };

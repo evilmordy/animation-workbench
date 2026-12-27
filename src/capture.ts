@@ -36,8 +36,7 @@ function disposeCurrentMounted() {
 
 function mount(code: string, durationMs: number): MountedStage {
   disposeCurrentMounted();
-  const mounted = mountStageFilm(code, durationMs);
-  stage.append(mounted.host);
+  const mounted = mountStageFilm(code, durationMs, stage);
   currentMounted = mounted;
   return mounted;
 }

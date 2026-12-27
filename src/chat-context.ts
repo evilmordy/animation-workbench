@@ -5,7 +5,7 @@
 // 4. 真实 API usage.prompt_tokens 校准 + 有效工作水位
 // 5. 草稿纸隔离 + Undo/Redo 分支剪枝 + 失效胶囊防护
 
-import type { ChatMessage } from "./agent-protocol";
+import type { ChatMessage, ContentPart } from "./agent-protocol";
 import type { Breakpoint, Clip, Project, ProjectScene, SubtitleLine } from "./types";
 import type { RunUsage } from "./usage";
 
@@ -87,6 +87,10 @@ export type BuildChatContextInput = {
   userPrompt: string;
   chips?: ContextChip[];
   expandedFiles?: Record<string, ExpandedFileChip>;
+  /** 后端 prepare 阶段组装的本轮任务说明（包含时长指令、展开的 @file 内容与 create/revise 指引）。 */
+  preparedUserMessage?: string;
+  /** prepare 阶段附带的参考图片等非文本 ContentPart。 */
+  preparedUserParts?: ContentPart[];
 };
 
 export type CompactOptions = {
@@ -662,6 +666,8 @@ export function buildChatContextMessages(input: BuildChatContextInput): ChatMess
           tailParts.push(`- 文件 @${chip.path}：\n${expanded.text}`);
         } else if (expanded?.summary) {
           tailParts.push(`- 文件 @${chip.path}：${expanded.summary}`);
+        } else if (input.preparedUserMessage && input.preparedUserMessage.includes(chip.path)) {
+          tailParts.push(`- 文件 @${chip.path}（正文已随下方本轮任务说明展开，无需重复读取）`);
         } else {
           tailParts.push(`- 文件 @${chip.path}（可在需要时用 read_workspace_file 读取）`);
         }
@@ -684,9 +690,26 @@ export function buildChatContextMessages(input: BuildChatContextInput): ChatMess
   }
 
   tailParts.push("");
-  tailParts.push("【本轮用户要求】");
-  tailParts.push(input.userPrompt.trim());
-  messages.push({ role: "user", content: tailParts.join("\n") });
+  const preparedText = input.preparedUserMessage?.trim() ?? "";
+  const trimmedPrompt = input.userPrompt.trim();
+  if (preparedText) {
+    tailParts.push("【本轮任务说明与参考资料】");
+    tailParts.push(preparedText);
+    if (trimmedPrompt && !preparedText.includes(trimmedPrompt)) {
+      tailParts.push("");
+      tailParts.push("【本轮用户要求】");
+      tailParts.push(trimmedPrompt);
+    }
+  } else {
+    tailParts.push("【本轮用户要求】");
+    tailParts.push(trimmedPrompt);
+  }
+  const tailText = tailParts.join("\n");
+  const extraParts = (input.preparedUserParts ?? []).filter((part) => part.type !== "text");
+  messages.push({
+    role: "user",
+    content: extraParts.length > 0 ? [{ type: "text", text: tailText }, ...extraParts] : tailText,
+  });
 
   return messages;
 }

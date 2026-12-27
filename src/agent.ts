@@ -252,6 +252,96 @@ function pruneStaleCaptureImages(messages: ChatMessage[], captureCallIds: Readon
   return pruned;
 }
 
+export const SUPERSEDED_DRAFT_CODE_PLACEHOLDER = "[superseded draft HTML omitted — current draft is active]";
+
+/**
+ * 新一轮 run_draft 执行后，压缩历史 assistant tool_calls 中已被替代的旧整份 HTML code 参数。
+ * 严格保留 assistant 消息上的 reasoning_content 及其他字段（DeepSeek Thinking + tools 要求完整回传）。
+ */
+export function compactSupersededDraftArgs(
+  messages: ChatMessage[],
+  keepCallId: string,
+  sceneId?: string,
+): number {
+  const targetScene = (sceneId ?? "").trim();
+  let compacted = 0;
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i]!;
+    if (message.role !== "assistant" || !Array.isArray(message.tool_calls) || message.tool_calls.length === 0) {
+      continue;
+    }
+    let changed = false;
+    const nextCalls = message.tool_calls.map((tc) => {
+      if (tc.function.name !== "run_draft" || tc.id === keepCallId) return tc;
+      let parsed: Record<string, unknown>;
+      try {
+        const raw: unknown = JSON.parse(tc.function.arguments || "{}");
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return tc;
+        parsed = raw as Record<string, unknown>;
+      } catch {
+        return tc;
+      }
+      const callScene = typeof parsed.sceneId === "string" ? parsed.sceneId.trim() : "";
+      if (callScene !== targetScene) return tc;
+      if (
+        typeof parsed.code !== "string" ||
+        parsed.code.length <= 300 ||
+        parsed.code === SUPERSEDED_DRAFT_CODE_PLACEHOLDER
+      ) {
+        return tc;
+      }
+      changed = true;
+      compacted += 1;
+      const nextArgs = { ...parsed, code: SUPERSEDED_DRAFT_CODE_PLACEHOLDER };
+      return { ...tc, function: { ...tc.function, arguments: JSON.stringify(nextArgs) } };
+    });
+    if (changed) {
+      // 保留 message.reasoning_content 与所有其他字段不动
+      messages[i] = { ...message, tool_calls: nextCalls };
+    }
+  }
+  return compacted;
+}
+
+/**
+ * 将更早轮次的冗长 inspect_layout / run_draft 布局明细压缩成一行摘要，减少上下文膨胀。
+ */
+export function compactSupersededLayoutReports(
+  messages: ChatMessage[],
+  layoutCallIds: ReadonlySet<string>,
+  keepCallId?: string,
+): number {
+  let compacted = 0;
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i]!;
+    if (message.role !== "tool" || !message.tool_call_id || !layoutCallIds.has(message.tool_call_id)) continue;
+    if (keepCallId && message.tool_call_id === keepCallId) continue;
+    if (typeof message.content !== "string" || message.content.length <= 220) continue;
+    let summary: Record<string, unknown> = { compacted: true, note: "superseded layout report omitted" };
+    try {
+      const parsed: unknown = JSON.parse(message.content);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        const lc = obj.layoutCheck && typeof obj.layoutCheck === "object" ? (obj.layoutCheck as Record<string, unknown>) : null;
+        summary = {
+          compacted: true,
+          note: "superseded report omitted",
+          ...(typeof obj.ok === "boolean" ? { ok: obj.ok } : {}),
+          ...(typeof obj.target === "string" ? { target: obj.target } : {}),
+          ...(typeof obj.sceneId === "string" ? { sceneId: obj.sceneId } : {}),
+          ...(lc && Array.isArray(lc.issues) ? { layoutIssues: lc.issues.length } : {}),
+          ...(Array.isArray(obj.frames) ? { framesChecked: obj.frames.length } : {}),
+        };
+      }
+    } catch {
+      // keep fallback summary
+    }
+    messages[i] = { ...message, content: JSON.stringify(summary) };
+    compacted += 1;
+  }
+  return compacted;
+}
+
 function outputSummary(reply: TurnResult): string {
   if (reply.toolCalls.length > 0) {
     return "调用工具：" + reply.toolCalls.map((call) => call.name + "(" + call.arguments.slice(0, 120) + ")").join("、");
@@ -432,7 +522,7 @@ async function runTool(
     } catch (error) {
       const msg = error instanceof Error ? error.message : "分幕讲稿校验失败";
       return {
-        text: JSON.stringify({ ok: false, error: msg }, null, 2),
+        text: JSON.stringify({ ok: false, error: msg }),
         images: [],
         entry: { name: call.name, status: "warn", summary: msg },
       };
@@ -446,7 +536,7 @@ async function runTool(
     });
     if (!validated.ok) {
       return {
-        text: JSON.stringify({ ok: false, problems: validated.problems }, null, 2),
+        text: JSON.stringify({ ok: false, problems: validated.problems }),
         images: [],
         entry: { name: call.name, status: "warn", summary: `分镜打回（${validated.problems.length} 处问题）` },
       };
@@ -494,7 +584,7 @@ async function runTool(
         skills: catalog.skills.map((s) => ({ slug: s.slug, name: s.name, description: s.description, source: s.source })),
       };
       return {
-        text: JSON.stringify(payload, null, 2),
+        text: JSON.stringify(payload),
         images: [],
         entry: { name: call.name, status: "ok", summary: `共 ${catalog.skills.length} 个可用 Skill` },
       };
@@ -511,7 +601,7 @@ async function runTool(
   if (call.name === "list_workspace_files") {
     if (!tools.listWorkspaceFiles) {
       return {
-        text: JSON.stringify({ workspaceOpen: false, files: [] }, null, 2),
+        text: JSON.stringify({ workspaceOpen: false, files: [] }),
         images: [],
         entry: { name: call.name, status: "warn", summary: "当前环境未打开工作区" },
       };
@@ -522,7 +612,7 @@ async function runTool(
         ? `工作区共 ${listing.files.length} 个可读文件`
         : "尚未打开工作区";
       return {
-        text: JSON.stringify(listing, null, 2),
+        text: JSON.stringify(listing),
         images: [],
         entry: { name: call.name, status: listing.workspaceOpen ? "ok" : "warn", summary },
       };
@@ -636,7 +726,7 @@ async function runTool(
     if (sceneId) {
       if (multi.scriptPlan && !plannedScene) {
         return {
-          text: JSON.stringify({ ok: false, savedAsDraft: false, validationErrors: [`未知 sceneId：${sceneId}，请使用 set_script_plan 返回的幕 ID。`] }, null, 2),
+          text: JSON.stringify({ ok: false, savedAsDraft: false, validationErrors: [`未知 sceneId：${sceneId}，请使用 set_script_plan 返回的幕 ID。`] }),
           images: [],
           entry: { name: call.name, status: "error", summary: `未知幕 ID：${sceneId}` },
           draftStatus: { passed: false, problems: DRAFT_FAIL_PROBLEMS, signature: `unknown-scene:${sceneId}` },
@@ -666,7 +756,7 @@ async function runTool(
     }
 
     const draftFail = (msg: string, summary = msg): ToolOutcome => ({
-      text: JSON.stringify({ ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: [msg], warnings }, null, 2),
+      text: JSON.stringify({ ok: false, savedAsDraft: false, durationMs: effectiveDuration, runtimeErrors: [], validationErrors: [msg], warnings }),
       images: [],
       entry: { name: call.name, status: "error", summary },
       draftStatus: { passed: false, problems: DRAFT_FAIL_PROBLEMS, signature: msg },
@@ -755,6 +845,7 @@ async function runTool(
       }
     }
 
+    const isClean = ok && Boolean(layoutCheck) && layoutCheck!.issues.length === 0 && layoutCheck!.lowCoverageTimesMs.length === 0;
     const result = {
       ok,
       savedAsDraft,
@@ -763,6 +854,14 @@ async function runTool(
       validationErrors,
       warnings,
       ...(layoutCheck ? { layoutCheck } : {}),
+      ...(isClean
+        ? {
+            nextStep:
+              "草稿已通过校验且布局 0 问题。无需再调 inspect_layout；可直接调用 commit_draft 定稿（或最多 1 次 capture_frames 后立即 commit_draft）。后续若需修改请使用 patch。",
+          }
+        : savedAsDraft
+          ? { nextStep: "已暂存草稿；后续修正请使用 run_draft({ patch }) 局部修改，不要重发整份 code。" }
+          : {}),
     };
     const layoutNote = layoutCheck
       ? layoutCheck.issues.length > 0
@@ -778,7 +877,7 @@ async function runTool(
     const hasLayoutIssues = Boolean(layoutCheck && layoutCheck.issues.length > 0);
     const layoutProblems = layoutCheck ? layoutCheck.issues.length + layoutCheck.lowCoverageTimesMs.length : 0;
     return {
-      text: JSON.stringify(sceneId ? { ...result, sceneId } : result, null, 2),
+      text: JSON.stringify(sceneId ? { ...result, sceneId } : result),
       images: [],
       entry: { name: call.name, status: !trial.ok ? "error" : ok && !hasLayoutIssues ? "ok" : "warn", summary },
       ...(savedAsDraft
@@ -818,7 +917,7 @@ async function runTool(
       frames: layout.cleanFrames,
     };
     return {
-      text: JSON.stringify(payload, null, 2),
+      text: JSON.stringify(payload),
       images: [],
       entry: { name: call.name, status: layout.errorCount ? "error" : layout.issues.length ? "warn" : "ok", summary },
     };
@@ -858,7 +957,7 @@ async function runTool(
 
   if (call.name === "commit_draft") {
     const fail = (errors: string[], summary: string): ToolOutcome => ({
-      text: JSON.stringify({ ok: false, validationErrors: errors }, null, 2),
+      text: JSON.stringify({ ok: false, validationErrors: errors }),
       images: [],
       entry: { name: call.name, status: "error", summary },
     });
@@ -1095,6 +1194,8 @@ export async function runAgent(
     committedScenes: new Map(),
   };
   const captureCallIds = new Set<string>();
+  const layoutCallIds = new Set<string>();
+  let draftCaptureCount = 0;
   let lastProblem = "仍未通过校验";
   // 最近一份通过 run_draft 校验（试跑通过且无校验问题）的草稿
   let lastPassingDraft: SessionDraft | null = null;
@@ -1242,7 +1343,16 @@ export async function runAgent(
           if (isWeb) webCalls += 1;
           const outcome: ToolOutcome = isWeb
             ? await runWebTool(call, tools, webEnabled ? webCalls : MAX_WEB_TOOL_CALLS + 1)
-            : await runTool(call, input, tools, draft, storyboard, multi, imagesAllowed, subtitleState);
+            : call.name === "capture_frames" && draftCaptureCount >= 3 && (lastPassingDraft || lastPassingSceneDrafts.size > 0)
+              ? {
+                  text: JSON.stringify({
+                    ok: false,
+                    note: "当前未改动草稿已截图 3 次，不再重复截帧。请直接调用 commit_draft 定稿，或用 run_draft({ patch }) 修改后再检。",
+                  }),
+                  images: [],
+                  entry: { name: call.name, status: "warn", summary: "同一草稿已多次截图，提示直接定稿或 patch" },
+                }
+              : await runTool(call, input, tools, draft, storyboard, multi, imagesAllowed, subtitleState);
           if (outcome.nextDraft) {
             draft = outcome.nextDraft;
             draftClean = Boolean(outcome.draftClean);
@@ -1266,6 +1376,20 @@ export async function runAgent(
           }
           if (outcome.nextStoryboard) storyboard = outcome.nextStoryboard;
           if (outcome.offeredSubtitles) subtitleState.offered = outcome.offeredSubtitles;
+          if (call.name === "run_draft") {
+            const callArgs = parseJsonArgs(call.arguments);
+            const callSceneId = typeof callArgs.sceneId === "string" ? callArgs.sceneId.trim() : undefined;
+            if (outcome.nextDraft || outcome.nextSceneDraft) {
+              draftCaptureCount = 0;
+              compactSupersededDraftArgs(messages, call.id, callSceneId);
+            }
+            compactSupersededLayoutReports(messages, layoutCallIds, call.id);
+            layoutCallIds.add(call.id);
+          }
+          if (call.name === "inspect_layout") {
+            compactSupersededLayoutReports(messages, layoutCallIds, call.id);
+            layoutCallIds.add(call.id);
+          }
           if (call.name === "run_draft" && outcome.draftStatus) {
             const status = outcome.draftStatus;
             if (status.passed && outcome.nextDraft) lastPassingDraft = outcome.nextDraft;
@@ -1277,6 +1401,9 @@ export async function runAgent(
             stalledDrafts = improved && !repeated ? 0 : stalledDrafts + 1;
             bestProblems = Math.min(bestProblems, status.problems);
             lastDraftSignature = status.signature;
+          }
+          if (call.name === "capture_frames" && outcome.capturedDraft) {
+            draftCaptureCount += 1;
           }
           if (call.name === "capture_frames" && outcome.images.length > 0) {
             pruneStaleCaptureImages(messages, captureCallIds);

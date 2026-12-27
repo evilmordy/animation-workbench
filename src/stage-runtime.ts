@@ -7,6 +7,7 @@ import {
   type TargetsParam,
   type TimelineParams,
 } from "animejs";
+import { bindDerivationHelper } from "./derivation-helper";
 import { finalizeModelCode, findBannedLibrary } from "./film-code";
 
 type Seekable = {
@@ -77,6 +78,7 @@ export function runFilm(
     timelineFn: typeof timelineTracked,
     staggerFn: typeof stagger,
   ) => unknown;
+  bindDerivationHelper(root);
   remember(created, fn(root, duration, animateTracked, timelineTracked, stagger));
   return {
     seek: (ms: number) => {
@@ -103,7 +105,7 @@ export type MountedStage = {
   error: string;
 };
 
-export function mountStageFilm(code: string, durationMs: number): MountedStage {
+export function mountStageFilm(code: string, durationMs: number, container?: HTMLElement): MountedStage {
   const host = document.createElement("div");
   host.className = "layer";
   const shadow = host.attachShadow({ mode: "open" });
@@ -118,6 +120,7 @@ export function mountStageFilm(code: string, durationMs: number): MountedStage {
   subtitlePill.className = "awb-subtitle-pill";
   subtitleLayer.append(subtitlePill);
   shadow.append(style, root, subtitleLayer);
+  if (container) container.append(host);
 
   let lastSubtitle: string | null = null;
   const setSubtitle = (text: string | null) => {

@@ -1,4 +1,5 @@
 import animeUmd from "./vendor/anime.umd.min.js?raw";
+import { DERIVATION_HELPER_INLINE_JS } from "./derivation-helper";
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./shared";
 import { isMultiScene } from "./subtitles";
 import type { Project, ProjectScene, SubtitleLine } from "./types";
@@ -23,6 +24,7 @@ export function buildFilmHtml(project: Project): string {
   const subtitlesLiteral = escapeInlineJson(subtitles);
   // Escape </script> so an adversarial/odd UMD never breaks out of the classic script tag.
   const runtime = String(animeUmd).replace(/<\/script/gi, "<\\/script");
+  const derivationRuntime = DERIVATION_HELPER_INLINE_JS.replace(/<\/script/gi, "<\\/script");
   return `<!doctype html>
 <html lang="zh-CN">
   <head>
@@ -201,6 +203,9 @@ export function buildFilmHtml(project: Project): string {
 ${runtime}
     </script>
     <script>
+      ${derivationRuntime}
+    </script>
+    <script>
       const { animate, createTimeline, stagger } = globalThis.anime;
 
       const durationMs = ${durationMs};
@@ -297,6 +302,9 @@ ${runtime}
           "stagger",
           '"use strict";\\n' + scene.code,
         );
+        if (typeof window.__awbCreateHelper === "function") {
+          window.AWB = window.__AWB_DERIVE__ = window.__awbCreateHelper(root);
+        }
         remember(created, fn(root, scene.durationMs, animateTracked, timelineTracked, stagger));
         return (ms) => {
           const time = Math.max(0, Math.min(scene.durationMs, ms));
