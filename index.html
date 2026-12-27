@@ -86,6 +86,14 @@
                 <span class="export-menu-label">另存 SRT 字幕…</span>
                 <span id="export-srt-badge" class="export-menu-badge">暂无字幕</span>
               </button>
+              <div class="export-menu-sep" role="separator"></div>
+              <button id="copy-code" type="button" class="export-menu-item" role="menuitem" title="复制成片代码到剪贴板">
+                <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="5.2" y="5.2" width="7.8" height="8.2" rx="1.4" />
+                  <path d="M10.5 5.2V3.6A1.1 1.1 0 0 0 9.4 2.5H3.9a1.1 1.1 0 0 0-1.1 1.1v6.2a1.1 1.1 0 0 0 1.1 1.1h1.3" />
+                </svg>
+                <span class="export-menu-label">复制动画代码</span>
+              </button>
             </div>
           </div>
         </div>
@@ -146,13 +154,7 @@
                 </svg>
                 <span>导入字幕 / 口播稿</span>
               </button>
-              <div id="lf-import-box" class="lf-import-box" hidden>
-                <textarea id="lf-import-text" class="lf-import-text" rows="5" spellcheck="false" placeholder="粘贴带 <!-- step:1 标题 --> 标记的讲稿，或标准 .srt 字幕…"></textarea>
-                <div class="lf-import-actions">
-                  <button id="lf-import-apply" type="button" class="btn btn-primary btn-sm">生成时间表</button>
-                  <button id="lf-import-cancel" type="button" class="btn btn-bordered btn-sm">取消</button>
-                </div>
-              </div>
+
               <div id="lf-sub-list" class="lf-list lf-sub-list"></div>
             </div>
           </div>
@@ -219,11 +221,41 @@
           <!-- v1.3 顶部紧凑控制条 -->
           <div class="chat-strip">
             <div class="chat-strip-group">
-              <button id="chat-context-meter" type="button" class="chat-meter" title="上下文用量（点击可手动压缩）">
-                <span class="chat-meter-bar" aria-hidden="true"><i id="chat-meter-fill"></i></span>
-                <span class="chat-meter-lbl">上下文</span>
-                <b id="chat-meter-text" class="mono">0 / 64k</b>
-              </button>
+              <div class="chat-ctx-wrap">
+                <button id="chat-context-meter" type="button" class="chat-meter" aria-haspopup="dialog" aria-expanded="false" title="上下文用量（点击配置最大上下文与自动压缩阈值）">
+                  <span class="chat-meter-bar" aria-hidden="true"><i id="chat-meter-fill"></i></span>
+                  <span class="chat-meter-lbl">上下文</span>
+                  <b id="chat-meter-text" class="mono">0 / 128k</b>
+                </button>
+                <div id="context-settings-popover" class="chat-ctx-popover" role="dialog" aria-label="上下文与压缩设置" hidden>
+                  <div class="chat-ctx-pop-head">
+                    <span class="chat-ctx-pop-title">上下文设置</span>
+                    <span id="ctx-source-badge" class="ctx-source-badge">自动</span>
+                    <button id="ctx-reset-auto" type="button" class="ctx-reset-btn" hidden>恢复自动</button>
+                  </div>
+                  <div class="chat-dur-pop-row">
+                    <label class="insp-label" for="ctx-max-input">模型最大上下文</label>
+                    <label class="dur-input-wrap ctx-input-wrap">
+                      <input id="ctx-max-input" type="number" min="4" max="2000" step="1" value="128" aria-label="模型最大上下文（k）" />
+                      <span class="dur-unit">k</span>
+                    </label>
+                  </div>
+                  <p id="ctx-auto-hint" class="ctx-auto-hint">自动识别：128k</p>
+                  <div class="chat-dur-pop-row">
+                    <label class="insp-label" for="ctx-budget-input">自动压缩阈值</label>
+                    <label class="dur-input-wrap ctx-input-wrap">
+                      <input id="ctx-budget-input" type="number" min="2" max="1000" step="1" value="24" aria-label="自动压缩阈值（k）" />
+                      <span class="dur-unit">k</span>
+                    </label>
+                  </div>
+                  <div class="ctx-presets" role="group" aria-label="自动压缩阈值快捷档位">
+                    <button type="button" class="ctx-preset-btn" data-ctx-budget="4000">4k（测试）</button>
+                    <button type="button" class="ctx-preset-btn" data-ctx-budget="16000">16k</button>
+                    <button type="button" class="ctx-preset-btn" data-ctx-budget="24000">24k（推荐）</button>
+                    <button type="button" class="ctx-preset-btn" data-ctx-budget="48000">48k</button>
+                  </div>
+                </div>
+              </div>
               <button id="chat-compact-btn" type="button" class="chat-sbtn" disabled title="压缩早期对话轮次">压缩</button>
               <button id="chat-new-btn" type="button" class="chat-sbtn" title="开启新对话（不清空当前动画和 output/）">
                 <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.7"/><path d="M13.5 2.5v3.2h-3.2"/></svg>
@@ -293,13 +325,15 @@
 
             <div class="chat-crow2">
               <button id="generate" type="button" class="btn btn-primary chat-send-btn">
-                <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg class="btn-ico btn-ico-send" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M8 12.5V3.5M4 7.2 8 3.2l4 4" />
+                </svg>
+                <svg class="btn-ico btn-ico-stop" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" hidden>
+                  <rect x="4" y="4" width="8" height="8" rx="1.4" />
                 </svg>
                 <span class="btn-label">发送</span>
                 <kbd class="gen-kbd" aria-hidden="true">Ctrl+↵</kbd>
               </button>
-              <button id="cancel-run" type="button" class="btn btn-bordered" hidden title="停止当前生成或修改">停止</button>
               <button id="undo-code" type="button" class="btn btn-bordered chat-act-btn" disabled title="撤销上一步（Ctrl+Z）">
                 <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M4.5 6.2H10a3 3 0 1 1 0 6H7.2M6.8 3.8 4.2 6.2l2.6 2.4" />
@@ -312,13 +346,6 @@
                 </svg>
                 <span>重做</span>
               </button>
-              <button id="copy-code" type="button" class="btn btn-bordered chat-act-btn" title="复制成片代码到剪贴板">
-                <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="5.2" y="5.2" width="7.8" height="8.2" rx="1.4" />
-                  <path d="M10.5 5.2V3.6A1.1 1.1 0 0 0 9.4 2.5H3.9a1.1 1.1 0 0 0-1.1 1.1v6.2a1.1 1.1 0 0 0 1.1 1.1h1.3" />
-                </svg>
-                <span>复制代码</span>
-              </button>
             </div>
             <div class="chat-status-line">
               <p id="status" class="status" role="status"></p>
@@ -328,6 +355,7 @@
 
           <!-- 兼容旧模块 DOM 引用的隐藏占位容器 -->
           <div class="legacy-inspector-stubs" hidden aria-hidden="true">
+            <button id="cancel-run" type="button" hidden>停止</button>
             <button id="mode-film" type="button"></button>
             <button id="mode-point" type="button"></button>
             <button id="mode-clip" type="button"></button>
@@ -404,14 +432,14 @@
             </svg>
             <span>标记片段</span>
           </button>
-          <button id="loop-clip" type="button" class="btn btn-bordered tl-act-btn" title="循环片段" data-tip="循环片段" aria-label="循环片段" aria-pressed="false" hidden>
+          <button id="loop-clip" type="button" class="btn btn-bordered tl-act-btn tl-loop-btn" title="循环播放当前选中片段（默认关闭）" data-tip="循环播放当前选中片段" aria-label="循环此片段" aria-pressed="false" hidden>
             <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M5 6.25h5.25A2.25 2.25 0 0 1 12.5 8.5V9" />
               <path d="M11 4.75 12.5 6.25 11 7.75" />
               <path d="M11 9.75H5.75A2.25 2.25 0 0 1 3.5 7.5V7" />
               <path d="M5 11.25 3.5 9.75 5 8.25" />
             </svg>
-            <span>循环</span>
+            <span>循环此片段</span>
           </button>
           <div class="spacer"></div>
         </div>
@@ -809,6 +837,37 @@
           <span id="model-picker-note" class="mp-note" role="status"></span>
           <span class="spacer"></span>
           <button id="model-picker-manage" type="button" class="btn btn-ghost btn-sm">管理厂商与密钥…</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="subtitle-import-layer" class="modal-layer" hidden>
+      <div id="lf-import-box" class="sub-import-modal" role="dialog" aria-modal="true" aria-labelledby="sub-import-title" tabindex="-1">
+        <div class="sub-import-head">
+          <div>
+            <h2 id="sub-import-title">导入字幕 / 口播稿</h2>
+            <p class="sub-import-sub">直接选择本地 <code>.srt</code> / <code>.txt</code> / <code>.md</code> 文件，或在下方粘贴微调</p>
+          </div>
+          <button id="lf-import-close" type="button" class="btn btn-ghost btn-sm" aria-label="关闭">✕</button>
+        </div>
+        <div id="lf-import-dropzone" class="sub-import-dropzone" role="button" tabindex="0" aria-label="选择或拖拽 .srt / .txt / .md 文件">
+          <svg class="sub-import-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 15V4M7.5 8.5 12 4l4.5 4.5" />
+            <path d="M4 15.5v2A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5v-2" />
+          </svg>
+          <div class="sub-import-drop-copy">
+            <strong>选择 .srt / .txt / .md 文件</strong>
+            <span>支持拖拽文件到此处，自动解析标准 SRT 字幕或带分幕标记的口播稿</span>
+          </div>
+          <button id="lf-import-pick" type="button" class="btn btn-primary btn-sm">浏览文件…</button>
+          <input id="lf-import-file" type="file" accept=".srt,.txt,.md,text/plain" hidden />
+        </div>
+        <div id="lf-import-file-status" class="sub-import-status" hidden></div>
+        <label class="sub-import-editor-label" for="lf-import-text">内容预览（可直接粘贴或微调）</label>
+        <textarea id="lf-import-text" class="sub-import-textarea" rows="8" spellcheck="false" placeholder="选择上方文件后内容会自动显示在这里；也可以直接粘贴标准 .srt 字幕或带 &lt;!-- step:1 标题 --&gt; 标记的口播稿…"></textarea>
+        <div class="sub-import-foot">
+          <button id="lf-import-cancel" type="button" class="btn btn-bordered">取消</button>
+          <button id="lf-import-apply" type="button" class="btn btn-primary">确认导入</button>
         </div>
       </div>
     </div>

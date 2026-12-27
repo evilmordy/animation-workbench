@@ -6,6 +6,7 @@ import { runAgent, type AgentTools, type ProcessSink } from "./agent";
 import { loadReasoningEffort } from "./storage";
 import { addCall, emptyRunUsage, parseUsage, type RunUsage } from "./usage";
 import type { ChatMessage, TurnResult } from "./agent-protocol";
+import { cacheDetectedContextWindows } from "./chat-context";
 
 export class ApiError extends Error {
   readonly errorCode: string;
@@ -76,7 +77,7 @@ export type ProbeInput = {
   apiKey?: string;
 };
 
-export type ModelsResult = { ok: true; models: string[] } | { ok: false; message: string };
+export type ModelsResult = { ok: true; models: string[]; contextWindows?: Record<string, number> } | { ok: false; message: string };
 
 export type TestResult = {
   ok: boolean;
@@ -218,9 +219,24 @@ export function readProviderList(payload: unknown): ProviderList {
 
 function readModels(payload: unknown): ModelsResult {
   if (!payload || typeof payload !== "object") return { ok: false, message: "无法获取模型" };
-  const body = payload as { ok?: unknown; models?: unknown; message?: unknown };
+  const body = payload as { ok?: unknown; models?: unknown; contextWindows?: unknown; message?: unknown };
   if (body.ok === true && Array.isArray(body.models)) {
-    return { ok: true, models: body.models.filter((item): item is string => typeof item === "string") };
+    const contextWindows: Record<string, number> = {};
+    if (body.contextWindows && typeof body.contextWindows === "object") {
+      for (const [k, v] of Object.entries(body.contextWindows as Record<string, unknown>)) {
+        if (typeof v === "number" && Number.isFinite(v) && v >= 1024 && v <= 10_000_000) {
+          contextWindows[k] = Math.floor(v);
+        }
+      }
+      if (Object.keys(contextWindows).length > 0) {
+        cacheDetectedContextWindows(contextWindows);
+      }
+    }
+    return {
+      ok: true,
+      models: body.models.filter((item): item is string => typeof item === "string"),
+      ...(Object.keys(contextWindows).length > 0 ? { contextWindows } : {}),
+    };
   }
   const message = typeof body.message === "string" && body.message.trim() ? body.message : "无法获取模型";
   return { ok: false, message };

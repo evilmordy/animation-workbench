@@ -239,10 +239,17 @@ const lfAddSceneButton = byId<HTMLButtonElement>("lf-add-scene");
 const lfSubCount = byId<HTMLSpanElement>("lf-sub-count");
 const lfSubList = byId<HTMLElement>("lf-sub-list");
 const lfImportToggle = byId<HTMLButtonElement>("lf-import-toggle");
+const subtitleImportLayer = byId<HTMLElement>("subtitle-import-layer");
 const lfImportBox = byId<HTMLElement>("lf-import-box");
+const lfImportClose = byId<HTMLButtonElement>("lf-import-close");
+const lfImportDropzone = byId<HTMLElement>("lf-import-dropzone");
+const lfImportPick = byId<HTMLButtonElement>("lf-import-pick");
+const lfImportFile = byId<HTMLInputElement>("lf-import-file");
+const lfImportFileStatus = byId<HTMLElement>("lf-import-file-status");
 const lfImportText = byId<HTMLTextAreaElement>("lf-import-text");
 const lfImportApply = byId<HTMLButtonElement>("lf-import-apply");
 const lfImportCancel = byId<HTMLButtonElement>("lf-import-cancel");
+let loadedImportFileName = "";
 
 const desktop = isDesktop();
 let desktopReady = !desktop;
@@ -1259,6 +1266,7 @@ timeline = createTimelineUi({
 });
 
 function activeRange(): { startMs: number; endMs: number } | null {
+  if (!looping) return null;
   const clip = selectedClip();
   return clip ? { startMs: clip.startMs, endMs: clip.endMs } : null;
 }
@@ -1607,6 +1615,7 @@ inspector = createInspector({
   setLooping: (value) => {
     looping = value;
   },
+  getPlayheadMs: () => playheadMs,
   setPlayheadMs: (ms) => {
     playheadMs = ms;
   },
@@ -1926,11 +1935,68 @@ emptyOpenProjectButton.addEventListener("click", () => {
   setStatus("浏览器预览模式下请在桌面客户端打开本地工作区，或直接输入 Prompt 生成动画", "info");
 });
 
+function setImportFileStatus(message: string, isError = false) {
+  if (!message) {
+    lfImportFileStatus.hidden = true;
+    lfImportFileStatus.textContent = "";
+    lfImportFileStatus.classList.remove("is-error");
+    return;
+  }
+  lfImportFileStatus.hidden = false;
+  lfImportFileStatus.textContent = message;
+  lfImportFileStatus.classList.toggle("is-error", isError);
+}
+
+function previewImportContent(rawText: string, fileName = "") {
+  const raw = rawText.trim();
+  if (!raw) {
+    setImportFileStatus("");
+    return;
+  }
+  const prefix = fileName ? `已加载 ${fileName} · ` : "已识别：";
+  try {
+    if (/-->/.test(raw)) {
+      const subs = parseSrt(raw);
+      if (subs.length > 0) {
+        setImportFileStatus(`${prefix}${subs.length} 句 SRT 字幕`, false);
+        return;
+      }
+      setImportFileStatus(`${prefix}未解析到有效的 SRT 时间轴，请检查格式`, true);
+      return;
+    }
+    const parsedScenes = parseMarkedScript(raw);
+    const timetable = buildScriptTimetable(parsedScenes);
+    setImportFileStatus(`${prefix}${timetable.scenes.length} 幕 · ${timetable.subtitles.length} 句口播字幕`, false);
+  } catch (err) {
+    setImportFileStatus(err instanceof Error ? err.message : "内容格式有误", true);
+  }
+}
+
+async function handleSubtitleImportFile(file: File) {
+  try {
+    const text = (await file.text()).replace(/^\uFEFF/, "");
+    loadedImportFileName = file.name;
+    lfImportText.value = text;
+    previewImportContent(text, file.name);
+  } catch (err) {
+    setImportFileStatus(err instanceof Error ? `读取文件失败：${err.message}` : "读取文件失败", true);
+  }
+}
+
+function openSubtitleImportModal() {
+  loadedImportFileName = "";
+  subtitleImportLayer.hidden = false;
+  lfImportFile.value = "";
+  previewImportContent(lfImportText.value);
+  lfImportBox.focus();
+}
+
+function closeSubtitleImportModal() {
+  subtitleImportLayer.hidden = true;
+}
+
 emptyImportSubtitleButton.addEventListener("click", () => {
-  workspace.setSidebarOpen(true);
-  setSidebarTab("chapters");
-  lfImportBox.hidden = false;
-  lfImportText.focus();
+  openSubtitleImportModal();
 });
 
 fileMentions = createFileMentionsController({
@@ -2151,18 +2217,67 @@ lfAddSceneButton.addEventListener("click", () => {
 });
 
 lfImportToggle.addEventListener("click", () => {
-  lfImportBox.hidden = !lfImportBox.hidden;
-  if (!lfImportBox.hidden) lfImportText.focus();
+  openSubtitleImportModal();
 });
 
 lfImportCancel.addEventListener("click", () => {
-  lfImportBox.hidden = true;
+  closeSubtitleImportModal();
+});
+
+lfImportClose.addEventListener("click", () => {
+  closeSubtitleImportModal();
+});
+
+subtitleImportLayer.addEventListener("click", (event) => {
+  if (event.target === subtitleImportLayer) closeSubtitleImportModal();
+});
+
+lfImportPick.addEventListener("click", (event) => {
+  event.stopPropagation();
+  lfImportFile.click();
+});
+
+lfImportDropzone.addEventListener("click", () => {
+  lfImportFile.click();
+});
+
+lfImportDropzone.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    lfImportFile.click();
+  }
+});
+
+lfImportDropzone.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  lfImportDropzone.classList.add("is-dragover");
+});
+
+lfImportDropzone.addEventListener("dragleave", () => {
+  lfImportDropzone.classList.remove("is-dragover");
+});
+
+lfImportDropzone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  lfImportDropzone.classList.remove("is-dragover");
+  const file = event.dataTransfer?.files?.[0];
+  if (file) void handleSubtitleImportFile(file);
+});
+
+lfImportFile.addEventListener("change", () => {
+  const file = lfImportFile.files?.[0];
+  if (file) void handleSubtitleImportFile(file);
+});
+
+lfImportText.addEventListener("input", () => {
+  previewImportContent(lfImportText.value, loadedImportFileName);
 });
 
 lfImportApply.addEventListener("click", () => {
   const raw = lfImportText.value.trim();
   if (!raw) {
-    setStatus("请先粘贴讲稿或 SRT 字幕内容", "error");
+    setImportFileStatus("请先选择 .srt / .txt / .md 文件，或粘贴字幕/口播稿内容", true);
+    setStatus("请先选择文件或粘贴讲稿/SRT 字幕内容", "error");
     return;
   }
   try {
@@ -2170,8 +2285,10 @@ lfImportApply.addEventListener("click", () => {
       const subs = parseSrt(raw);
       if (subs.length === 0) throw new Error("未解析到有效的 SRT 字幕");
       project = setSubtitles(project, subs);
-      lfImportBox.hidden = true;
+      closeSubtitleImportModal();
       lfImportText.value = "";
+      loadedImportFileName = "";
+      setImportFileStatus("");
       persist();
       syncProject();
       setStatus(`已导入 ${subs.length} 句 SRT 字幕`, "ok");
@@ -2188,14 +2305,18 @@ lfImportApply.addEventListener("click", () => {
       code: existingById.get(s.id)?.code ?? "",
     }));
     project = setSubtitles(setScenes(project, nextScenes, true), timetable.subtitles);
-    lfImportBox.hidden = true;
+    closeSubtitleImportModal();
     lfImportText.value = "";
+    loadedImportFileName = "";
+    setImportFileStatus("");
     persist();
     syncProject();
     setStatus(`已生成时间真值表（${nextScenes.length} 幕 · ${timetable.subtitles.length} 句字幕）`, "ok");
     if (activeTts) void runTtsNarration({ auto: true });
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : "导入失败", "error");
+    const msg = error instanceof Error ? error.message : "导入失败";
+    setImportFileStatus(msg, true);
+    setStatus(msg, "error");
   }
 });
 
@@ -2372,6 +2493,11 @@ window.addEventListener("keydown", (event) => {
     if (!(mod && (key === "s" || key === "o"))) return;
   }
   if (event.key === "Escape") {
+    if (!subtitleImportLayer.hidden) {
+      event.preventDefault();
+      closeSubtitleImportModal();
+      return;
+    }
     if (isExportMenuOpen()) {
       event.preventDefault();
       closeExportMenu();
@@ -2588,6 +2714,10 @@ if (desktop) {
 }
 
 generateButton.addEventListener("click", () => {
+  if (runState.kind()) {
+    cancelPendingWork();
+    return;
+  }
   void filmRun.onGenerate();
 });
 reviseButton.addEventListener("click", () => {
@@ -2610,6 +2740,7 @@ redoButton.addEventListener("click", () => {
   redoLastCode();
 });
 copyCodeButton.addEventListener("click", () => {
+  closeExportMenu();
   void copyFilmCode();
 });
 jobSelectReady.addEventListener("click", () => {

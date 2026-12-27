@@ -151,6 +151,8 @@ pub enum NetStatus {
 pub struct ModelsResult {
     pub ok: bool,
     pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub context_windows: std::collections::BTreeMap<String, u32>,
     pub message: String,
 }
 
@@ -778,12 +780,39 @@ fn accept_model_id(id: &str, key: &str) -> bool {
         && (key.is_empty() || !trimmed.contains(key))
 }
 
-pub fn parse_model_ids(body: &str, key: &str) -> Result<Vec<String>, ()> {
+fn extract_context_window(item: &serde_json::Value) -> Option<u32> {
+    const KEYS: &[&str] = &[
+        "context_length",
+        "max_context_length",
+        "context_window",
+        "input_token_limit",
+        "max_input_tokens",
+    ];
+    let read_num = |obj: &serde_json::Value| -> Option<u32> {
+        for key in KEYS {
+            if let Some(n) = obj.get(*key).and_then(serde_json::Value::as_u64) {
+                if (1024..=10_000_000).contains(&n) {
+                    return Some(n as u32);
+                }
+            }
+        }
+        None
+    };
+    read_num(item)
+        .or_else(|| item.get("top_provider").and_then(read_num))
+        .or_else(|| item.get("limits").and_then(read_num))
+}
+
+pub fn parse_models_with_context(
+    body: &str,
+    key: &str,
+) -> Result<(Vec<String>, std::collections::BTreeMap<String, u32>), ()> {
     let payload: serde_json::Value = serde_json::from_str(body).map_err(|_| ())?;
     let Some(data) = payload.get("data").and_then(serde_json::Value::as_array) else {
         return Err(());
     };
     let mut ids = Vec::new();
+    let mut context_windows = std::collections::BTreeMap::new();
     for item in data {
         let id = if let Some(text) = item.as_str() {
             text
@@ -793,18 +822,26 @@ pub fn parse_model_ids(body: &str, key: &str) -> Result<Vec<String>, ()> {
         let trimmed = id.trim();
         if accept_model_id(trimmed, key) {
             ids.push(trimmed.to_string());
+            if let Some(ctx) = extract_context_window(item) {
+                context_windows.insert(trimmed.to_string(), ctx);
+            }
         }
     }
     ids.sort();
     ids.dedup();
     ids.truncate(200);
-    Ok(ids)
+    Ok((ids, context_windows))
+}
+
+pub fn parse_model_ids(body: &str, key: &str) -> Result<Vec<String>, ()> {
+    parse_models_with_context(body, key).map(|(ids, _)| ids)
 }
 
 pub fn interpret_models(status: NetStatus, body: &str, key: &str) -> ModelsResult {
     let fail = |message: &str| ModelsResult {
         ok: false,
         models: Vec::new(),
+        context_windows: std::collections::BTreeMap::new(),
         message: message.to_string(),
     };
     match status {
@@ -813,10 +850,11 @@ pub fn interpret_models(status: NetStatus, body: &str, key: &str) -> ModelsResul
         NetStatus::Code(code @ (401 | 403)) => fail(&format!("密钥无效 ({code})")),
         NetStatus::Code(404) => fail("不支持模型列表"),
         NetStatus::Code(code) if !(200..300).contains(&code) => fail(&format!("获取失败 ({code})")),
-        NetStatus::Code(_) => match parse_model_ids(body, key) {
-            Ok(models) => ModelsResult {
+        NetStatus::Code(_) => match parse_models_with_context(body, key) {
+            Ok((models, context_windows)) => ModelsResult {
                 ok: true,
                 models,
+                context_windows,
                 message: String::new(),
             },
             Err(()) => fail("无法解析模型列表"),

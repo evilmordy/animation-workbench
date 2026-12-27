@@ -1120,9 +1120,9 @@ assert(exported.includes("root.textContent"), "export code");
   assert(labels.includes("复制代码按钮"), "shortcut help lists the copy-code button");
 
   const html = readFileSync(path.join(process.cwd(), "index.html"), "utf8");
-  const redoAt = html.indexOf('id="redo-code"');
+  const exportMenuAt = html.indexOf('id="export-menu"');
   const copyAt = html.indexOf('id="copy-code"');
-  assert(redoAt > 0 && copyAt > redoAt, "copy-code button sits after redo in the action row");
+  assert(exportMenuAt > 0 && copyAt > exportMenuAt, "copy-code button sits inside export-menu");
 
   // clipboard API 成功：直接用，不走降级。
   const written: string[] = [];

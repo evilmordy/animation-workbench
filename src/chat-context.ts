@@ -106,13 +106,128 @@ export type CompactResult = {
 };
 
 const MULTI_SCENE_FULL_THRESHOLD_CHARS = 12_000;
-const DEFAULT_WORKING_BUDGET = 20_000;
+const DEFAULT_WORKING_BUDGET = 24_000;
+
+export const CONTEXT_SETTINGS_KEY = "awb_context_settings";
+export const DETECTED_CONTEXT_WINDOWS_KEY = "awb_model_context_windows";
+
+export type ContextSettings = {
+  maxContextTokens?: number | null;
+  workingBudgetTokens?: number | null;
+};
+
+export type ResolvedContextConfig = {
+  contextWindow: number;
+  workingBudget: number;
+  autoWindow: number;
+  windowSource: "manual" | "detected" | "builtin";
+  budgetManual: boolean;
+};
+
+let detectedContextCache: Record<string, number> = {};
+
+function safeStorageGet(key: string): string | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(key, value);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadDetectedContextMap(): Record<string, number> {
+  const raw = safeStorageGet(DETECTED_CONTEXT_WINDOWS_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object") {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === "number" && Number.isFinite(v) && v >= 1024 && v <= 10_000_000) {
+            detectedContextCache[k] = Math.floor(v);
+          }
+        }
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+  return detectedContextCache;
+}
+
+export function cacheDetectedContextWindows(windows: Record<string, number>): void {
+  const map = loadDetectedContextMap();
+  let changed = false;
+  for (const [k, v] of Object.entries(windows)) {
+    const trimmed = k.trim();
+    if (!trimmed) continue;
+    if (typeof v === "number" && Number.isFinite(v) && v >= 1024 && v <= 10_000_000) {
+      const floored = Math.floor(v);
+      if (map[trimmed] !== floored) {
+        map[trimmed] = floored;
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    safeStorageSet(DETECTED_CONTEXT_WINDOWS_KEY, JSON.stringify(map));
+  }
+}
+
+export function getDetectedContextWindow(modelName: string): number | null {
+  const trimmed = (modelName || "").trim();
+  if (!trimmed) return null;
+  const map = loadDetectedContextMap();
+  if (typeof map[trimmed] === "number") return map[trimmed];
+  const lower = trimmed.toLowerCase();
+  for (const [k, v] of Object.entries(map)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return null;
+}
+
+export function loadContextSettings(): ContextSettings {
+  const raw = safeStorageGet(CONTEXT_SETTINGS_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: ContextSettings = {};
+    if (typeof parsed.maxContextTokens === "number" && Number.isFinite(parsed.maxContextTokens) && parsed.maxContextTokens >= 4_000) {
+      out.maxContextTokens = Math.min(10_000_000, Math.floor(parsed.maxContextTokens));
+    }
+    if (typeof parsed.workingBudgetTokens === "number" && Number.isFinite(parsed.workingBudgetTokens) && parsed.workingBudgetTokens >= 2_000) {
+      out.workingBudgetTokens = Math.min(5_000_000, Math.floor(parsed.workingBudgetTokens));
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveContextSettings(settings: ContextSettings): ContextSettings {
+  const clean: ContextSettings = {};
+  if (typeof settings.maxContextTokens === "number" && Number.isFinite(settings.maxContextTokens) && settings.maxContextTokens >= 4_000) {
+    clean.maxContextTokens = Math.min(10_000_000, Math.floor(settings.maxContextTokens));
+  }
+  if (typeof settings.workingBudgetTokens === "number" && Number.isFinite(settings.workingBudgetTokens) && settings.workingBudgetTokens >= 2_000) {
+    clean.workingBudgetTokens = Math.min(5_000_000, Math.floor(settings.workingBudgetTokens));
+  }
+  safeStorageSet(CONTEXT_SETTINGS_KEY, JSON.stringify(clean));
+  return clean;
+}
 
 export function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function createEmptyChatSession(contextWindow = 64_000): ChatSession {
+export function createEmptyChatSession(contextWindow = 128_000, workingBudget?: number): ChatSession {
   return {
     id: makeId("chat"),
     turns: [],
@@ -124,40 +239,87 @@ export function createEmptyChatSession(contextWindow = 64_000): ChatSession {
       cachedTokens: 0,
       completionTokens: 0,
       contextWindow,
-      workingBudget: computeWorkingBudget(contextWindow),
+      workingBudget: computeWorkingBudget(contextWindow, workingBudget),
       estimated: true,
     },
   };
 }
 
-/** 按模型名推断真实上下文窗口，绝不写死 32k。 */
-export function inferContextWindow(modelName: string): number {
+/** 内置官方模型上下文窗口表（仅在 /models 未返回 context_length 时兜底）。 */
+export function inferBuiltinContextWindow(modelName: string): number {
   const lower = (modelName || "").toLowerCase();
-  if (!lower) return 64_000;
-  if (lower.includes("gemini")) return 1_000_000;
-  if (lower.includes("claude")) return 200_000;
+  if (!lower) return 128_000;
+  if (lower.includes("gemini-2.5") || lower.includes("gemini-2.0") || lower.includes("gemini")) return 1_000_000;
+  if (lower.includes("gpt-4.1")) return 1_000_000;
+  if (lower.includes("grok-4")) return 256_000;
   if (
-    lower.includes("gpt-4o") ||
-    lower.includes("gpt-4.1") ||
-    lower.includes("gpt-5") ||
-    lower.includes("o1") ||
-    lower.includes("o3") ||
-    lower.includes("o4") ||
-    lower.includes("grok") ||
-    lower.includes("qwen")
+    lower.includes("claude-3-7") ||
+    lower.includes("claude-3.7") ||
+    lower.includes("claude-4") ||
+    lower.includes("claude-sonnet") ||
+    lower.includes("claude-opus") ||
+    lower.includes("claude")
+  ) {
+    return 200_000;
+  }
+  if (lower.includes("o3") || lower.includes("o4-mini") || lower.includes("o4") || lower.includes("o1") || lower.includes("gpt-5")) {
+    return 200_000;
+  }
+  if (lower.includes("grok-3") || lower.includes("grok") || lower.includes("qwen")) return 131_072;
+  if (
+    lower.includes("deepseek-chat") ||
+    lower.includes("deepseek-reasoner") ||
+    lower.includes("deepseek-v3") ||
+    lower.includes("deepseek")
   ) {
     return 128_000;
   }
-  if (lower.includes("deepseek")) return 64_000;
+  if (lower.includes("gpt-4o")) return 128_000;
   return 64_000;
 }
 
-/** 有效工作水位：优先保生成质量（默认 20k），且不超过模型窗口 70%。 */
+/** 按 /models 自动探测结果 + 官方模型表推断真实上下文窗口，绝不写死 32k。 */
+export function inferContextWindow(modelName: string): number {
+  const detected = getDetectedContextWindow(modelName);
+  if (detected !== null) return detected;
+  return inferBuiltinContextWindow(modelName);
+}
+
+/** 有效工作水位：优先保生成质量（默认 24k，不超过模型窗口 70%）；用户手动指定时允许低至 2k（如 4k 测试档）至窗口 90%。 */
 export function computeWorkingBudget(contextWindow: number, customBudget?: number): number {
   const safeWindow = Math.max(4_000, Math.floor(contextWindow));
-  const cap = Math.floor(safeWindow * 0.7);
-  const desired = typeof customBudget === "number" && customBudget > 0 ? Math.floor(customBudget) : DEFAULT_WORKING_BUDGET;
-  return Math.max(2_000, Math.min(desired, cap));
+  if (typeof customBudget === "number" && Number.isFinite(customBudget) && customBudget > 0) {
+    const cap = Math.max(2_000, Math.floor(safeWindow * 0.9));
+    return Math.max(2_000, Math.min(Math.floor(customBudget), cap));
+  }
+  const cap = Math.max(2_000, Math.floor(safeWindow * 0.7));
+  return Math.max(2_000, Math.min(DEFAULT_WORKING_BUDGET, cap));
+}
+
+export function resolveContextConfig(modelName: string, settings?: ContextSettings): ResolvedContextConfig {
+  const effective = settings ?? loadContextSettings();
+  const detected = getDetectedContextWindow(modelName);
+  const autoWindow = detected ?? inferBuiltinContextWindow(modelName);
+  const hasManualMax =
+    typeof effective.maxContextTokens === "number" &&
+    Number.isFinite(effective.maxContextTokens) &&
+    effective.maxContextTokens >= 4_000;
+  const contextWindow = hasManualMax ? Math.floor(effective.maxContextTokens!) : autoWindow;
+  const hasManualBudget =
+    typeof effective.workingBudgetTokens === "number" &&
+    Number.isFinite(effective.workingBudgetTokens) &&
+    effective.workingBudgetTokens >= 2_000;
+  const workingBudget = computeWorkingBudget(
+    contextWindow,
+    hasManualBudget ? Math.floor(effective.workingBudgetTokens!) : undefined,
+  );
+  return {
+    contextWindow,
+    workingBudget,
+    autoWindow,
+    windowSource: hasManualMax ? "manual" : detected !== null ? "detected" : "builtin",
+    budgetManual: hasManualBudget,
+  };
 }
 
 /** 中英代码混合 token 估算（未收到服务端 usage 前用于兜底显示）。 */
@@ -775,9 +937,11 @@ export function calibrateChatUsage(
   runUsage: RunUsage | null,
   modelName: string,
   fallbackEstimatedPromptTokens = 0,
+  settings?: ContextSettings,
 ): ChatSession {
-  const contextWindow = inferContextWindow(modelName);
-  const workingBudget = computeWorkingBudget(contextWindow);
+  const resolved = resolveContextConfig(modelName, settings);
+  const contextWindow = resolved.contextWindow;
+  const workingBudget = resolved.workingBudget;
   if (runUsage && runUsage.usageCalls > 0) {
     const promptTokens =
       typeof runUsage.lastPromptTokens === "number" && runUsage.lastPromptTokens > 0

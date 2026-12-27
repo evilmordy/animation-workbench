@@ -95,7 +95,7 @@ export type ProbeInput = {
 };
 
 export type ModelsResult =
-  | { ok: true; models: string[] }
+  | { ok: true; models: string[]; contextWindows?: Record<string, number> }
   | { ok: false; message: string };
 
 export type TestResult = {
@@ -496,6 +496,50 @@ export function parseModelIds(body: string, key: string): string[] {
   return unique.slice(0, 200);
 }
 
+function extractContextLength(item: unknown): number | null {
+  if (!item || typeof item !== "object") return null;
+  const obj = item as Record<string, unknown>;
+  const keys = ["context_length", "max_context_length", "context_window", "input_token_limit", "max_input_tokens"];
+  const readObj = (rec: Record<string, unknown>): number | null => {
+    for (const k of keys) {
+      const v = rec[k];
+      if (typeof v === "number" && Number.isFinite(v) && v >= 1024 && v <= 10_000_000) {
+        return Math.floor(v);
+      }
+    }
+    return null;
+  };
+  const direct = readObj(obj);
+  if (direct !== null) return direct;
+  if (obj.top_provider && typeof obj.top_provider === "object") {
+    const nested = readObj(obj.top_provider as Record<string, unknown>);
+    if (nested !== null) return nested;
+  }
+  if (obj.limits && typeof obj.limits === "object") {
+    const nested = readObj(obj.limits as Record<string, unknown>);
+    if (nested !== null) return nested;
+  }
+  return null;
+}
+
+export function parseModelContextWindows(body: string, key: string): Record<string, number> {
+  try {
+    const parsed = JSON.parse(body) as { data?: unknown };
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.data)) return {};
+    const out: Record<string, number> = {};
+    for (const item of parsed.data) {
+      if (!item || typeof item !== "object") continue;
+      const id = typeof (item as { id?: unknown }).id === "string" ? (item as { id: string }).id.trim() : "";
+      if (!id || (key && id.includes(key))) continue;
+      const ctx = extractContextLength(item);
+      if (ctx !== null) out[id] = ctx;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 export function interpretModels(status: NetStatus, body: string, key: string): ModelsResult {
   if (status === "timeout") return { ok: false, message: "请求超时" };
   if (status === "network") return { ok: false, message: "无法连接" };
@@ -503,7 +547,9 @@ export function interpretModels(status: NetStatus, body: string, key: string): M
   if (status === 404) return { ok: false, message: "不支持模型列表" };
   if (status < 200 || status >= 300) return { ok: false, message: `获取失败 (${status})` };
   try {
-    return { ok: true, models: parseModelIds(body, key) };
+    const models = parseModelIds(body, key);
+    const contextWindows = parseModelContextWindows(body, key);
+    return Object.keys(contextWindows).length > 0 ? { ok: true, models, contextWindows } : { ok: true, models };
   } catch (error) {
     if (error instanceof ProviderError && !error.message.includes(key)) {
       return { ok: false, message: error.message };

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import {
   buildChatContextMessages,
   buildProjectSnapshotForContext,
+  cacheDetectedContextWindows,
   calibrateChatUsage,
   compactChatSession,
   createEmptyChatSession,
@@ -10,6 +11,7 @@ import {
   filterValidContextChips,
   inferContextWindow,
   recordCompletedTurn,
+  shouldAutoCompact,
   syncTurnsWithActiveVersion,
   type ContextChip,
 } from "../src/chat-context";
@@ -74,7 +76,7 @@ async function main() {
   // ── Guarantee 1: Prefix Cache Byte-Identity across consecutive turns 1 -> 2 -> 3 ──
   const project = makeSixSceneJacobianFixture();
   let session = createEmptyChatSession(inferContextWindow("deepseek-chat"));
-  assert.equal(session.lastUsage?.contextWindow, 64_000, "DeepSeek window must not be hardcoded to 32k");
+  assert.equal(session.lastUsage?.contextWindow, 128_000, "DeepSeek official window is 128k");
 
   const msgsTurn1 = buildChatContextMessages({
     systemPrompt: SYSTEM_PROMPT,
@@ -311,7 +313,37 @@ async function main() {
   assert.equal(calibrated.lastUsage?.estimated, false);
   assert.equal(extractHardConstraints("字体不要小于 24px，主色 #4f8cff").length, 2);
 
-  console.log("[PASS 6/6] Stale Chip Guard + Real Usage Calibration: 2 stale chips dropped, 0 dirty coordinates sent");
+  // Verify official model context window detection + API cache + custom 4k workingBudget auto-compact
+  assert.equal(inferContextWindow("deepseek-chat"), 128_000, "deepseek-chat official context window must be 128k");
+  assert.equal(inferContextWindow("deepseek-reasoner"), 128_000, "deepseek-reasoner official context window must be 128k");
+  assert.equal(inferContextWindow("gpt-4.1"), 1_000_000, "gpt-4.1 official context window must be 1M");
+  assert.equal(inferContextWindow("claude-sonnet-4"), 200_000, "claude-sonnet-4 official context window must be 200k");
+  assert.equal(inferContextWindow("gemini-2.5-pro"), 1_000_000, "gemini-2.5-pro official context window must be 1M");
+  assert.equal(inferContextWindow("grok-3"), 131_072, "grok-3 official context window must be 131k");
+  cacheDetectedContextWindows({ "custom-provider/my-model": 96_000 });
+  assert.equal(inferContextWindow("custom-provider/my-model"), 96_000, "API-detected context_length must be cached and preferred");
+
+  let customBudgetSession = createEmptyChatSession(128_000, 4_000);
+  for (let i = 1; i <= 3; i += 1) {
+    customBudgetSession = recordCompletedTurn(customBudgetSession, {
+      userText: `第 ${i} 轮测试修改，保持主色 #4f8cff`,
+      assistantSummary: `已完成第 ${i} 轮测试修改`,
+      versionId: `cb_v${i}`,
+      mode: "revise",
+    });
+  }
+  customBudgetSession = calibrateChatUsage(
+    customBudgetSession,
+    { calls: 1, usageCalls: 1, promptTokens: 4_500, completionTokens: 400, totalTokens: 4_900, cachedTokens: 1_000, elapsedMs: 1200, lastPromptTokens: 4_500, lastCachedTokens: 1_000 },
+    "deepseek-chat",
+    0,
+    { workingBudgetTokens: 4_000 },
+  );
+  assert.equal(customBudgetSession.lastUsage?.contextWindow, 128_000, "calibrated deepseek-chat window should be 128k");
+  assert.equal(customBudgetSession.lastUsage?.workingBudget, 4_000, "custom 4k workingBudget should apply");
+  assert.equal(shouldAutoCompact(customBudgetSession), true, "4,500 promptTokens must trigger auto-compaction when workingBudget is 4k");
+
+  console.log("[PASS 6/6] Stale Chip Guard + Real Usage Calibration + 128k Official Window & Custom 4k Budget: PASS");
   console.log("ALL 6 CONTEXT ENGINEERING GUARANTEES PASSED.");
 }
 

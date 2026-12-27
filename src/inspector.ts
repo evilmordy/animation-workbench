@@ -26,6 +26,7 @@ export type InspectorHost = {
   setCueId: (id: string | null) => void;
   getLooping: () => boolean;
   setLooping: (value: boolean) => void;
+  getPlayheadMs: () => number;
   setPlayheadMs: (ms: number) => void;
   selectedJobs: Set<string>;
   runState: RunState;
@@ -177,11 +178,19 @@ export function createInspector(host: InspectorHost): Inspector {
     paintQueueToggle(host.pointQueueCheck, point ? `point:${point.id}` : null, point?.prompt ?? "");
     paintQueueToggle(host.clipQueueCheck, clip ? `clip:${clip.id}` : null, clip?.prompt ?? "");
     host.generateButton.hidden = false;
-    host.generateButton.disabled = pending || host.promptInput.value.trim().length === 0;
-    const genText = pending ? "发送中" : "发送";
+    host.generateButton.disabled = pending ? false : host.promptInput.value.trim().length === 0;
+    host.generateButton.classList.toggle("is-stop", pending);
+    host.generateButton.title = pending ? "停止当前生成或修改" : "发送消息（Ctrl+Enter）";
+    const genText = pending ? "停止" : "发送";
     const genLabel = host.generateButton.querySelector<HTMLElement>(".btn-label");
     if (genLabel) genLabel.textContent = genText;
     else host.generateButton.textContent = genText;
+    const sendIco = host.generateButton.querySelector<HTMLElement>(".btn-ico-send");
+    const stopIco = host.generateButton.querySelector<HTMLElement>(".btn-ico-stop");
+    const genKbd = host.generateButton.querySelector<HTMLElement>(".gen-kbd");
+    if (sendIco) sendIco.hidden = pending;
+    if (stopIco) stopIco.hidden = !pending;
+    if (genKbd) genKbd.hidden = pending;
     const clipEdit = panel === "clip";
     host.reviseButton.disabled =
       pending ||
@@ -269,7 +278,12 @@ export function createInspector(host: InspectorHost): Inspector {
         return;
       }
       const clip = selectedClip();
-      if (clip) host.setPlayheadMs(clip.startMs);
+      if (clip) {
+        const cur = host.getPlayheadMs();
+        if (cur < clip.startMs || cur >= clip.endMs) {
+          host.setPlayheadMs(clip.startMs);
+        }
+      }
       paint();
       host.startPlaying();
     });

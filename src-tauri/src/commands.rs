@@ -271,6 +271,7 @@ pub async fn list_models(
         return Ok(ModelsResult {
             ok: false,
             models: Vec::new(),
+            context_windows: std::collections::BTreeMap::new(),
             message: "需要密钥".to_string(),
         });
     }

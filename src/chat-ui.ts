@@ -11,10 +11,12 @@ import {
   filterValidContextChips,
   formatTimeShort,
   getActiveHistoryTurns,
-  inferContextWindow,
+  loadContextSettings,
   makeId,
   parseChatSession,
   recordCompletedTurn,
+  resolveContextConfig,
+  saveContextSettings,
   shouldAutoCompact,
   syncTurnsWithActiveVersion,
   buildChatContextMessages,
@@ -75,11 +77,19 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
   const durationPillBtn = document.getElementById("duration-pill-btn") as HTMLButtonElement | null;
   const durationPillLabel = document.getElementById("duration-pill-label") as HTMLElement | null;
   const durationPopover = document.getElementById("duration-popover") as HTMLElement | null;
+  const ctxPopover = document.getElementById("context-settings-popover") as HTMLElement | null;
+  const ctxSourceBadge = document.getElementById("ctx-source-badge") as HTMLElement | null;
+  const ctxResetAutoBtn = document.getElementById("ctx-reset-auto") as HTMLButtonElement | null;
+  const ctxMaxInput = document.getElementById("ctx-max-input") as HTMLInputElement | null;
+  const ctxAutoHint = document.getElementById("ctx-auto-hint") as HTMLElement | null;
+  const ctxBudgetInput = document.getElementById("ctx-budget-input") as HTMLInputElement | null;
+  const ctxPresetButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-ctx-budget]"));
   const streamEl = document.getElementById("chat-stream") as HTMLElement | null;
   const chipsRowEl = document.getElementById("chat-chips-row") as HTMLElement | null;
   const addTimeBtn = document.getElementById("chat-add-time-btn") as HTMLButtonElement | null;
 
-  let session: ChatSession = createEmptyChatSession(inferContextWindow(host.getModelLabel()));
+  const initialCtx = resolveContextConfig(host.getModelLabel());
+  let session: ChatSession = createEmptyChatSession(initialCtx.contextWindow, initialCtx.workingBudget);
   let chips: ContextChip[] = [];
   let activeVersionId: string | null = null;
   const expandedCompactions = new Set<string>();
@@ -94,16 +104,72 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
     return job.then(() => undefined);
   }
 
+  function clampPopoverInSidebar(popover: HTMLElement, anchor: HTMLElement) {
+    popover.style.left = "0px";
+    popover.style.right = "auto";
+    const wrap = popover.parentElement;
+    const sidebar = popover.closest(".chat-inspector") as HTMLElement | null;
+    if (!wrap) return;
+    const wrapRect = wrap.getBoundingClientRect();
+    const popWidth = popover.offsetWidth || 240;
+    const pad = 8;
+    const minLeft = (sidebar ? Math.max(pad, sidebar.getBoundingClientRect().left + pad) : pad);
+    const maxRight = (sidebar ? Math.min(window.innerWidth - pad, sidebar.getBoundingClientRect().right - pad) : window.innerWidth - pad);
+    let desiredScreenLeft = wrapRect.left;
+    if (desiredScreenLeft + popWidth > maxRight) {
+      desiredScreenLeft = maxRight - popWidth;
+    }
+    if (desiredScreenLeft < minLeft) {
+      desiredScreenLeft = minLeft;
+    }
+    const anchorLeft = anchor.getBoundingClientRect().left;
+    const offset = Math.round(desiredScreenLeft - wrapRect.left);
+    void anchorLeft;
+    popover.style.left = `${offset}px`;
+  }
+
+  function paintContextSettingsPopover() {
+    if (!ctxPopover) return;
+    const modelName = host.getModelLabel();
+    const resolved = resolveContextConfig(modelName);
+    const hasOverride = resolved.windowSource === "manual" || resolved.budgetManual;
+    if (ctxSourceBadge) {
+      ctxSourceBadge.textContent = resolved.windowSource === "manual" ? "手动" : resolved.windowSource === "detected" ? "API 自动" : "自动";
+      ctxSourceBadge.classList.toggle("is-manual", resolved.windowSource === "manual");
+    }
+    if (ctxResetAutoBtn) {
+      ctxResetAutoBtn.hidden = !hasOverride;
+    }
+    if (ctxMaxInput && document.activeElement !== ctxMaxInput) {
+      ctxMaxInput.value = String(Math.round(resolved.contextWindow / 1000));
+    }
+    if (ctxBudgetInput && document.activeElement !== ctxBudgetInput) {
+      ctxBudgetInput.value = String(Math.round(resolved.workingBudget / 1000));
+    }
+    if (ctxAutoHint) {
+      const sourceLabel = resolved.windowSource === "detected" ? "接口自动识别" : "官方模型表识别";
+      ctxAutoHint.textContent = `${sourceLabel}：${formatTokens(resolved.autoWindow)}（${modelName || "默认模型"}）`;
+    }
+    for (const btn of ctxPresetButtons) {
+      const val = Number(btn.dataset.ctxBudget ?? 0);
+      btn.classList.toggle("is-active", Math.abs(resolved.workingBudget - val) < 500);
+    }
+  }
+
   function refreshEstimatedUsage() {
     const modelName = host.getModelLabel();
-    const ctxWindow = inferContextWindow(modelName);
+    const resolved = resolveContextConfig(modelName);
     if (session.lastUsage && !session.lastUsage.estimated && session.lastUsage.promptTokens > 0) {
-      if (session.lastUsage.contextWindow !== ctxWindow) {
+      if (
+        session.lastUsage.contextWindow !== resolved.contextWindow ||
+        session.lastUsage.workingBudget !== resolved.workingBudget
+      ) {
         session = {
           ...session,
           lastUsage: {
             ...session.lastUsage,
-            contextWindow: ctxWindow,
+            contextWindow: resolved.contextWindow,
+            workingBudget: resolved.workingBudget,
           },
         };
       }
@@ -124,10 +190,11 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
   function paintMeter() {
     if (!meterEl || !meterTextEl || !meterFillEl) return;
     refreshEstimatedUsage();
+    const resolved = resolveContextConfig(host.getModelLabel());
     const usage = session.lastUsage;
     const promptTokens = usage?.promptTokens ?? 0;
-    const ctxWindow = usage?.contextWindow ?? inferContextWindow(host.getModelLabel());
-    const budget = usage?.workingBudget ?? Math.min(20_000, Math.floor(ctxWindow * 0.7));
+    const ctxWindow = usage?.contextWindow ?? resolved.contextWindow;
+    const budget = usage?.workingBudget ?? resolved.workingBudget;
     const cached = usage?.cachedTokens ?? 0;
     const pct = Math.min(100, Math.max(promptTokens > 0 ? 4 : 0, Math.round((promptTokens / Math.max(1, ctxWindow)) * 100)));
 
@@ -138,7 +205,8 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
 
     const modeNote = usage?.estimated ? "本地估算" : "服务端实测";
     const cacheNote = cached > 0 ? ` · 缓存命中 ${formatTokens(cached)}` : "";
-    meterEl.title = `上下文输入：${formatTokens(promptTokens)} / ${formatTokens(ctxWindow)}（${modeNote}${cacheNote}）\n推荐工作水位：${formatTokens(budget)} · 点击可手动压缩早期轮次`;
+    meterEl.title = `上下文输入：${formatTokens(promptTokens)} / ${formatTokens(ctxWindow)}（${modeNote}${cacheNote}）\n自动压缩阈值：${formatTokens(budget)} · 点击配置最大上下文与自动压缩阈值`;
+    paintContextSettingsPopover();
 
     if (compactBtn) {
       const canCompact = !host.isPending() && getActiveHistoryTurns(session).length > 4;
@@ -439,15 +507,15 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
       chips,
     });
     const nextEst = estimateMessagesTokens(msgs);
-    const prevWindow = session.lastUsage?.contextWindow ?? inferContextWindow(host.getModelLabel());
+    const resolved = resolveContextConfig(host.getModelLabel());
     session = {
       ...session,
       lastUsage: {
         promptTokens: nextEst,
         cachedTokens: 0,
         completionTokens: 0,
-        contextWindow: prevWindow,
-        workingBudget: session.lastUsage?.workingBudget ?? Math.min(20_000, Math.floor(prevWindow * 0.7)),
+        contextWindow: resolved.contextWindow,
+        workingBudget: resolved.workingBudget,
         estimated: true,
       },
     };
@@ -457,13 +525,90 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
     return true;
   }
 
+  function closeDurationPopover() {
+    if (!durationPopover || !durationPillBtn || durationPopover.hidden) return;
+    durationPopover.hidden = true;
+    durationPillBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function closeContextPopover() {
+    if (!ctxPopover || !meterEl || ctxPopover.hidden) return;
+    ctxPopover.hidden = true;
+    meterEl.setAttribute("aria-expanded", "false");
+  }
+
+  function applyContextSettings(patch: { maxContextTokens?: number | null; workingBudgetTokens?: number | null }) {
+    const prev = loadContextSettings();
+    saveContextSettings({
+      maxContextTokens: "maxContextTokens" in patch ? patch.maxContextTokens : prev.maxContextTokens,
+      workingBudgetTokens: "workingBudgetTokens" in patch ? patch.workingBudgetTokens : prev.workingBudgetTokens,
+    });
+    paintMeter();
+  }
+
   // Bind controls
   compactBtn?.addEventListener("click", () => {
     void compactNow(true);
   });
-  meterEl?.addEventListener("click", () => {
-    void compactNow(true);
-  });
+
+  if (meterEl && ctxPopover) {
+    meterEl.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const willOpen = ctxPopover.hidden;
+      closeDurationPopover();
+      ctxPopover.hidden = !willOpen;
+      meterEl.setAttribute("aria-expanded", String(willOpen));
+      if (willOpen) {
+        paintContextSettingsPopover();
+        clampPopoverInSidebar(ctxPopover, meterEl);
+      }
+    });
+    ctxPopover.addEventListener("click", (event) => {
+      event.stopPropagation();
+    });
+    ctxMaxInput?.addEventListener("change", () => {
+      const k = Number(ctxMaxInput.value);
+      if (Number.isFinite(k) && k >= 4) {
+        applyContextSettings({ maxContextTokens: Math.round(k * 1000) });
+      } else {
+        paintContextSettingsPopover();
+      }
+    });
+    ctxBudgetInput?.addEventListener("change", () => {
+      const k = Number(ctxBudgetInput.value);
+      if (Number.isFinite(k) && k >= 2) {
+        applyContextSettings({ workingBudgetTokens: Math.round(k * 1000) });
+      } else {
+        paintContextSettingsPopover();
+      }
+    });
+    for (const btn of ctxPresetButtons) {
+      btn.addEventListener("click", () => {
+        const val = Number(btn.dataset.ctxBudget ?? 0);
+        if (val >= 2_000) {
+          applyContextSettings({ workingBudgetTokens: val });
+          host.onStatus(`已将自动压缩阈值设为 ${formatTokens(val)}`, "info");
+        }
+      });
+    }
+    ctxResetAutoBtn?.addEventListener("click", () => {
+      saveContextSettings({});
+      paintMeter();
+      host.onStatus("已恢复自动识别模型上下文与默认压缩阈值", "info");
+    });
+    document.addEventListener("click", (event) => {
+      if (ctxPopover.hidden) return;
+      const target = event.target as Node | null;
+      if (target && (ctxPopover.contains(target) || meterEl.contains(target))) return;
+      closeContextPopover();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !ctxPopover.hidden) {
+        closeContextPopover();
+      }
+    });
+  }
+
   newChatBtn?.addEventListener("click", () => {
     if (host.isPending()) return;
     void resetSession(true).then(() => {
@@ -475,23 +620,34 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
     durationPillBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       const willOpen = durationPopover.hidden;
+      closeContextPopover();
       durationPopover.hidden = !willOpen;
       durationPillBtn.setAttribute("aria-expanded", String(willOpen));
+      if (willOpen) {
+        clampPopoverInSidebar(durationPopover, durationPillBtn);
+      }
     });
     document.addEventListener("click", (event) => {
       if (durationPopover.hidden) return;
       const target = event.target as Node | null;
       if (target && (durationPopover.contains(target) || durationPillBtn.contains(target))) return;
-      durationPopover.hidden = true;
-      durationPillBtn.setAttribute("aria-expanded", "false");
+      closeDurationPopover();
     });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !durationPopover.hidden) {
-        durationPopover.hidden = true;
-        durationPillBtn.setAttribute("aria-expanded", "false");
+        closeDurationPopover();
       }
     });
   }
+
+  window.addEventListener("resize", () => {
+    if (durationPopover && durationPillBtn && !durationPopover.hidden) {
+      clampPopoverInSidebar(durationPopover, durationPillBtn);
+    }
+    if (ctxPopover && meterEl && !ctxPopover.hidden) {
+      clampPopoverInSidebar(ctxPopover, meterEl);
+    }
+  });
 
   addTimeBtn?.addEventListener("click", () => {
     const bp = host.onAddCurrentTimeBreakpoint();
@@ -560,7 +716,8 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
   }
 
   async function resetSession(persistToDisk = true) {
-    session = createEmptyChatSession(inferContextWindow(host.getModelLabel()));
+    const resolved = resolveContextConfig(host.getModelLabel());
+    session = createEmptyChatSession(resolved.contextWindow, resolved.workingBudget);
     chips = [];
     activeVersionId = null;
     expandedCompactions.clear();
@@ -570,7 +727,8 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
 
   async function loadFromDisk() {
     const raw = await loadChatSessionRaw();
-    session = parseChatSession(raw, inferContextWindow(host.getModelLabel()));
+    const resolved = resolveContextConfig(host.getModelLabel());
+    session = parseChatSession(raw, resolved.contextWindow);
     const latestApplied = [...session.turns]
       .reverse()
       .find((t) => t.role === "assistant" && t.status !== "reverted" && t.status !== "error");
