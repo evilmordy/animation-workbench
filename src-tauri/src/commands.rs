@@ -1496,6 +1496,7 @@ fn collect_workspace_files_recursive(
     depth: usize,
     out: &mut Vec<WorkspaceEntry>,
     max_entries: usize,
+    include_outputs: bool,
 ) {
     if depth > MAX_WORKSPACE_RECURSIVE_DEPTH || out.len() >= max_entries {
         return;
@@ -1532,7 +1533,9 @@ fn collect_workspace_files_recursive(
         };
         if file_type.is_dir() {
             if is_ignored_workspace_dir(&name)
-                || (depth == 0 && (name == project_store::WORKSPACE_OUTPUT_DIR || name == project_store::WORKSPACE_CHAT_DIR))
+                || (depth == 0
+                    && ((name == project_store::WORKSPACE_OUTPUT_DIR && !include_outputs)
+                        || name == project_store::WORKSPACE_CHAT_DIR))
             {
                 continue;
             }
@@ -1544,6 +1547,7 @@ fn collect_workspace_files_recursive(
                     depth + 1,
                     out,
                     max_entries,
+                    include_outputs,
                 );
             }
             continue;
@@ -1551,7 +1555,11 @@ fn collect_workspace_files_recursive(
         if !file_type.is_file() || name == PROJECT_FILE {
             continue;
         }
-        let (file_kind, _) = asset_kind(&item.path());
+        let (mut file_kind, _) = asset_kind(&item.path());
+        // output/subtitles.srt 在侧栏里按文本展示（默认列表仍整体排除 output/）。
+        if file_kind == "binary" && include_outputs && child_rel.starts_with("output/") && name.to_ascii_lowercase().ends_with(".srt") {
+            file_kind = "text";
+        }
         if file_kind == "binary" {
             continue;
         }
@@ -1653,7 +1661,10 @@ pub fn list_workspace_files(
     session: tauri::State<'_, Session>,
     relative_dir: Option<String>,
     recursive: Option<bool>,
+    include_outputs: Option<bool>,
 ) -> Result<Vec<WorkspaceEntry>, CommandError> {
+    // 侧栏文件树可以展示 output/ 产物；@ 引用与 Agent 列表保持默认排除，防止把导出物喂回模型。
+    let include_outputs = include_outputs == Some(true);
     const MAX_ENTRIES: usize = 200;
     let root = lock(&session.workspace_dir)
         .clone()
@@ -1670,7 +1681,7 @@ pub fn list_workspace_files(
     }
     if recursive == Some(true) {
         let mut entries = Vec::new();
-        collect_workspace_files_recursive(&root, &dir, &rel, 0, &mut entries, MAX_ENTRIES);
+        collect_workspace_files_recursive(&root, &dir, &rel, 0, &mut entries, MAX_ENTRIES, include_outputs);
         return Ok(entries);
     }
     let mut entries = Vec::new();
@@ -1696,7 +1707,10 @@ pub fn list_workspace_files(
             format!("{rel}/{name}")
         };
         if file_type.is_dir() {
-            if rel.is_empty() && (name == project_store::WORKSPACE_OUTPUT_DIR || name == project_store::WORKSPACE_CHAT_DIR) {
+            if rel.is_empty()
+                && ((name == project_store::WORKSPACE_OUTPUT_DIR && !include_outputs)
+                    || name == project_store::WORKSPACE_CHAT_DIR)
+            {
                 continue;
             }
             entries.push(WorkspaceEntry {
@@ -1945,10 +1959,18 @@ mod workspace_agent_tests {
         std::fs::write(base.join("docs/notes.md"), "# Hello\nΔv = 3.12 km/s").unwrap();
 
         let mut out = Vec::new();
-        collect_workspace_files_recursive(&base, &base, "", 0, &mut out, 200);
+        collect_workspace_files_recursive(&base, &base, "", 0, &mut out, 200, false);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].path, "docs/notes.md");
         assert_eq!(out[0].file_kind.as_deref(), Some("text"));
+
+        // 侧栏（include_outputs = true）能看到 output/ 下的 animation.html 与 subtitles.srt；.htmlcise/ 仍隐藏。
+        let mut with_outputs = Vec::new();
+        collect_workspace_files_recursive(&base, &base, "", 0, &mut with_outputs, 200, true);
+        let paths: Vec<&str> = with_outputs.iter().map(|entry| entry.path.as_str()).collect();
+        assert!(paths.contains(&"output/animation.html"), "sidebar lists output html: {paths:?}");
+        assert!(paths.contains(&"output/subtitles.srt"), "sidebar lists output srt: {paths:?}");
+        assert!(!paths.iter().any(|p| p.starts_with(".htmlcise")), "chat dir stays hidden: {paths:?}");
 
         let file = read_workspace_file_in(&base, "docs/notes.md").unwrap();
         assert_eq!(file.kind, "text");

@@ -41,6 +41,8 @@ export type DesktopWorkspaceHost = {
   onOpenWorkspace: () => void;
   /** 点击侧栏文件时引用为 @重要文件。 */
   onPickFile: (path: string) => void;
+  /** 点击侧栏 output/ 下的产物时打开 output 文件夹（不作为 @ 引用）。 */
+  onOpenOutput?: () => void;
   onSidebarToggle?: (open: boolean) => void;
 };
 
@@ -148,7 +150,11 @@ export function mountDesktopWorkspace(host: DesktopWorkspaceHost): DesktopWorksp
     row.setAttribute("role", "treeitem");
     row.style.paddingLeft = `${8 + depth * 14}px`;
     const sizeStr = formatByteSize(file.sizeBytes);
-    row.title = `${file.path}${sizeStr ? `（${sizeStr}）` : ""} · Agent 可直接读取，点击以 @ 引用为重要文件`;
+    const isOutput = file.path.startsWith("output/");
+    row.title = isOutput
+      ? `${file.path}${sizeStr ? `（${sizeStr}）` : ""} · 自动同步的导出产物，点击打开 output 文件夹`
+      : `${file.path}${sizeStr ? `（${sizeStr}）` : ""} · Agent 可直接读取，点击以 @ 引用为重要文件`;
+    if (isOutput) row.classList.add("is-output");
 
     const badge = document.createElement("span");
     badge.className = "ws-file-badge";
@@ -160,7 +166,10 @@ export function mountDesktopWorkspace(host: DesktopWorkspaceHost): DesktopWorksp
     size.className = "ws-file-size";
     size.textContent = sizeStr;
     row.append(badge, label, size);
-    row.addEventListener("click", () => host.onPickFile(file.path));
+    row.addEventListener("click", () => {
+      if (file.path.startsWith("output/")) host.onOpenOutput?.();
+      else host.onPickFile(file.path);
+    });
     return row;
   }
 
@@ -231,7 +240,7 @@ export function mountDesktopWorkspace(host: DesktopWorkspaceHost): DesktopWorksp
 
   async function refreshBrowser() {
     try {
-      const listing = await listWorkspaceFilesRecursive();
+      const listing = await listWorkspaceFilesRecursive(true);
       if (listing.workspaceOpen) {
         if (!workspaceName && listing.workspaceName) workspaceName = listing.workspaceName;
         if (!workspacePath) {

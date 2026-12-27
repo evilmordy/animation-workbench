@@ -5357,3 +5357,109 @@ body.is-resizing iframe {
   gap: 8px;
   padding-top: 4px;
 }
+
+/* ---------- 预览头部「配音 / 字幕」开关：勾选框样式，三态一眼可分 ---------- */
+.stage-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px 0 7px;
+  border-radius: 6px;
+  border: 1px solid #3b4354;
+  background: #1a1e26;
+  color: #c3c9d6;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.stage-toggle-box {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  border-radius: 3px;
+  border: 1.5px solid #8b95a8;
+  background: #0f1115;
+  box-sizing: border-box;
+}
+.stage-toggle[data-state="on"] {
+  border-color: rgba(96, 150, 255, 0.85);
+  background: rgba(79, 140, 255, 0.18);
+  color: #eaf1ff;
+}
+.stage-toggle[data-state="on"] .stage-toggle-box {
+  border-color: #4f8cff;
+  background: #4f8cff;
+}
+.stage-toggle[data-state="on"] .stage-toggle-box::after {
+  content: "";
+  position: absolute;
+  left: 3.5px;
+  top: 1px;
+  width: 4px;
+  height: 7px;
+  border: solid #ffffff;
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(45deg);
+}
+.stage-toggle[data-state="off"] {
+  border-color: #4a5366;
+  background: #1a1e26;
+  color: #aab2c2;
+}
+.stage-toggle[data-state="off"]:hover {
+  border-color: #7b879c;
+  background: #232833;
+  color: #eef1f6;
+}
+.stage-toggle[data-state="off"]:hover .stage-toggle-box {
+  border-color: #b4bdd0;
+}
+.stage-toggle[data-state="empty"],
+.stage-toggle:disabled {
+  border-style: dashed;
+  border-color: #343a46;
+  background: transparent;
+  color: #646c7c;
+  cursor: not-allowed;
+  opacity: 1;
+}
+.stage-toggle[data-state="empty"] .stage-toggle-box {
+  border-style: dashed;
+  border-color: #454c5a;
+  background: transparent;
+}
+.stage-toggle-note {
+  color: #646c7c;
+  font-size: 11px;
+}
+.stage-toggle-note[hidden] {
+  display: none;
+}
+.stage-toggle:focus-visible {
+  outline: 2px solid rgba(110, 168, 254, 0.8);
+  outline-offset: 1px;
+}
+.ws-file.is-output .ws-file-badge {
+  color: #7fd6a4;
+}
+.ws-sync-chip[data-state="failed"] {
+  color: #f2a3a3;
+}
+.ws-sync-chip {
+  height: auto;
+  min-height: 28px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.ws-sync-label {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}

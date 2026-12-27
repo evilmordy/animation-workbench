@@ -272,11 +272,16 @@ export async function readWorkspaceFile(relativePath: string): Promise<Workspace
   }
 }
 
-export async function listWorkspaceFiles(relativeDir = "", recursive = false): Promise<WorkspaceEntry[]> {
+export async function listWorkspaceFiles(
+  relativeDir = "",
+  recursive = false,
+  includeOutputs = false,
+): Promise<WorkspaceEntry[]> {
   try {
     return await invokeCommand<WorkspaceEntry[]>("list_workspace_files", {
       relativeDir: relativeDir || null,
       recursive,
+      includeOutputs,
     });
   } catch (error) {
     throw commandError(error, "无法读取");
@@ -298,13 +303,13 @@ export async function getWorkspaceInfoUnified(): Promise<{ path: string | null; 
   }
 }
 
-export async function listWorkspaceFilesRecursive(): Promise<WorkspaceReadableList> {
+export async function listWorkspaceFilesRecursive(includeOutputs = false): Promise<WorkspaceReadableList> {
   if (isDesktop()) {
     const info = await getWorkspaceInfo();
     if (!info.path) {
       return { workspaceOpen: false, workspaceName: null, files: [] };
     }
-    const entries = await listWorkspaceFiles("", true);
+    const entries = await listWorkspaceFiles("", true, includeOutputs);
     return {
       workspaceOpen: true,
       workspaceName: info.name,

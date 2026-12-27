@@ -454,6 +454,7 @@ type OutputSyncState = {
   hasHtml: boolean;
   hasSrt: boolean;
   outputDir: string | null;
+  failed: boolean;
 };
 
 let outputSyncState: OutputSyncState = {
@@ -461,6 +462,7 @@ let outputSyncState: OutputSyncState = {
   hasHtml: false,
   hasSrt: false,
   outputDir: null,
+  failed: false,
 };
 
 function buildWorkspaceOutputPayloads(snapshot: Project): { html: string | null; srt: string | null } {
@@ -486,16 +488,26 @@ function renderOutputPills(container: HTMLElement, hasHtml: boolean, hasSrt: boo
 
 function applyOutputSyncStatus(status: WorkspaceOutputSyncStatus | null) {
   if (!status) {
-    outputSyncState = { synced: false, hasHtml: false, hasSrt: false, outputDir: null };
+    outputSyncState = { synced: false, hasHtml: false, hasSrt: false, outputDir: null, failed: false };
   } else {
     outputSyncState = {
       synced: status.hasHtml || status.hasSrt,
       hasHtml: status.hasHtml,
       hasSrt: status.hasSrt,
       outputDir: status.outputDir,
+      failed: false,
     };
   }
   paintExportOutputsUi();
+  // output/ 里的产物变了，侧栏文件树同步刷新，让用户能直接看到 output/animation.html 与 subtitles.srt。
+  if (desktop && workspace?.path?.()) void workspace.refreshBrowser();
+}
+
+function outputSyncedLabel(): string {
+  const parts: string[] = [];
+  if (outputSyncState.hasHtml) parts.push("HTML");
+  if (outputSyncState.hasSrt) parts.push("SRT");
+  return parts.length > 0 ? `output/ 已同步 · ${parts.join("+")}` : "output/ 已同步";
 }
 
 function paintExportOutputsUi() {
@@ -512,6 +524,10 @@ function paintExportOutputsUi() {
     exportMenuStatus.dataset.state = "synced";
     exportMenuStatusText.textContent = "已自动同步至 output/";
     renderOutputPills(exportMenuStatusPills, outputSyncState.hasHtml, outputSyncState.hasSrt);
+  } else if (wsOpen && outputSyncState.failed) {
+    exportMenuStatus.dataset.state = "failed";
+    exportMenuStatusText.textContent = "同步 output/ 失败 · 可手动另存 HTML / SRT";
+    renderOutputPills(exportMenuStatusPills, false, false);
   } else if (wsOpen) {
     exportMenuStatus.dataset.state = "connected";
     exportMenuStatusText.textContent = "工作区已连接 · 生成后自动同步至 output/";
@@ -524,12 +540,13 @@ function paintExportOutputsUi() {
 
   wsSyncFooter.hidden = !wsOpen;
   if (wsOpen) {
-    wsSyncOpenButton.dataset.state = synced ? "synced" : "connected";
-    wsSyncLabel.textContent = synced ? "output/ 已同步" : "output/ 待生成";
+    wsSyncOpenButton.dataset.state = synced ? "synced" : outputSyncState.failed ? "failed" : "connected";
+    wsSyncLabel.textContent = synced ? outputSyncedLabel() : outputSyncState.failed ? "output/ 同步失败" : "output/ 待生成";
     wsSyncOpenButton.title = outputSyncState.outputDir
       ? `点击打开 ${outputSyncState.outputDir}`
       : "点击打开工作区 output 文件夹";
-    renderOutputPills(wsSyncPills, synced && outputSyncState.hasHtml, synced && outputSyncState.hasSrt);
+    // 侧栏窄，HTML/SRT 已写进标签，不再重复放胶囊，避免「output/ 已同步」被挤成省略号。
+    renderOutputPills(wsSyncPills, false, false);
   }
 }
 
@@ -574,8 +591,11 @@ function queueDesktopSave(snapshot: Project): Promise<void> {
       try {
         const status = await syncWorkspaceOutputs(outputs.html, outputs.srt);
         applyOutputSyncStatus(status);
-      } catch {
-        // 同步 output 失败不阻断项目保存状态
+      } catch (error) {
+        // 同步 output 失败不阻断项目保存状态，但必须让用户在侧栏看到失败，而不是一直停在「待生成」。
+        outputSyncState = { ...outputSyncState, synced: false, failed: true };
+        paintExportOutputsUi();
+        console.warn("同步 output/ 失败", error);
       }
     })
     .catch(() => {
@@ -774,17 +794,45 @@ function paintTtsControls() {
   ttsSynthButton.classList.toggle("is-busy", ttsBusy);
   ttsSynthButton.classList.toggle("is-ready", !ttsBusy && hasAudio);
   if (!ttsBusy) {
-    ttsSynthButton.textContent = hasAudio ? "重新配音" : "配音";
+    ttsSynthButton.textContent = hasAudio ? "重新配音" : "生成配音";
   }
   ttsSynthButton.title = activeTts
     ? `使用当前 TTS（${activeTts.name}）为旁白配音并对齐时间轴`
     : "尚未启用 TTS，点击前往模型管理配置";
 
-  ttsMuteButton.hidden = !hasAudio;
+  // 「配音」开关：有配音且开启 / 有配音但静音 / 暂无配音，三种状态外观必须一眼可分。
   const muted = ttsPlayer.isMuted();
-  ttsMuteButton.setAttribute("aria-pressed", muted ? "true" : "false");
-  ttsMuteButton.textContent = muted ? "已静音" : "声音";
-  ttsMuteButton.title = muted ? "取消静音，播放预览配音" : "静音预览配音";
+  ttsMuteButton.hidden = false;
+  ttsMuteButton.disabled = !hasAudio;
+  ttsMuteButton.setAttribute("aria-checked", hasAudio && !muted ? "true" : "false");
+  ttsMuteButton.dataset.state = !hasAudio ? "empty" : muted ? "off" : "on";
+  const voiceNote = ttsMuteButton.querySelector<HTMLElement>(".stage-toggle-note");
+  if (voiceNote) voiceNote.hidden = hasAudio;
+  ttsMuteButton.title = !hasAudio
+    ? hasSubs
+      ? "暂无配音：点击旁边的「生成配音」可用当前 TTS 为字幕配音"
+      : "暂无配音：先生成或导入字幕，再用「生成配音」合成旁白"
+    : muted
+      ? "配音已关闭（静音）：点击开启预览配音"
+      : "配音已开启：点击关闭预览配音";
+  paintSubtitleToggle();
+}
+
+function paintSubtitleToggle() {
+  const subs = (project.subtitles ?? []).filter((line) => line.text.trim().length > 0);
+  const hasSubs = subs.length > 0;
+  const showSubs = hasSubs && project.showSubtitles !== false;
+  subtitleToggleButton.hidden = false;
+  subtitleToggleButton.disabled = !hasSubs;
+  subtitleToggleButton.setAttribute("aria-checked", showSubs ? "true" : "false");
+  subtitleToggleButton.dataset.state = !hasSubs ? "empty" : showSubs ? "on" : "off";
+  const note = subtitleToggleButton.querySelector<HTMLElement>(".stage-toggle-note");
+  if (note) note.hidden = hasSubs;
+  subtitleToggleButton.title = !hasSubs
+    ? "暂无字幕：开启「附带字幕 (.srt)」生成，或在左侧「分幕·字幕」导入字幕 / 口播稿"
+    : showSubs
+      ? `字幕已显示（${subs.length} 句）：点击隐藏底部字幕`
+      : `字幕已隐藏（${subs.length} 句）：点击显示底部字幕`;
 }
 
 async function runTtsNarration(options: { auto?: boolean } = {}) {
@@ -879,7 +927,6 @@ function paintLongFilmControls() {
   paintStageEmpty();
   const scenes = project.scenes ?? [];
   const subs = project.subtitles ?? [];
-  const showSubs = project.showSubtitles !== false;
   paintSubtitleTrack(subs);
 
   const exportableSubs = subs.filter((line) => line.text.trim().length > 0);
@@ -892,8 +939,7 @@ function paintLongFilmControls() {
       ? "暂无字幕：开启「附带字幕」生成，或在分幕面板导入字幕/口播稿"
       : `另存标准 .srt 字幕文件（共 ${exportableSubs.length} 句）`;
   paintExportOutputsUi();
-  subtitleToggleButton.hidden = subs.length === 0;
-  subtitleToggleButton.setAttribute("aria-pressed", showSubs ? "true" : "false");
+  paintSubtitleToggle();
   paintTtsControls();
 
   if (scenes.length > 0) {
@@ -1911,6 +1957,9 @@ workspace = mountDesktopWorkspace({
   onPickFile: (path) => {
     chatUi?.addFileChip(path);
     fileMentions.insertMention(path);
+  },
+  onOpenOutput: () => {
+    void onOpenOutputDir();
   },
   onSidebarToggle: () => resizers?.sync(),
 });

@@ -177,9 +177,17 @@
             <span class="stage-meta-badge mono">1920×1080 · 30fps</span>
             <span id="scene-indicator" class="scene-indicator" hidden></span>
             <span class="spacer"></span>
-            <button id="tts-synth" type="button" class="btn btn-bordered btn-sm tts-btn" hidden title="使用当前 TTS 为旁白配音并对齐时间轴">配音</button>
-            <button id="tts-mute" type="button" class="btn btn-bordered btn-sm tts-mute" hidden aria-pressed="false" title="切换预览配音静音">声音</button>
-            <button id="subtitle-toggle" type="button" class="btn btn-bordered btn-sm subtitle-toggle" hidden aria-pressed="true" title="切换底部字幕显示">字幕</button>
+            <button id="tts-synth" type="button" class="btn btn-bordered btn-sm tts-btn" hidden title="使用当前 TTS 为旁白配音并对齐时间轴">生成配音</button>
+            <button id="tts-mute" type="button" class="stage-toggle tts-mute" role="switch" aria-checked="false" disabled data-state="empty" title="暂无配音">
+              <span class="stage-toggle-box" aria-hidden="true"></span>
+              <span class="stage-toggle-label">配音</span>
+              <span class="stage-toggle-note">· 无</span>
+            </button>
+            <button id="subtitle-toggle" type="button" class="stage-toggle subtitle-toggle" role="switch" aria-checked="false" disabled data-state="empty" title="暂无字幕">
+              <span class="stage-toggle-box" aria-hidden="true"></span>
+              <span class="stage-toggle-label">字幕</span>
+              <span class="stage-toggle-note">· 无</span>
+            </button>
             <span class="time-jump"><span id="monitor-time" class="mono time-jump-label" title="点击输入精确位置" aria-label="当前时间，点击输入精确位置">0:00.0</span><input class="time-jump-input mono" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="跳转到时间（秒或 分:秒）" hidden /></span>
           </div>
           <div class="stage-view">
