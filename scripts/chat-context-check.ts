@@ -10,12 +10,17 @@ import {
   createEmptyChatSession,
   extractHardConstraints,
   filterValidContextChips,
+  countActiveTurnPairs,
+  estimateChatHistoryTokens,
+  inferBuiltinContextWindow,
   inferContextWindow,
+  parseChatSession,
   recordCompletedTurn,
   shouldAutoCompact,
   syncTurnsWithActiveVersion,
   type ContextChip,
 } from "../src/chat-context";
+import { formatTokens } from "../src/usage";
 import { createCodeHistory, snapshotProject } from "../src/editor-state";
 import type { Project, ProjectScene, SubtitleLine } from "../src/types";
 
@@ -342,7 +347,11 @@ async function main() {
   );
   assert.equal(customBudgetSession.lastUsage?.contextWindow, 128_000, "calibrated deepseek-chat window should be 128k");
   assert.equal(customBudgetSession.lastUsage?.workingBudget, 4_000, "custom 4k workingBudget should apply");
-  assert.equal(shouldAutoCompact(customBudgetSession), true, "4,500 promptTokens must trigger auto-compaction when workingBudget is 4k");
+  // 新规则：单次生成峰值 4,500 > 4k 阈值不再触发对话压缩；3 轮短对话的跨轮历史远小于 4k
+  assert.equal(customBudgetSession.lastUsage?.promptTokens, 4_500);
+  assert.ok(estimateChatHistoryTokens(customBudgetSession) < 4_000, "short 3-turn history stays below 4k");
+  assert.equal(shouldAutoCompact(customBudgetSession), false, "single-run peak above budget must NOT trigger chat compaction when history is small");
+  assert.equal(shouldAutoCompact(customBudgetSession, { workingBudget: 4_000 }), false, "explicit 4k budget still judges by history tokens");
 
   console.log("[PASS 6/6] Stale Chip Guard + Real Usage Calibration + 128k Official Window & Custom 4k Budget: PASS");
   // ── Guarantee 7: v1.3 chat mode preserves prepared user message (@1.md expansion + custom duration + images) ──
@@ -429,7 +438,77 @@ async function main() {
   assert.equal(fallbackResult.opening, preparedMsgs, "Fallback preserves original opening");
   console.log("[PASS 8/8] Route C Two-Stage Tool-Free Step Planner (tools:false, zero reasoning leak, graceful fallback): PASS");
 
-  console.log("ALL 8 CONTEXT ENGINEERING & PLANNER GUARANTEES PASSED.");
+
+  // ── Guarantee 9: DeepSeek V4 / Flash 1M context window + 1.0M formatting ──
+  for (const name of ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp", "deepseek-v4-pro", "deepseek-v4", "DeepSeek-V4-Pro"]) {
+    assert.equal(inferBuiltinContextWindow(name), 1_000_000, `${name} builtin context window must be 1M`);
+  }
+  for (const name of ["deepseek-v3", "deepseek-v3.2", "deepseek-r1", "deepseek-chat", "deepseek-reasoner", "deepseek"]) {
+    assert.equal(inferBuiltinContextWindow(name), 128_000, `${name} builtin context window must stay 128k`);
+  }
+  assert.equal(formatTokens(1_000_000), "1.0M", "1,000,000 formats as 1.0M");
+  assert.equal(formatTokens(87_300), "87.3k", "87,300 formats as 87.3k");
+  console.log("[PASS 9] DeepSeek V4/Flash 1M window, legacy DeepSeek 128k, 1.0M formatting: PASS");
+
+  // ── Guarantee 10: chat compaction decoupled from single-run inner-loop peak ──
+  const mkSession = (pairs: number, userText = (i: number) => `第 ${i} 轮：把标题往上挪一点`) => {
+    let s = createEmptyChatSession(1_000_000);
+    for (let i = 1; i <= pairs; i += 1) {
+      s = recordCompletedTurn(s, {
+        userText: userText(i),
+        assistantSummary: `已完成第 ${i} 轮修改`,
+        versionId: `g10_v${i}`,
+        mode: "revise",
+      });
+    }
+    return s;
+  };
+  const peakUsage = { calls: 13, usageCalls: 13, promptTokens: 785_800, completionTokens: 92_100, totalTokens: 877_900, cachedTokens: 680_300, elapsedMs: 1000, lastPromptTokens: 87_300, lastCachedTokens: 0 };
+
+  // 版本 1：只有 1 轮，单次生成峰值 87.3k，绝不压缩
+  let onePair = calibrateChatUsage(mkSession(1), peakUsage, "deepseek-flash");
+  assert.equal(onePair.lastUsage?.lastRunPromptTokens, 87_300, "last run peak recorded separately");
+  assert.equal(onePair.lastUsage?.contextWindow, 1_000_000, "deepseek-flash calibrated window is 1M");
+  assert.ok((onePair.lastUsage?.historyTokens ?? Infinity) < 1_000, "history tokens of one short turn are small");
+  assert.equal(countActiveTurnPairs(onePair), 1);
+  assert.equal(shouldAutoCompact(onePair), false, "87.3k single-run peak with 1 pair must NOT trigger");
+
+  // 2 轮也不压缩（保留最近 2 轮后没有可折叠的更早轮次）
+  const twoPairs = calibrateChatUsage(mkSession(2, (i) => `第 ${i} 轮：` + "很长的修改说明".repeat(3000)), peakUsage, "deepseek-flash");
+  assert.equal(shouldAutoCompact(twoPairs), false, "fewer than 3 pairs never auto-compacts");
+
+  // 3 轮但历史很小：即使峰值 87.3k 也不压缩
+  const threeSmall = calibrateChatUsage(mkSession(3), peakUsage, "deepseek-flash");
+  assert.equal(countActiveTurnPairs(threeSmall), 3);
+  assert.equal(shouldAutoCompact(threeSmall), false, "3 small pairs with 87.3k peak must NOT trigger");
+
+  // 3 轮且跨轮历史本身超过阈值：压缩
+  const threeBig = calibrateChatUsage(mkSession(3, (i) => `第 ${i} 轮：` + "请把这一段推导的公式逐步展开并保持配色一致，".repeat(1200)), peakUsage, "deepseek-flash");
+  const bigHistory = estimateChatHistoryTokens(threeBig);
+  assert.ok(bigHistory > 24_000, `history should exceed default 24k budget, got ${bigHistory}`);
+  assert.equal(shouldAutoCompact(threeBig), true, "3 pairs with history above budget triggers");
+
+  // 自定义 4k 测试档：3 轮中等历史超过 4k 即触发
+  const threeMid = mkSession(3, (i) => `第 ${i} 轮：` + "把公式字号调大一些并保持推导链连续，".repeat(140));
+  const midHistory = estimateChatHistoryTokens(threeMid);
+  assert.ok(midHistory > 4_000 && midHistory < 24_000, `mid history should be between 4k and 24k, got ${midHistory}`);
+  assert.equal(shouldAutoCompact(threeMid), false, "mid history below default 24k does not trigger");
+  assert.equal(shouldAutoCompact(threeMid, { workingBudget: 4_000 }), true, "custom 4k threshold triggers on history tokens");
+
+  // 8 轮：即使历史不大也压缩
+  const eightSmall = calibrateChatUsage(mkSession(8), { ...peakUsage, lastPromptTokens: 5_000 }, "deepseek-flash");
+  assert.equal(countActiveTurnPairs(eightSmall), 8);
+  assert.equal(shouldAutoCompact(eightSmall), true, "8 active pairs triggers compaction");
+
+  // 旧会话 JSON 没有 historyTokens / lastRunPromptTokens 字段也能正常解析与判断
+  const legacyRaw = JSON.stringify({ ...threeSmall, lastUsage: { promptTokens: 87_300, contextWindow: 128_000, workingBudget: 24_000, estimated: false } });
+  const legacy = parseChatSession(legacyRaw);
+  assert.equal(legacy.lastUsage?.promptTokens, 87_300, "legacy persisted usage still loads");
+  assert.equal(shouldAutoCompact(legacy), false, "legacy session judged by history, not peak");
+  console.log("[PASS 10] Compaction judged by cross-turn history tokens & active pairs, decoupled from single-run peak: PASS");
+
+  console.log("ALL 10 CONTEXT ENGINEERING & PLANNER GUARANTEES PASSED.");
+
 }
 
 main().catch((err) => {

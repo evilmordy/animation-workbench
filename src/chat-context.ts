@@ -62,6 +62,10 @@ export type ChatUsage = {
   contextWindow: number;
   workingBudget: number;
   estimated: boolean;
+  /** 上次单次生成最后一轮的输入峰值（与 promptTokens 相同，语义更明确）。 */
+  lastRunPromptTokens?: number;
+  /** 下一轮会重发的跨轮对话历史 token（pinnedConstraints + summary + 活跃历史轮次）。 */
+  historyTokens?: number;
 };
 
 export type ChatSession = {
@@ -270,6 +274,8 @@ export function inferBuiltinContextWindow(modelName: string): number {
     return 200_000;
   }
   if (lower.includes("grok-3") || lower.includes("grok") || lower.includes("qwen")) return 131_072;
+  // DeepSeek V4 / Flash 官方上下文为 1M（含旧名 deepseek-v4-flash、deepseek-v4-flash-vision-exp）
+  if (lower.includes("deepseek-flash") || lower.includes("deepseek-v4")) return 1_000_000;
   if (
     lower.includes("deepseek-chat") ||
     lower.includes("deepseek-reasoner") ||
@@ -714,6 +720,48 @@ export function buildChatContextMessages(input: BuildChatContextInput): ChatMess
   return messages;
 }
 
+/**
+ * 只估算下一轮真正会重发的跨轮对话历史 token：
+ * pinnedConstraints + 早期压缩摘要 + 活跃历史轮次（用户原话与助手摘要）。
+ * 不含系统提示、工程快照、本轮需求，也与单次生成内部工具循环的峰值 lastPromptTokens 无关。
+ */
+export function estimateChatHistoryTokens(session: ChatSession): number {
+  let total = 0;
+  const hasConstraints = session.pinnedConstraints.length > 0;
+  const hasSummary = session.summary.trim().length > 0;
+  if (hasConstraints || hasSummary) {
+    const parts: string[] = [];
+    if (hasConstraints) {
+      parts.push("【项目固定硬约束（原样保留，严禁违反或弱化）】");
+      for (const c of session.pinnedConstraints) parts.push(`- ${c}`);
+    }
+    if (hasSummary) {
+      if (parts.length > 0) parts.push("");
+      parts.push("【早期对话压缩摘要】");
+      parts.push(session.summary.trim());
+    }
+    total += 6 + estimateTokens(parts.join("\n"));
+  }
+  for (const turn of getActiveHistoryTurns(session)) {
+    if (turn.role === "user") total += 6 + estimateTokens(formatHistoricalUserTurn(turn));
+    else if (turn.role === "assistant") total += 6 + estimateTokens(formatHistoricalAssistantTurn(turn));
+  }
+  return total;
+}
+
+/** 活跃的完整「用户 + 助手」对话轮对数。 */
+export function countActiveTurnPairs(session: ChatSession): number {
+  const active = getActiveHistoryTurns(session);
+  let pairs = 0;
+  for (let i = 0; i + 1 < active.length; i += 1) {
+    if (active[i]!.role === "user" && active[i + 1]!.role === "assistant") {
+      pairs += 1;
+      i += 1;
+    }
+  }
+  return pairs;
+}
+
 /** 取出 summaryUntilTurnId 之后、且未被撤销/报错的活跃对话轮次。 */
 export function getActiveHistoryTurns(session: ChatSession): ChatTurn[] {
   let startIdx = 0;
@@ -976,6 +1024,8 @@ export function calibrateChatUsage(
       ...session,
       lastUsage: {
         promptTokens,
+        lastRunPromptTokens: promptTokens,
+        historyTokens: estimateChatHistoryTokens(session),
         cachedTokens,
         completionTokens: runUsage.completionTokens,
         contextWindow,
@@ -988,6 +1038,8 @@ export function calibrateChatUsage(
     ...session,
     lastUsage: {
       promptTokens: Math.max(0, Math.round(fallbackEstimatedPromptTokens)),
+      lastRunPromptTokens: Math.max(0, Math.round(fallbackEstimatedPromptTokens)),
+      historyTokens: estimateChatHistoryTokens(session),
       cachedTokens: 0,
       completionTokens: 0,
       contextWindow,
@@ -997,10 +1049,19 @@ export function calibrateChatUsage(
   };
 }
 
-export function shouldAutoCompact(session: ChatSession): boolean {
-  const usage = session.lastUsage;
-  if (!usage) return false;
-  return usage.promptTokens > usage.workingBudget && getActiveHistoryTurns(session).length > 4;
+/**
+ * 对话自动压缩条件：至少 3 对活跃完整对话（保留最近 2 对原文后仍有更早轮次可折叠），
+ * 且跨轮对话历史本身超过自动压缩阈值，或活跃轮对 ≥ 8。
+ * 绝不因为单次生成内部工具循环的峰值 promptTokens（如 87.3k）而触发。
+ */
+export function shouldAutoCompact(session: ChatSession, config?: { workingBudget?: number }): boolean {
+  const pairs = countActiveTurnPairs(session);
+  if (pairs < 3) return false;
+  const budget =
+    typeof config?.workingBudget === "number" && Number.isFinite(config.workingBudget) && config.workingBudget > 0
+      ? config.workingBudget
+      : session.lastUsage?.workingBudget ?? DEFAULT_WORKING_BUDGET;
+  return estimateChatHistoryTokens(session) > budget || pairs >= 8;
 }
 
 export function parseChatSession(raw: string | null | undefined, defaultContextWindow = 64_000): ChatSession {

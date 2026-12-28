@@ -480,6 +480,17 @@ function missingSubtitlesMessage(): string {
   );
 }
 
+
+/** run_draft 整份 code 覆盖保护：记录每个草稿（单片或某幕）连续失败的 patch / 被拒整份覆盖次数。 */
+export type DraftPatchGuard = { failedEdits: Map<string, number> };
+
+const FULL_REWRITE_FALLBACK_FAILURES = 2;
+
+/** 用户是否明确要求整份重写 / 从头开始。 */
+export function promptRequestsFullRewrite(prompt: string): boolean {
+  return /(重写|从头(开始|再来|重做|写)|推倒重来|全部重做|整体重做|重新生成整|start\s*over|from\s*scratch|rewrite)/i.test(prompt || "");
+}
+
 async function runTool(
   call: ToolCall,
   input: GenerateRequest,
@@ -489,6 +500,8 @@ async function runTool(
   multi: MultiSceneSession,
   imagesAllowed: boolean,
   subtitleState: SubtitleState = { wanted: false, offered: null },
+  patchGuard?: DraftPatchGuard,
+  validatedDrafts?: { single: boolean; scenes: ReadonlySet<string> },
 ): Promise<ToolOutcome> {
   const record = parseJsonArgs(call.arguments);
 
@@ -761,6 +774,29 @@ async function runTool(
       entry: { name: call.name, status: "error", summary },
       draftStatus: { passed: false, problems: DRAFT_FAIL_PROBLEMS, signature: msg },
     });
+
+    const guardKey = sceneId || "";
+    const validatedExists = sceneId
+      ? Boolean(validatedDrafts?.scenes.has(sceneId))
+      : Boolean(validatedDrafts?.single) || (input.mode !== "create" && Boolean(input.code.trim()));
+    const failedEdits = patchGuard?.failedEdits.get(guardKey) ?? 0;
+    const rewriteAllowed =
+      record.replace === true ||
+      record.rewrite === true ||
+      promptRequestsFullRewrite(input.prompt) ||
+      failedEdits >= FULL_REWRITE_FALLBACK_FAILURES;
+    if (rawCode && !rawPatch && validatedExists && !rewriteAllowed) {
+      patchGuard?.failedEdits.set(guardKey, failedEdits + 1);
+      const msg =
+        "已有通过校验的草稿，本次整份 code 未写入，草稿保持不变。请改用 run_draft({ patch }) 做 SEARCH/REPLACE 局部修改；" +
+        "只有用户明确要求重写，或连续 2 次 patch 失败后，才允许重发整份 code。";
+      return {
+        text: JSON.stringify({ ok: false, savedAsDraft: false, rejectedFullCode: true, validationErrors: [msg] }),
+        images: [],
+        entry: { name: call.name, status: "warn", summary: `${sceneId ? `[${sceneId}] ` : ""}已有校验通过的草稿，拒绝整份覆盖，请改用 patch` },
+        draftStatus: { passed: false, problems: DRAFT_FAIL_PROBLEMS, signature: "rejected-full-code" },
+      };
+    }
 
     let candidate = "";
     if (rawPatch) {
@@ -1187,6 +1223,7 @@ export async function runAgent(
   let imagesAllowed = true;
   let toolRounds = 0;
   let draft: SessionDraft | null = null;
+  const patchGuard: DraftPatchGuard = { failedEdits: new Map() };
   let storyboard: SessionStoryboard | null = null;
   const multi: MultiSceneSession = {
     scriptPlan: null,
@@ -1352,7 +1389,18 @@ export async function runAgent(
                   images: [],
                   entry: { name: call.name, status: "warn", summary: "同一草稿已多次截图，提示直接定稿或 patch" },
                 }
-              : await runTool(call, input, tools, draft, storyboard, multi, imagesAllowed, subtitleState);
+              : await runTool(
+                  call,
+                  input,
+                  tools,
+                  draft,
+                  storyboard,
+                  multi,
+                  imagesAllowed,
+                  subtitleState,
+                  patchGuard,
+                  { single: Boolean(lastPassingDraft), scenes: new Set(lastPassingSceneDrafts.keys()) },
+                );
           if (outcome.nextDraft) {
             draft = outcome.nextDraft;
             draftClean = Boolean(outcome.draftClean);
@@ -1389,6 +1437,13 @@ export async function runAgent(
           if (call.name === "inspect_layout") {
             compactSupersededLayoutReports(messages, layoutCallIds, call.id);
             layoutCallIds.add(call.id);
+          }
+          if (call.name === "run_draft" && outcome.draftStatus && patchGuard) {
+            const guardArgs = parseJsonArgs(call.arguments);
+            const guardKey = typeof guardArgs.sceneId === "string" ? guardArgs.sceneId.trim() : "";
+            const usedPatch = typeof guardArgs.patch === "string" && guardArgs.patch.trim().length > 0;
+            if (outcome.draftStatus.passed) patchGuard.failedEdits.delete(guardKey);
+            else if (usedPatch) patchGuard.failedEdits.set(guardKey, (patchGuard.failedEdits.get(guardKey) ?? 0) + 1);
           }
           if (call.name === "run_draft" && outcome.draftStatus) {
             const status = outcome.draftStatus;

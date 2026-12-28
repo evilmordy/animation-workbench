@@ -79,7 +79,7 @@ export function mergeRunUsage(into: RunUsage, part: RunUsage): void {
 export function formatTokens(value: number): string {
   if (value < 1000) return String(value);
   if (value < 1_000_000) return `${(value / 1000).toFixed(1)}k`;
-  return `${(value / 1_000_000).toFixed(2)}M`;
+  return `${(value / 1_000_000).toFixed(1)}M`;
 }
 
 export function formatElapsed(ms: number): string {

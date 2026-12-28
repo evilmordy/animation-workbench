@@ -73,6 +73,7 @@ export type FilmRunHost = {
   chatHooks?: {
     getSession: () => ChatSession;
     getValidChips: () => ContextChip[];
+    autoCompactBeforeTurn?: () => Promise<boolean>;
     onTurnCompleted: (info: {
       userText: string;
       chips: ContextChip[];
@@ -335,6 +336,10 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
       return;
     }
 
+    // 自动压缩只在下一轮用户消息发出之前执行，且只看跨轮对话历史
+    if (host.chatHooks?.autoCompactBeforeTurn) {
+      await host.chatHooks.autoCompactBeforeTurn().catch(() => false);
+    }
     const validChips = host.chatHooks?.getValidChips() ?? [];
     const bpChips = validChips.filter((c) => c.type === "breakpoint");
     const segChips = validChips.filter((c) => c.type === "segment");

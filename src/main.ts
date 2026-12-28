@@ -1612,6 +1612,7 @@ filmRun = createFilmRun({
   chatHooks: {
     getSession: () => chatUi!.getSession(),
     getValidChips: () => chatUi!.getValidChips(),
+    autoCompactBeforeTurn: () => chatUi!.autoCompactBeforeTurn(),
     onTurnCompleted: async (info) => {
       const summary =
         info.mode === "create"

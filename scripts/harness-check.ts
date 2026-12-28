@@ -1116,7 +1116,7 @@ await (async () => {
     // 故意不传 durationMs，验证自动继承分镜 60000ms 并自动运行内置 layoutCheck
     { content: "", reasoning: "试跑", notes: [], toolsDisabled: false, imagesDisabled: false, toolCalls: [{ id: "t2", name: "run_draft", arguments: JSON.stringify({ code: valid60sCode }) }] },
     // 故意误传默认 12000ms，验证仍继承 60000ms
-    { content: "", reasoning: "补丁试跑", notes: [], toolsDisabled: false, imagesDisabled: false, toolCalls: [{ id: "t3", name: "run_draft", arguments: JSON.stringify({ code: valid60sCode, durationMs: 12_000 }) }] },
+    { content: "", reasoning: "补丁试跑", notes: [], toolsDisabled: false, imagesDisabled: false, toolCalls: [{ id: "t3", name: "run_draft", arguments: JSON.stringify({ patch: patch("tl.add(a, { x: [0, 120], duration: 1500 }, 52_000);", "tl.add(a, { x: [0, 160], duration: 1500 }, 52_000);"), durationMs: 12_000 }) }] },
     // 最终输出合法 60s JSON（含 2 条 cues 满足 density，但故意少于 3 幕且末条刚过 80%）
     {
       content: '```js\n' + valid60sCode + '\n```\n```json\n{"durationMs":60000,"cues":[{"timeMs":0,"title":"开场"},{"timeMs":50000,"title":"收尾"}]}\n```',
@@ -1505,6 +1505,73 @@ await check("inner-loop compaction omits superseded run_draft HTML & layout repo
   assert(!t1.includes("\n  "), "compacted report is single-line JSON without pretty-print indentation");
   const t1Parsed = JSON.parse(t1);
   assert(t1Parsed.compacted === true && t1Parsed.layoutIssues === 1, "compacted layout report preserves issue count");
+});
+
+// --- run_draft 已有校验通过草稿后只允许 patch（含失败回退与用户要求重写） ---
+await check("run_draft rejects full code after a validated draft, falls back after 2 failed patches, and honors rewrite requests", async () => {
+  const turn = (toolCalls: TurnResult["toolCalls"], content = ""): TurnResult => ({
+    content, reasoning: "", notes: [], toolsDisabled: false, imagesDisabled: false, toolCalls,
+  });
+  const textOf = (m: ChatMessage) => (Array.isArray(m.content) ? m.content.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("\n") : String(m.content ?? ""));
+  const makeTools = (): AgentTools => ({
+    captureFrames: async (_c, _d, times) => times.map((timeMs) => ({ timeMs, png: "data:image/png;base64,CAP" })),
+    trialDraft: async () => ({ ok: true, runtimeErrors: [] }),
+    inspectLayout: async (_c, _d, times) => times.map((timeMs) => ({ timeMs, emptyStage: false, visibleCount: 3, overflows: [], overlaps: [], zeroSizeSvgs: [] })),
+    previewErrors: () => [],
+    listSkills: async () => ({ skills: [], errors: [] }),
+    readSkill: async () => "",
+    currentCode: () => "",
+    durationMs: () => 12_000,
+  });
+  const base = FILM.replace("开场", "GUARD_BASE");
+  const rewrite = FILM.replace("开场", "GUARD_REWRITE");
+  const cues = [{ timeMs: 0, title: "开场" }, { timeMs: 10000, title: "收尾" }];
+  const run = async (prompt: string, calls: { id: string; name: string; arguments: string }[][]) => {
+    const turns: TurnResult[] = calls.map((c) => turn(c));
+    turns.push(turn([{ id: "kk", name: "commit_draft", arguments: "{}" }]));
+    let idx = 0;
+    const replies = new Map<string, string>();
+    const res = await runAgent({ mode: "create", prompt, durationMs: 12_000 }, async (req) => {
+      for (const m of req.messages) if (m.role === "tool" && m.tool_call_id) replies.set(m.tool_call_id, textOf(m));
+      return turns[idx++]!;
+    }, [], makeTools(), { note: () => {}, round: () => {} });
+    return { res, replies };
+  };
+  const draft = (id: string, args: object) => ({ id, name: "run_draft", arguments: JSON.stringify(args) });
+
+  // 1) 已有校验通过草稿后整份 code 被拒，草稿保持不变
+  const a = await run("方块向右移动", [
+    [draft("g1", { code: base, cues })],
+    [draft("g2", { code: rewrite, cues })],
+  ]);
+  assert(a.replies.get("g2")?.includes("rejectedFullCode"), "full code after validated draft rejected: " + a.replies.get("g2"));
+  assert(a.replies.get("g2")?.includes("patch"), "rejection tells model to use patch");
+  assert(a.res.ok && a.res.code.includes("GUARD_BASE") && !a.res.code.includes("GUARD_REWRITE"), "validated draft untouched after rejected overwrite");
+
+  // 2) 连续 2 次 patch 失败后允许整份 code 回退，避免死循环
+  const b = await run("方块向右移动", [
+    [draft("g1", { code: base, cues })],
+    [draft("g2", { patch: patch("THIS_TEXT_DOES_NOT_EXIST", "x") })],
+    [draft("g3", { patch: patch("THIS_TEXT_DOES_NOT_EXIST_EITHER", "x") })],
+    [draft("g4", { code: rewrite, cues })],
+  ]);
+  assert(!b.replies.get("g4")?.includes("rejectedFullCode"), "full code allowed after 2 failed patches: " + b.replies.get("g4"));
+  assert(b.res.ok && b.res.code.includes("GUARD_REWRITE"), "fallback full rewrite applied");
+
+  // 3) 用户明确要求重写时允许整份 code
+  const c = await run("请从头重写整个动画", [
+    [draft("g1", { code: base, cues })],
+    [draft("g2", { code: rewrite, cues })],
+  ]);
+  assert(!c.replies.get("g2")?.includes("rejectedFullCode"), "explicit rewrite request allows full code");
+  assert(c.res.ok && c.res.code.includes("GUARD_REWRITE"), "rewrite applied");
+
+  // 4) 正常 patch 修改仍然通过
+  const d = await run("方块向右移动", [
+    [draft("g1", { code: base, cues })],
+    [draft("g2", { patch: patch("GUARD_BASE", "GUARD_PATCHED") })],
+  ]);
+  assert(d.res.ok && d.res.code.includes("GUARD_PATCHED"), "patch edit still works after validated draft");
 });
 
 console.log("harness-check ok");

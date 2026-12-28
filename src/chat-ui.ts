@@ -6,7 +6,9 @@
 import {
   calibrateChatUsage,
   compactChatSession,
+  countActiveTurnPairs,
   createEmptyChatSession,
+  estimateChatHistoryTokens,
   estimateMessagesTokens,
   filterValidContextChips,
   formatTimeShort,
@@ -64,6 +66,8 @@ export type ChatUiController = {
   }) => Promise<void>;
   syncActiveVersion: (versionId: string | null) => void;
   compactNow: (manual?: boolean) => Promise<boolean>;
+  /** 下一轮用户消息发出之前：按跨轮对话历史判断并执行自动压缩。 */
+  autoCompactBeforeTurn: () => Promise<boolean>;
   paint: () => void;
   syncDurationPill: () => void;
 };
@@ -192,20 +196,29 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
     refreshEstimatedUsage();
     const resolved = resolveContextConfig(host.getModelLabel());
     const usage = session.lastUsage;
-    const promptTokens = usage?.promptTokens ?? 0;
-    const ctxWindow = usage?.contextWindow ?? resolved.contextWindow;
-    const budget = usage?.workingBudget ?? resolved.workingBudget;
+    const lastRunPromptTokens = usage?.lastRunPromptTokens ?? usage?.promptTokens ?? 0;
+    const historyTokens = estimateChatHistoryTokens(session);
+    const ctxWindow = resolved.contextWindow;
+    const budget = resolved.workingBudget;
     const cached = usage?.cachedTokens ?? 0;
-    const pct = Math.min(100, Math.max(promptTokens > 0 ? 4 : 0, Math.round((promptTokens / Math.max(1, ctxWindow)) * 100)));
+    const ratio = lastRunPromptTokens / Math.max(1, ctxWindow);
+    const pct = Math.min(100, Math.max(lastRunPromptTokens > 0 ? 4 : 0, Math.round(ratio * 100)));
 
-    meterTextEl.textContent = `${formatTokens(promptTokens)} / ${formatTokens(ctxWindow)}`;
+    meterTextEl.textContent = `${formatTokens(lastRunPromptTokens)} / ${formatTokens(ctxWindow)}`;
     meterFillEl.style.width = `${pct}%`;
-    meterEl.classList.toggle("is-warn", promptTokens >= budget * 0.8 && promptTokens < budget);
-    meterEl.classList.toggle("is-over", promptTokens >= budget);
+    // 压力颜色只看相对模型真实上下文窗口的占比，不再拿自动压缩阈值（默认 24k）当红色线
+    meterEl.classList.toggle("is-warn", ratio >= 0.7 && ratio < 0.9);
+    meterEl.classList.toggle("is-over", ratio >= 0.9);
 
     const modeNote = usage?.estimated ? "本地估算" : "服务端实测";
     const cacheNote = cached > 0 ? ` · 缓存命中 ${formatTokens(cached)}` : "";
-    meterEl.title = `上下文输入：${formatTokens(promptTokens)} / ${formatTokens(ctxWindow)}（${modeNote}${cacheNote}）\n自动压缩阈值：${formatTokens(budget)} · 点击配置最大上下文与自动压缩阈值`;
+    const pairs = countActiveTurnPairs(session);
+    meterEl.title =
+      `上次生成峰值：${formatTokens(lastRunPromptTokens)} / ${formatTokens(ctxWindow)}（${modeNote}${cacheNote}）
+` +
+      `下轮对话历史：${formatTokens(historyTokens)}（${pairs} 轮对话，不含单次生成里的草稿与思考）
+` +
+      `自动压缩阈值：${formatTokens(budget)}（按「下轮对话历史」判断，至少 3 轮对话后在下一次发送前压缩）· 点击配置最大上下文与自动压缩阈值`;
     paintContextSettingsPopover();
 
     if (compactBtn) {
@@ -514,15 +527,19 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
     });
     const nextEst = estimateMessagesTokens(msgs);
     const resolved = resolveContextConfig(host.getModelLabel());
+    // 手动压缩不改变「上次生成峰值」，只刷新对话历史估算
+    const prevPeak = session.lastUsage?.lastRunPromptTokens ?? session.lastUsage?.promptTokens ?? nextEst;
     session = {
       ...session,
       lastUsage: {
-        promptTokens: nextEst,
-        cachedTokens: 0,
-        completionTokens: 0,
+        promptTokens: prevPeak,
+        lastRunPromptTokens: prevPeak,
+        historyTokens: estimateChatHistoryTokens(session),
+        cachedTokens: session.lastUsage?.cachedTokens ?? 0,
+        completionTokens: session.lastUsage?.completionTokens ?? 0,
         contextWindow: resolved.contextWindow,
         workingBudget: resolved.workingBudget,
-        estimated: true,
+        estimated: session.lastUsage?.estimated ?? true,
       },
     };
     await persistSession(session);
@@ -767,15 +784,24 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
     activeVersionId = input.versionId;
     session = calibrateChatUsage(session, input.runUsage, host.getModelLabel(), input.estimatedPromptTokens);
     chips = [];
+    // 自动压缩不在本轮刚结束时执行，而是放到下一轮用户消息发出之前（autoCompactBeforeTurn）
+    await persistSession(session);
+    paint();
+  }
 
-    if (shouldAutoCompact(session)) {
-      const res = await compactChatSession(session, { keepRecentTurns: 2 });
-      if (res.compacted) {
-        session = res.session;
-      }
+  async function autoCompactBeforeTurn(): Promise<boolean> {
+    const resolved = resolveContextConfig(host.getModelLabel());
+    if (!shouldAutoCompact(session, { workingBudget: resolved.workingBudget })) return false;
+    const result = await compactChatSession(session, { keepRecentTurns: 2 });
+    if (!result.compacted) return false;
+    session = result.session;
+    if (session.lastUsage) {
+      session = { ...session, lastUsage: { ...session.lastUsage, historyTokens: estimateChatHistoryTokens(session) } };
     }
     await persistSession(session);
     paint();
+    host.onStatus(`发送前已自动压缩前 ${result.compactedCount} 轮对话（保留 ${session.pinnedConstraints.length} 条固定约束）`, "info");
+    return true;
   }
 
   function syncActiveVersion(versionId: string | null) {
@@ -811,6 +837,7 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
     recordTurnAndCalibrate,
     syncActiveVersion,
     compactNow,
+    autoCompactBeforeTurn,
     paint,
     syncDurationPill,
   };
