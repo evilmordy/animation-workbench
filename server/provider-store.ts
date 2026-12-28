@@ -331,12 +331,6 @@ export class ProviderStore {
     return this.engine;
   }
 
-  ttsSecrets(): string[] {
-    return Object.entries(this.engine.secrets)
-      .filter(([account]) => account.startsWith("tts-api-key:"))
-      .map(([, value]) => value);
-  }
-
   saveTts(input: TtsSaveInput): PublicCatalog {
     const next = saveTts(this.engine.catalog, this.engine.secrets, input, createTtsId());
     this.engine = { catalog: next.catalog, secrets: next.secrets };

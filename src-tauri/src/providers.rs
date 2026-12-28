@@ -833,10 +833,6 @@ pub fn parse_models_with_context(
     Ok((ids, context_windows))
 }
 
-pub fn parse_model_ids(body: &str, key: &str) -> Result<Vec<String>, ()> {
-    parse_models_with_context(body, key).map(|(ids, _)| ids)
-}
-
 pub fn interpret_models(status: NetStatus, body: &str, key: &str) -> ModelsResult {
     let fail = |message: &str| ModelsResult {
         ok: false,
