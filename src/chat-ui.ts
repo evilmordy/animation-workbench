@@ -289,6 +289,12 @@ export function mountChatUi(host: ChatUiHost): ChatUiController {
       return;
     }
     const project = host.getProject();
+    const checked = filterValidContextChips(chips, project.breakpoints, project.clips);
+    // 断点 / 片段被删除后，对应的上下文胶囊直接移除，不留灰色失效胶囊。
+    const gone = new Set(
+      checked.stale.filter((c) => c.type === "breakpoint" || c.type === "segment").map((c) => c.id),
+    );
+    if (gone.size > 0) chips = chips.filter((c) => !gone.has(c.id));
     const { valid, stale } = filterValidContextChips(chips, project.breakpoints, project.clips);
     const staleIds = new Set(stale.map((c) => c.id));
     const liveMap = new Map(valid.map((c) => [c.id, c]));

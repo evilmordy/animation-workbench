@@ -39,7 +39,7 @@ export function createDefaultProject(): Project {
   return {
     version: 2,
     durationMs: DEFAULT_DURATION_MS,
-    durationAuto: false,
+    durationAuto: true,
     prompt: "",
     code: "",
     cues: [],

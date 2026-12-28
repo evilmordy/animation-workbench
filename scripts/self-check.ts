@@ -469,9 +469,9 @@ assert(parseProject({ version: 1, durationMs: 12_000, segments: [] }) === null, 
     skills: [],
   });
   assert(withoutAuto?.durationAuto === false, "parseProject defaults durationAuto false");
-  assert(createDefaultProject().durationAuto === false, "default project is manual");
-  const flipped = setDurationAuto(createDefaultProject(), true);
-  assert(flipped.durationAuto === true && flipped.durationMs === createDefaultProject().durationMs, "setDurationAuto keeps ms");
+  assert(createDefaultProject().durationAuto === true, "default project duration is Auto");
+  const flipped = setDurationAuto(createDefaultProject(), false);
+  assert(flipped.durationAuto === false && flipped.durationMs === createDefaultProject().durationMs, "setDurationAuto keeps ms");
 }
 
 

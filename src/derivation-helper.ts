@@ -13,6 +13,7 @@ export type MorphTokensOpts = {
   highlightColor?: string;
   dimFrom?: number | null;
   ease?: string;
+  stagger?: number;
 };
 
 export type DerivationHelper = {
@@ -65,28 +66,48 @@ export const DERIVATION_HELPER_INLINE_JS = `(function(global){
     function revealStep(tl, lineEl, prevLines, atMs, opts) {
       if (!tl || !lineEl) return;
       var o = opts || {};
-      var dur = typeof o.duration === "number" ? o.duration : 420;
+      var dur = typeof o.duration === "number" ? o.duration : 480;
       var dim = typeof o.dimOpacity === "number" ? o.dimOpacity : 0.42;
-      var dy = typeof o.yOffset === "number" ? o.yOffset : 10;
+      var dy = typeof o.yOffset === "number" ? o.yOffset : 8;
       var ease = o.ease || "outCubic";
       lineEl.style.opacity = "0";
       tl.add(lineEl, { opacity: [0, 1], y: [dy, 0], duration: dur, ease: ease }, atMs);
       var prevs = toList(prevLines);
       if (prevs.length > 0) {
-        tl.add(prevs, { opacity: dim, duration: Math.min(340, dur), ease: "outQuad" }, atMs);
+        tl.add(prevs, { opacity: dim, duration: Math.min(350, dur), ease: "outCubic" }, atMs);
       }
+    }
+    // 不受 transform 影响的布局坐标（沿 offsetParent 链累加），避免上一帧动画残留的位移污染测量。
+    function layoutPos(el) {
+      var x = 0;
+      var y = 0;
+      var node = el;
+      while (node) {
+        x += node.offsetLeft || 0;
+        y += node.offsetTop || 0;
+        node = node.offsetParent;
+      }
+      return { x: x, y: y, w: el.offsetWidth || 0, h: el.offsetHeight || 0 };
+    }
+    function prepToken(el) {
+      if (!el || !el.style) return;
+      var disp = "";
+      try { disp = getComputedStyle(el).display; } catch (e) { disp = ""; }
+      if (disp === "inline" || disp === "") el.style.display = "inline-block";
+      el.style.verticalAlign = "baseline";
     }
     function morphTokens(tl, fromLineEl, toLineEl, atMs, opts) {
       if (!tl || !toLineEl) return;
       var o = opts || {};
-      var dur = typeof o.duration === "number" ? o.duration : 620;
+      var dur = typeof o.duration === "number" ? o.duration : 640;
       var ease = o.ease || "inOutCubic";
       var hi = o.highlightColor || "#fbbf24";
       var dimFrom = o.dimFrom === undefined ? 0.42 : o.dimFrom;
-      toLineEl.style.opacity = "0";
-      tl.add(toLineEl, { opacity: [0, 1], duration: Math.max(120, Math.round(dur * 0.3)), ease: "outQuad" }, atMs);
+      var stagger = typeof o.stagger === "number" ? o.stagger : 32;
+      // 新行整体保持可见：共有项要从上一行滑过来，不能被整行淡入盖住。
+      toLineEl.style.opacity = "1";
       if (fromLineEl && dimFrom !== null) {
-        tl.add(fromLineEl, { opacity: dimFrom, duration: Math.max(160, Math.round(dur * 0.55)), ease: "outQuad" }, atMs);
+        tl.add(fromLineEl, { opacity: dimFrom, duration: 350, ease: "outCubic" }, atMs);
       }
       var fromMap = Object.create(null);
       if (fromLineEl && fromLineEl.querySelectorAll) {
@@ -94,43 +115,71 @@ export const DERIVATION_HELPER_INLINE_JS = `(function(global){
         for (var i = 0; i < fToks.length; i++) {
           var id = fToks[i].getAttribute("data-tid");
           if (!id) continue;
+          prepToken(fToks[i]);
           (fromMap[id] || (fromMap[id] = [])).push(fToks[i]);
         }
       }
       var tToks = toLineEl.querySelectorAll ? toLineEl.querySelectorAll("[data-tid]") : [];
+      var sharedOrder = 0;
+      var glideEnd = atMs;
+      var newcomers = [];
       for (var j = 0; j < tToks.length; j++) {
         var el = tToks[j];
+        prepToken(el);
         var tid = el.getAttribute("data-tid");
-        if (el.style && getComputedStyle(el).display === "inline") el.style.display = "inline-block";
         var bucket = tid && fromMap[tid];
         var src = bucket && bucket.length > 0 ? bucket.shift() : null;
         if (src) {
-          var r1 = src.getBoundingClientRect();
-          var r2 = el.getBoundingClientRect();
-          var dx = r1.width > 0 && r2.width > 0 ? Math.round((r1.left - r2.left) * 10) / 10 : 0;
-          var dy = r1.height > 0 && r2.height > 0 ? Math.round((r1.top - r2.top) * 10) / 10 : -24;
-          tl.add(el, { x: [dx, 0], y: [dy, 0], duration: dur, ease: ease }, atMs);
+          var p1 = layoutPos(src);
+          var p2 = layoutPos(el);
+          var dx = p1.w > 0 && p2.w > 0 ? Math.round((p1.x - p2.x) * 10) / 10 : 0;
+          // 用底边对齐而不是顶边：上下标让盒子高度不同，按顶边对齐会让终点看起来偏离基线。
+          var dy = p1.w > 0 && p2.w > 0 ? Math.round(((p1.y + p1.h) - (p2.y + p2.h)) * 10) / 10 : 0;
+          var delay = sharedOrder * stagger;
+          sharedOrder += 1;
+          tl.add(el, { x: [dx, 0], y: [dy, 0], duration: dur, ease: ease }, atMs + delay);
+          glideEnd = Math.max(glideEnd, atMs + delay + dur);
         } else {
-          el.style.opacity = "0";
-          var delay = Math.round(dur * 0.28);
-          var fadeDur = Math.max(160, Math.round(dur * 0.65));
-          tl.add(el, { opacity: [0, 1], y: [8, 0], duration: fadeDur, ease: "outCubic" }, atMs + delay);
-          if (hi) {
-            var origColor = el.style.color || "";
-            var st = { p: 0 };
-            (function(node, baseColor, stateObj){
-              tl.add(stateObj, {
-                p: 1,
-                duration: dur + 360,
-                ease: "linear",
-                onUpdate: function() {
-                  var on = stateObj.p > 0.12 && stateObj.p < 0.88;
-                  node.style.textShadow = on ? "0 0 12px " + hi : "";
-                  if (baseColor === "") node.style.color = on ? hi : "";
-                }
-              }, atMs + delay);
-            })(el, origColor, st);
-          }
+          newcomers.push(el);
+        }
+      }
+      // 非 token 的文字（等号、加号等）轻柔淡入，避免突然跳出。
+      var fadeDelay = Math.round(dur * 0.3);
+      for (var c = 0; c < toLineEl.childNodes.length; c++) {
+        var child = toLineEl.childNodes[c];
+        if (child.nodeType === 3 && child.textContent && child.textContent.trim()) {
+          var wrap = document.createElement("span");
+          wrap.setAttribute("data-awb-plain", "1");
+          child.parentNode.replaceChild(wrap, child);
+          wrap.appendChild(child);
+          child = wrap;
+        }
+        if (child.nodeType !== 1) continue;
+        if (child.hasAttribute && (child.hasAttribute("data-tid") || (child.querySelector && child.querySelector("[data-tid]")))) continue;
+        child.style.opacity = "0";
+        tl.add(child, { opacity: [0, 1], duration: 360, ease: "outCubic" }, atMs + fadeDelay);
+      }
+      // 新增项在共有项开始滑动约 180ms 后再淡入，让视线先跟上旧项去了哪里。
+      for (var n = 0; n < newcomers.length; n++) {
+        var nel = newcomers[n];
+        nel.style.opacity = "0";
+        var ndelay = 180 + n * stagger;
+        tl.add(nel, { opacity: [0, 1], y: [6, 0], duration: Math.max(320, Math.round(dur * 0.7)), ease: "outCubic" }, atMs + ndelay);
+        if (hi) {
+          var origColor = nel.style.color || "";
+          var st = { p: 0 };
+          (function(node, baseColor, stateObj){
+            tl.add(stateObj, {
+              p: [0, 1],
+              duration: dur + 360,
+              ease: "linear",
+              onUpdate: function() {
+                var on = stateObj.p > 0.12 && stateObj.p < 0.88;
+                node.style.textShadow = on ? "0 0 10px " + hi : "";
+                if (baseColor === "") node.style.color = on ? hi : "";
+              }
+            }, atMs + ndelay);
+          })(nel, origColor, st);
         }
       }
     }

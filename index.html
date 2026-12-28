@@ -273,15 +273,15 @@
             <div class="chat-strip-group">
               <div class="chat-dur-wrap">
                 <button id="duration-pill-btn" type="button" class="chat-sbtn" aria-haspopup="dialog" aria-expanded="false" title="设置动画总时长（自动 / 手动）">
-                  <span id="duration-pill-label">12 秒</span>
+                  <span id="duration-pill-label">自动时长</span>
                   <span class="chat-caret" aria-hidden="true">▾</span>
                 </button>
                 <div id="duration-popover" class="chat-dur-popover" role="dialog" aria-label="时长设置" hidden>
                   <div class="chat-dur-pop-row">
                     <span class="insp-label">时长模式</span>
                     <div class="seg-toggle" role="group" aria-label="时长模式">
-                      <button id="duration-auto-btn" type="button" class="seg-toggle-btn" aria-pressed="false">自动</button>
-                      <button id="duration-manual-btn" type="button" class="seg-toggle-btn is-active" aria-pressed="true">手动</button>
+                      <button id="duration-auto-btn" type="button" class="seg-toggle-btn is-active" aria-pressed="true">自动</button>
+                      <button id="duration-manual-btn" type="button" class="seg-toggle-btn" aria-pressed="false">手动</button>
                     </div>
                     <select id="duration-mode" aria-label="时长模式" hidden>
                       <option value="manual">手填</option>
@@ -448,6 +448,15 @@
               <path d="M5 11.25 3.5 9.75 5 8.25" />
             </svg>
             <span>循环此片段</span>
+          </button>
+          <button id="delete-marker" type="button" class="btn btn-bordered tl-act-btn tl-delete-btn" title="删除选中的断点 / 片段（Delete）" data-tip="删除选中的断点 / 片段（Delete）" aria-label="删除选中的断点或片段" hidden>
+            <svg class="btn-ico" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 4h9M5.5 4V2.8h3V4M4 4l.6 7.2h4.8L10 4" />
+            </svg>
+            <span>删除</span>
+          </button>
+          <button id="clear-markers" type="button" class="btn btn-bordered tl-act-btn tl-delete-btn" title="清空时间轴上所有断点和片段" data-tip="清空所有断点和片段" aria-label="清空标记" hidden>
+            <span>清空标记</span>
           </button>
           <div class="spacer"></div>
         </div>

@@ -95,8 +95,10 @@ export type CueLabelLayout = {
 };
 
 /**
- * 按相邻 cue 的像素间距计算标签可用宽度，防止底栏时间轴文字相互叠字。
- * 可用宽度 < 24px 时自动折叠文字（保留刻度线与 title tooltip，选中时仍展开）。
+ * 画面轨标签布局：每个 cue 的文字只占 [本 cue, 下一个 cue) 这一段（最后一个到轨道末端），
+ * 一律从 cue 竖线右侧向右排，绝不越过下一段的起点，因此相邻标签不会叠字。
+ * 之前靠近片尾（>82%）的标签改为右对齐向左伸展，会伸进上一个向右排的标签里，这就是截图里的重叠。
+ * 可用宽度 < 28px 时折叠文字（保留竖线与 title tooltip）。
  */
 export function layoutCueLabels(
   cues: readonly { id: string; timeMs: number }[],
@@ -107,25 +109,19 @@ export function layoutCueLabels(
   if (durationMs <= 0 || trackWidthPx <= 0 || cues.length === 0) return result;
   const sorted = [...cues].sort((a, b) => a.timeMs - b.timeMs);
   const xs = sorted.map((c) => (c.timeMs / durationMs) * trackWidthPx);
-  const MAX_LABEL_PX = 120;
-  const MIN_VISIBLE_PX = 24;
-  const GAP_PX = 14;
+  const MAX_LABEL_PX = 220;
+  const MIN_VISIBLE_PX = 28;
+  const LABEL_OFFSET_PX = 8;
+  const GAP_PX = 6;
   for (let i = 0; i < sorted.length; i += 1) {
     const cue = sorted[i]!;
     const x = xs[i]!;
-    const isEnd = cue.timeMs > durationMs * 0.82;
-    let avail: number;
-    if (isEnd) {
-      const prevX = i > 0 ? xs[i - 1]! : 0;
-      avail = x - prevX - GAP_PX;
-    } else {
-      const nextX = i + 1 < sorted.length ? xs[i + 1]! : trackWidthPx;
-      avail = nextX - x - GAP_PX;
-    }
+    const nextX = i + 1 < sorted.length ? xs[i + 1]! : trackWidthPx;
+    const avail = nextX - x - LABEL_OFFSET_PX - GAP_PX;
     const clamped = Math.max(0, Math.min(MAX_LABEL_PX, Math.floor(avail)));
     result.set(cue.id, {
       id: cue.id,
-      isEnd,
+      isEnd: false,
       maxWidthPx: clamped,
       collapsed: clamped < MIN_VISIBLE_PX,
     });
@@ -162,6 +158,8 @@ export type TimelineUiHost = {
   focusClip: (id: string, timeMs: number | null) => void;
   applyAddClip: (startMs: number, endMs: number) => void;
   deleteCue: (id: string) => void;
+  deleteBreakpoint: (id: string) => void;
+  deleteClip: (id: string) => void;
   /** 倍率变化（滚轮缩放或复位）后通知，用来刷新倍率显示。 */
   onZoomChange?: (zoom: number) => void;
 };
@@ -296,12 +294,14 @@ export function createTimelineUi(host: TimelineUiHost): TimelineUi {
       const isSelected = cue.id === cueId;
       node.style.left = `${(cue.timeMs / project.durationMs) * 100}%`;
       node.classList.toggle("is-selected", isSelected);
-      node.classList.toggle("is-end", layout ? layout.isEnd : cue.timeMs > project.durationMs * 0.82);
-      node.classList.toggle("is-collapsed", Boolean(layout?.collapsed) && !isSelected);
+      node.classList.remove("is-end");
+      node.classList.toggle("is-collapsed", Boolean(layout?.collapsed));
       node.setAttribute("aria-label", cue.title);
       node.title = `${cue.title}（${formatTime(cue.timeMs)}）`;
-      name.style.maxWidth = isSelected ? "140px" : `${layout ? layout.maxWidthPx : 84}px`;
-      name.style.width = isSelected ? "110px" : `${layout ? layout.maxWidthPx : 84}px`;
+      // 选中编辑时也不许超出本段范围，否则会压到下一段文字。
+      const labelWidth = layout ? layout.maxWidthPx : 84;
+      name.style.maxWidth = `${labelWidth}px`;
+      name.style.width = `${labelWidth}px`;
       if (document.activeElement !== name) name.value = cue.title;
       name.readOnly = !isSelected;
     }
@@ -324,6 +324,7 @@ export function createTimelineUi(host: TimelineUiHost): TimelineUi {
     const project = host.getProject();
     const duration = project.durationMs;
     const clipId = host.getClipId();
+    host.track.classList.toggle("has-clips", project.clips.length > 0);
     for (const clip of project.clips) {
       const node = host.clipLayer.querySelector<HTMLElement>(`[data-id="${clip.id}"]`);
       if (!node) continue;
@@ -646,6 +647,19 @@ export function createTimelineUi(host: TimelineUiHost): TimelineUi {
       node.role = "button";
       node.tabIndex = -1;
       node.addEventListener("pointerdown", onPointDown);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "marker-x";
+      remove.textContent = "×";
+      remove.tabIndex = -1;
+      remove.title = "删除此断点";
+      remove.setAttribute("aria-label", "删除此断点");
+      remove.addEventListener("pointerdown", (event) => event.stopPropagation());
+      remove.addEventListener("click", (event) => {
+        event.stopPropagation();
+        host.deleteBreakpoint(point.id);
+      });
+      node.append(remove);
       host.pointLayer.append(node);
     }
     builtPointKey = idKey(host.getProject().breakpoints.map((point) => point.id));
@@ -668,7 +682,19 @@ export function createTimelineUi(host: TimelineUiHost): TimelineUi {
       end.className = "range-edge is-end";
       end.setAttribute("aria-label", "终点");
       end.addEventListener("pointerdown", (event) => onEdgeDown(event, clip.id, "end"));
-      node.append(start, body, end);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "range-x";
+      remove.textContent = "×";
+      remove.tabIndex = -1;
+      remove.title = "删除此片段";
+      remove.setAttribute("aria-label", "删除此片段");
+      remove.addEventListener("pointerdown", (event) => event.stopPropagation());
+      remove.addEventListener("click", (event) => {
+        event.stopPropagation();
+        host.deleteClip(clip.id);
+      });
+      node.append(start, body, end, remove);
       host.clipLayer.append(node);
     }
     builtClipKey = idKey(host.getProject().clips.map((clip) => clip.id));

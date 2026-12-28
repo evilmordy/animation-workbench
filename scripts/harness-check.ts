@@ -1034,8 +1034,27 @@ await check("agent closed loop with plan_storyboard -> run_draft -> inspect_layo
     900,
   );
   assert(map.get("c1")!.collapsed === true, "0s->2s (~19px) cue collapses label");
-  assert(map.get("c2")!.collapsed === false && map.get("c2")!.maxWidthPx === 120, "2s->30s cue gets full 120px");
-  assert(map.get("c4")!.isEnd === true && map.get("c4")!.collapsed === false, "85s cue right-aligned without overlap");
+  assert(map.get("c2")!.collapsed === false && map.get("c2")!.maxWidthPx === 220, "2s->30s cue gets full 220px");
+  assert(map.get("c4")!.isEnd === false && map.get("c4")!.collapsed === false, "85s cue label stays left-to-right inside its own span");
+  // 回归：靠近片尾的相邻 cue（旧逻辑一个右对齐向左伸、一个向左对齐向右伸）各自宽度不得越过下一段起点
+  {
+    const dur = 94_000;
+    const width = 1500;
+    const dense = [
+      { id: "a", timeMs: 70_000 },
+      { id: "b", timeMs: 76_000 },
+      { id: "c", timeMs: 79_000 },
+      { id: "d", timeMs: 86_000 },
+    ];
+    const m = layoutCueLabels(dense, dur, width);
+    for (let i = 0; i < dense.length; i += 1) {
+      const x = (dense[i]!.timeMs / dur) * width;
+      const nextX = i + 1 < dense.length ? (dense[i + 1]!.timeMs / dur) * width : width;
+      const lay = m.get(dense[i]!.id)!;
+      assert(!lay.isEnd, "cue labels never right-align into previous label");
+      assert(lay.collapsed || x + 8 + lay.maxWidthPx <= nextX, `cue ${dense[i]!.id} label stays before next cue`);
+    }
+  }
 }
 
 await (async () => {

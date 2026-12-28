@@ -158,6 +158,8 @@ addButton.closest(".tl-bar")?.append(timelineZoomBadge);
 const addClipButton = byId<HTMLButtonElement>("add-clip");
 const loopButton = byId<HTMLButtonElement>("loop-clip");
 const deleteButton = byId<HTMLButtonElement>("delete-breakpoint");
+const deleteMarkerButton = byId<HTMLButtonElement>("delete-marker");
+const clearMarkersButton = byId<HTMLButtonElement>("clear-markers");
 const durationInput = byId<HTMLInputElement>("duration");
 const durationModeSelect = byId<HTMLSelectElement>("duration-mode");
 const durationAutoButton = byId<HTMLButtonElement>("duration-auto-btn");
@@ -714,8 +716,32 @@ function selectedClip(): Clip | null {
   return project.clips.find((clip) => clip.id === clipId) ?? null;
 }
 
+function paintMarkerActions() {
+  const hasSelection = Boolean(
+    (clipId && project.clips.some((clip) => clip.id === clipId)) ||
+      (breakpointId && project.breakpoints.some((point) => point.id === breakpointId)),
+  );
+  deleteMarkerButton.hidden = !hasSelection;
+  clearMarkersButton.hidden = project.breakpoints.length + project.clips.length === 0;
+}
+
+function clearAllMarkers() {
+  if (project.breakpoints.length + project.clips.length === 0) return;
+  if (runState.kind() === "revise" || runState.kind() === "revise-clip" || runState.kind() === "queue") {
+    invalidateRequests();
+  }
+  project = { ...project, breakpoints: [], clips: [] };
+  breakpointId = null;
+  clipId = null;
+  looping = false;
+  persist();
+  syncProject();
+  setStatus("已清空所有断点和片段", "ok");
+}
+
 function paintInspector() {
   inspector.paint();
+  paintMarkerActions();
   chatUi?.paint();
   fileMentions?.refresh();
   paintUndoButton();
@@ -1059,10 +1085,12 @@ function syncDurationControls() {
   durationManualButton.setAttribute("aria-pressed", !project.durationAuto ? "true" : "false");
   durationInput.max = multi ? "3600" : "180";
   durationInput.disabled = multi || project.durationAuto;
-  durationUnit.textContent = multi ? "秒（分幕汇总）" : project.durationAuto ? "Auto" : "秒";
+  durationUnit.textContent = multi ? "秒（分幕汇总）" : project.durationAuto ? "" : "秒";
   if (document.activeElement !== durationInput) {
-    durationInput.value = String(Math.round((project.durationMs / 1000) * 10) / 10);
+    // Auto 模式下不显示底层的 12 秒占位值，避免看起来像手动指定了 12 秒。
+    durationInput.value = project.durationAuto && !multi ? "" : String(Math.round((project.durationMs / 1000) * 10) / 10);
   }
+  durationInput.placeholder = project.durationAuto && !multi ? "Auto" : "";
   paintLongFilmControls();
 }
 
@@ -1304,6 +1332,8 @@ timeline = createTimelineUi({
   focusClip,
   applyAddClip,
   deleteCue,
+  deleteBreakpoint: (id) => deleteBreakpoint(id),
+  deleteClip: (id) => deleteClip(id),
   onZoomChange: (zoom) => {
     timelineZoomBadge.textContent = timelineZoomLabel(zoom);
     // 仅放大时显示倍率。
@@ -1878,6 +1908,12 @@ function applyDurationAuto(auto: boolean) {
   persist();
   syncProject();
 }
+
+deleteMarkerButton.addEventListener("click", () => {
+  if (clipId) deleteClip(clipId);
+  else if (breakpointId) deleteBreakpoint(breakpointId);
+});
+clearMarkersButton.addEventListener("click", () => clearAllMarkers());
 
 durationModeSelect.addEventListener("change", () => {
   applyDurationAuto(durationModeSelect.value === "auto");
@@ -2642,6 +2678,23 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     cyclePreviewRate();
     return;
+  }
+  if (isDeleteSelectionKey(event.key) && (clipId || breakpointId || cueId)) {
+    // 焦点停在按钮上（例如刚点过「添加断点」）也允许 Delete 删除选中标记；输入框内照旧不拦截。
+    const target = event.target;
+    const typing =
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLInputElement && target.type !== "range"));
+    if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (clipId) deleteClip(clipId);
+      else if (breakpointId) deleteBreakpoint(breakpointId);
+      else if (cueId) deleteCue(cueId);
+      event.preventDefault();
+      return;
+    }
   }
   if (blocksShortcut(event.target)) return;
   if (isDeleteSelectionKey(event.key)) {
