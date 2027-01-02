@@ -103,6 +103,14 @@ export type FilmRun = {
   onRevise: () => Promise<void>;
   onReviseClip: () => Promise<void>;
   onRunQueue: () => Promise<void>;
+  /**
+   * 字幕编辑里勾选「重做该段动画」的局部重画：单文件按每个时间段做 revise-clip；
+   * 多幕按涉及的幕逐幕 revise-clip（时间换算成幕内时间）。返回是否全部成功。
+   */
+  reviseSubtitleSegments: (
+    prompt: string,
+    segments: readonly { startMs: number; endMs: number }[],
+  ) => Promise<boolean>;
 };
 
 export function createFilmRun(host: FilmRunHost): FilmRun {
@@ -568,6 +576,110 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     }
   }
 
+  async function reviseSubtitleSegments(
+    prompt: string,
+    segments: readonly { startMs: number; endMs: number }[],
+  ): Promise<boolean> {
+    if (segments.length === 0) return true;
+    if (host.runState.kind()) {
+      host.setStatus("当前有生成或修改任务在进行，请稍后再试", "error");
+      return false;
+    }
+    if (!requireApiReady()) return false;
+    const project = host.getProject();
+    const multi = Boolean(project.scenes && project.scenes.length > 0);
+    if (!multi && !project.code.trim()) {
+      host.setStatus("当前没有可修改的动画", "error");
+      return false;
+    }
+    type Job =
+      | { kind: "film"; startMs: number; endMs: number }
+      | { kind: "scene"; span: SceneSpan; startMs: number; endMs: number; revealMs: number };
+    const jobs: Job[] = [];
+    if (!multi) {
+      for (const seg of segments) jobs.push({ kind: "film", startMs: seg.startMs, endMs: seg.endMs });
+    } else {
+      // 同一幕内的多个勾选段合并成一次局部修改，避免重复改同一幕。
+      const byScene = new Map<string, { span: SceneSpan; startMs: number; endMs: number; revealMs: number }>();
+      for (const seg of segments) {
+        const target = locateScenesForClip(project.scenes!, seg.startMs, seg.endMs);
+        if (!target) continue;
+        const spans =
+          target.kind === "single"
+            ? [{ span: target.span, localStartMs: target.localStartMs, localEndMs: target.localEndMs }]
+            : target.spans.map((span) => ({
+                span,
+                localStartMs: Math.max(0, Math.min(span.scene.durationMs, seg.startMs - span.startMs)),
+                localEndMs: Math.max(0, Math.min(span.scene.durationMs, seg.endMs - span.startMs)),
+              }));
+        for (const item of spans) {
+          const prev = byScene.get(item.span.scene.id);
+          if (prev) {
+            prev.startMs = Math.min(prev.startMs, item.localStartMs);
+            prev.endMs = Math.max(prev.endMs, item.localEndMs);
+          } else {
+            byScene.set(item.span.scene.id, {
+              span: item.span,
+              startMs: item.localStartMs,
+              endMs: item.localEndMs,
+              revealMs: seg.startMs,
+            });
+          }
+        }
+      }
+      for (const item of byScene.values()) jobs.push({ kind: "scene", ...item });
+    }
+    if (jobs.length === 0) {
+      host.setStatus("找不到勾选字幕对应的画面时间段", "error");
+      return false;
+    }
+    const token = host.runState.begin("revise-clip");
+    beginUsage();
+    host.startPendingWatch("按字幕局部重画");
+    host.paintInspector();
+    try {
+      for (const job of jobs) {
+        if (!host.runState.isCurrent(token)) return false;
+        if (job.kind === "scene") {
+          startProcessGroup("字幕局部重画 " + formatTime(job.revealMs), false);
+          await runSceneLocalEdit(
+            job.span,
+            { mode: "revise-clip", startMs: job.startMs, endMs: job.endMs },
+            prompt,
+            job.revealMs,
+          );
+          continue;
+        }
+        startProcessGroup("字幕局部重画 " + formatTime(job.startMs) + "–" + formatTime(job.endMs), false);
+        const current = host.getProject();
+        const result = await runFilmAgent({
+          mode: "revise-clip",
+          prompt,
+          startMs: job.startMs,
+          endMs: job.endMs,
+          durationMs: current.durationMs,
+          code: current.code,
+          cues: current.cues.map((cue) => ({ timeMs: cue.timeMs, title: cue.title })),
+          skills: current.skills,
+          ...(await referencesOf(prompt)),
+          ...((host.getWorkspaceFiles?.() ?? []).length > 0 ? { workspaceFiles: host.getWorkspaceFiles?.() } : {}),
+        }, host.agentTools, processSink()).finally(collectUsage);
+        if (!host.runState.isCurrent(token)) return false;
+        applyFilmResult(result.code, result.cues);
+      }
+      host.setStatus("已按修改后的字幕局部重画 " + segments.length + " 段", "ok");
+      return true;
+    } catch (error) {
+      if (!host.runState.isCurrent(token)) return false;
+      if (handleApiFailure(error)) return false;
+      host.setStatus(error instanceof Error ? error.message : "局部重画失败", "error");
+      return false;
+    } finally {
+      endUsage();
+      if (host.runState.finish(token)) host.paintInspector();
+    }
+  }
+
   return {
     applyFilmResult,
     flushSelectedPrompts,
@@ -579,6 +691,7 @@ export function createFilmRun(host: FilmRunHost): FilmRun {
     onRevise,
     onReviseClip,
     onRunQueue,
+    reviseSubtitleSegments,
   };
 }
 

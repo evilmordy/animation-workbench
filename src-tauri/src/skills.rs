@@ -914,7 +914,7 @@ mod tests {
         let slugs: Vec<_> = catalog.skills.iter().map(|skill| skill.slug.as_str()).collect();
         assert_eq!(
             slugs,
-            vec!["blackboard-derivation", "clean-diagram", "geometric-intuition"]
+            vec!["blackboard-derivation", "clean-diagram", "geometric-intuition", "natural-lecture"]
         );
         assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
         for skill in &catalog.skills {

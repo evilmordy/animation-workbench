@@ -39,6 +39,7 @@ import {
   resolveSceneAt,
   sceneTimeOffsets,
 } from "./subtitles";
+import { mountSrtEditor, type SrtEditor } from "./srt-editor";
 import {
   createCodeHistory,
   createSaveState,
@@ -948,6 +949,8 @@ function paintStageEmpty() {
   stageEmpty.hidden = hasCode;
 }
 
+let srtEditor: SrtEditor | null = null;
+
 function paintLongFilmControls() {
   paintSubtitleIntent();
   paintStageEmpty();
@@ -967,6 +970,7 @@ function paintLongFilmControls() {
   paintExportOutputsUi();
   paintSubtitleToggle();
   paintTtsControls();
+  srtEditor?.refresh();
 
   if (scenes.length > 0) {
     const active = resolveSceneAt(scenes, playheadMs);
@@ -1347,6 +1351,8 @@ function activeRange(): { startMs: number; endMs: number } | null {
   return clip ? { startMs: clip.startMs, endMs: clip.endMs } : null;
 }
 
+let cuePreviewEndMs: number | null = null;
+
 function tick(now: number) {
   raf = 0;
   if (!playing) return;
@@ -1356,6 +1362,11 @@ function tick(now: number) {
   const advanced = advancePlayhead(playheadMs, delta, project.durationMs, range, looping);
   playheadMs = advanced.playheadMs;
   playing = advanced.playing;
+  if (cuePreviewEndMs !== null && playheadMs >= cuePreviewEndMs) {
+    playheadMs = cuePreviewEndMs;
+    playing = false;
+    cuePreviewEndMs = null;
+  }
   syncPlayhead();
   if (playing) raf = requestAnimationFrame(tick);
 }
@@ -1369,6 +1380,7 @@ function startPlaying() {
 }
 
 function stopPlaying() {
+  cuePreviewEndMs = null;
   playing = false;
   lastTick = 0;
   syncPlayhead();
@@ -2290,6 +2302,69 @@ document.addEventListener("pointerdown", (event) => {
   if (target && exportMenuSlot.contains(target)) return;
   closeExportMenu();
 });
+
+srtEditor = mountSrtEditor({
+  getSubtitles: () => project.subtitles ?? [],
+  getDurationMs: () => project.durationMs,
+  isBusy: () => runState.kind() !== null || ttsBusy,
+  commitSubtitles: (next) => {
+    pushCodeHistory();
+    project = setSubtitles(project, next);
+    persist();
+    syncProject();
+  },
+  hasTts: () => activeTts !== null,
+  runTts: async () => {
+    // 局部重画成功后 onFilmApplied 可能已自动开始配音，等它结束即可，避免重复请求。
+    if (ttsBusy) {
+      while (ttsBusy) await new Promise((resolve) => window.setTimeout(resolve, 150));
+      return;
+    }
+    await runTtsNarration({ auto: true });
+  },
+  reviseSegments: (prompt, segments) => filmRun.reviseSubtitleSegments(prompt, segments),
+  openImport: () => openSubtitleImportModal(),
+  exportSrt: (subs) => {
+    const lines = subs.filter((line) => line.text.trim().length > 0);
+    if (lines.length === 0) {
+      setStatus("当前没有可导出的字幕", "error");
+      return;
+    }
+    const committed = project.subtitles ?? [];
+    const unchanged =
+      lines.length === committed.length && lines.every((line, i) => line.text === committed[i]?.text);
+    if (unchanged) {
+      void onExportSrt();
+      return;
+    }
+    const blob = new Blob([formatSrt(lines)], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "subtitles.srt";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    setStatus("已导出当前编辑中的字幕（subtitles.srt · " + lines.length + " 句，含尚未应用的修改）", "ok");
+  },
+  seek: (timeMs) => {
+    stopPlaying();
+    playheadMs = Math.min(Math.max(0, timeMs), project.durationMs);
+    syncPlayhead();
+  },
+  previewSegment: (startMs, endMs) => {
+    stopPlaying();
+    playheadMs = Math.min(Math.max(0, startMs), project.durationMs);
+    const end = Math.min(Math.max(startMs + 100, endMs), project.durationMs);
+    syncPlayhead();
+    startPlaying();
+    cuePreviewEndMs = end;
+  },
+  setStatus,
+});
+srtEditor.refresh();
+
 exportSrtButton.addEventListener("click", () => {
   closeExportMenu();
   void onExportSrt();

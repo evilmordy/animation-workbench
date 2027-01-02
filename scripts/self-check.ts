@@ -621,7 +621,7 @@ rmSync(scratch, { recursive: true, force: true });
 
 const repoSkills = await listSkills(path.join(process.cwd(), "skills"));
 assert(
-  repoSkills.skills.map((skill) => skill.slug).join(",") === "blackboard-derivation,clean-diagram,geometric-intuition",
+  repoSkills.skills.map((skill) => skill.slug).join(",") === "blackboard-derivation,clean-diagram,geometric-intuition,natural-lecture",
   `repo skills ${repoSkills.errors.map((issue) => issue.message).join(";")}`,
 );
 assert(repoSkills.errors.length === 0, "repo skill errors");
@@ -686,7 +686,7 @@ const handledSkills = await handleApi(
 );
 assert(handledSkills && skillsResponse.statusCode === 200, "skills status");
 const skillsBody = JSON.parse(skillsResponse.body) as { skills: { slug: string; description: string }[] };
-assert(skillsBody.skills.length === 3 && !skillsResponse.body.includes("数值刻度要能读"), "skills endpoint");
+assert(skillsBody.skills.length === 4 && !skillsResponse.body.includes("数值刻度要能读"), "skills endpoint");
 
 const rustSkills = readFileSync(path.join(process.cwd(), "src-tauri/src/skills.rs"), "utf8");
 assert(rustSkills.includes("const MAX_SKILLS: usize = 8"), "rust skill cap");
